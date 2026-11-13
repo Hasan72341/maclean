@@ -31,8 +31,9 @@ This needs macOS 13 or newer, on Apple silicon or Intel. The installer:
 1. downloads a 10 MB universal build from the latest
    [GitHub release](https://github.com/hasan72341/maclean/releases);
 2. verifies its SHA-256;
-3. signs it locally with an ad-hoc signature, so no Apple Developer ID or notarization
-   is needed and no Gatekeeper prompt appears;
+3. signs it with a local code-signing identity (a self-signed certificate created
+   once on your Mac), so no Apple Developer ID or notarization is needed and no
+   Gatekeeper prompt appears;
 4. installs it to `/Applications` (or `~/Applications`);
 5. repoints the realtime agent at the new copy;
 6. opens the app.
@@ -45,8 +46,22 @@ updates MacLean.
   (needs Xcode or the Command Line Tools; takes about 2 minutes).
 - Uninstall: `curl -fsSL https://raw.githubusercontent.com/hasan72341/maclean/main/scripts/install.sh | bash -s -- --uninstall` removes MacLean and all its files (add `--keep-data` to keep settings and history).
 
-Because the signature is made locally, macOS treats each install as a new app, so
-Full Disk Access has to be granted again after an update.
+The signature is made locally, but it is not ad hoc: the installer creates one
+self-signed identity on first use and every later install and in-app update reuses it.
+Its designated requirement (`identifier "xyz.nyora.maclean" and certificate leaf =
+H"…"`) is the same for every build, so macOS sees the same app across updates and
+Full Disk Access and other permissions persist. The identity lives in its own
+keychain at `~/Library/Application Support/MacLean/signing/`; your login keychain and
+the keychain search list are never touched (the keychain is passed to `codesign`
+directly and the certificate does not need to be trusted).
+
+The one exception is the first update from a build older than the local identity
+(those were ad hoc signed, which macOS treats as a new app every time): that update
+still loses permissions once, and the app says so. After that, updates keep them.
+
+If creating or using the identity fails, the installer and updater fall back to the
+old ad-hoc signature and say that permissions will need to be granted again, rather
+than failing the install.
 
 ### When something can't be deleted
 
@@ -87,7 +102,9 @@ When a newer release is out, every running copy shows:
 - an update row in the menu bar panel.
 
 **Update** downloads the release with a progress bar and checks its SHA-256. It then
-replaces the app, signs it locally and reopens it. Settings and history are kept.
+replaces the app and signs it with the same local identity the installer uses, so the
+designated requirement does not change and permissions (Full Disk Access among them)
+survive the update. Settings and history are kept.
 
 To ship an update, bump `VERSION`, commit, and run `scripts/release.sh --publish`.
 The text in `RELEASE_NOTES` (or `dist/NOTES.md`) shows in the popup.
@@ -690,14 +707,24 @@ package a `.app`, ship `maclean_MacLeanCore.bundle` (or at least
 ```sh
 scripts/package-app.sh   # SwiftUI app + CLI + YARA -> dist/MacLean.app
 scripts/package-cli.sh   # CLI-only app -> dist/MacLeanCLI.app
+scripts/local-sign.sh    # the local signing identity shared by all of the above
 ```
+
+`scripts/local-sign.sh sign <App.app>` creates the identity if it does not exist,
+signs every nested executable and then the bundle with stable identifiers, and
+prints the designated requirement. `install.sh` (run as `curl | bash`, so it cannot
+source a sibling script) carries the same function block; `scripts/sync-local-sign.sh`
+regenerates it from `local-sign.sh` and `--check` fails when the two have drifted.
+`MACLEAN_SIGN_DIR` overrides where the keychain lives, which is how the tests keep
+state out of `~/Library/Application Support`.
 
 `package-app.sh` builds the GUI, CLI, and monitor, places them next to each other
 in `Contents/MacOS`, copies the bundled `yara`/`yarac`/`maclean-yara` engines and
 the SwiftPM resource bundle into `Contents/Resources`, writes the Info.plist, and
-ad-hoc signs the app. The GUI installs the monitor LaunchAgent when you confirm
-it in the Realtime screen. It is not notarized; distribute it as an unsigned/
-ad-hoc build or sign it with your Developer ID.
+signs the app with the local identity (created once per Mac; `scripts/local-sign.sh`),
+falling back to an ad-hoc signature if that is not possible. The GUI installs the
+monitor LaunchAgent when you confirm it in the Realtime screen. It is not notarized;
+distribute it as a locally signed build or sign it with your Developer ID.
 
 Do not distribute a bare `maclean` binary without the resource bundle, or YARA
 support will fall back to a system installation.

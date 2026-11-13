@@ -9,8 +9,10 @@ import SwiftUI
 ///
 /// Every release carries `latest.txt` (version, file name, SHA-256, size). An
 /// update downloads that file, verifies the checksum, unpacks it, then quits;
-/// a small helper swaps the app, signs it locally (ad-hoc, no Developer ID
-/// needed) and reopens it.
+/// a small helper swaps the app and signs it with the local MacLean identity
+/// (no Developer ID needed). The identity is the same one the installer uses, so
+/// the designated requirement does not change and macOS keeps the app's
+/// permissions across the update.
 @MainActor
 final class Updater: NSObject, ObservableObject {
     static let shared = Updater()
@@ -76,11 +78,35 @@ final class Updater: NSObject, ObservableObject {
         return Self.isNewer(release.version, than: Self.currentVersion)
     }
 
+    /// A build signed ad hoc (everything before the local identity) is a new app
+    /// to macOS after every update, so the first update that switches to the
+    /// identity-signed build loses permissions one last time. Say so once.
+    private func announceSignatureMigration() {
+        let key = "update.identityMigrationNoticed"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        Task { @MainActor in
+            let adHoc = await engine { Self.isAdHocSigned }
+            guard adHoc else { return }
+            UserDefaults.standard.set(true, forKey: key)
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            ToastCenter.shared.show("This copy is signed ad hoc: the next update switches to the local signing identity, so macOS may ask for permissions one last time.")
+        }
+    }
+
+    /// True for an ad-hoc signature (no certificate authority, no Team ID).
+    nonisolated static var isAdHocSigned: Bool {
+        guard let executable = Bundle.main.executableURL?.path else { return false }
+        let info = ProcessRunner.run("/usr/bin/codesign", ["-d", "--verbose=4", executable], timeout: 10).stderr
+        guard info.contains("Identifier=") else { return false }
+        return info.contains("flags=0x2(adhoc)") || !info.contains("Authority=")
+    }
+
     // MARK: Checking
 
     /// Checks shortly after launch and then every 6 hours.
     func start() {
         guard timer == nil else { return }
+        announceSignatureMigration()
         timer = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 4_000_000_000)
             while !Task.isCancelled {
@@ -223,8 +249,8 @@ final class Updater: NSObject, ObservableObject {
     }
 
     /// A detached shell helper: waits for this process to exit, swaps the bundle,
-    /// signs it ad-hoc, restarts the realtime agent if it belongs to this copy,
-    /// and opens the new version. Rolls back if the copy fails.
+    /// signs it with the local identity, restarts the realtime agent if it belongs
+    /// to this copy, and opens the new version. Rolls back if the copy fails.
     private func launchSwapHelper(newApp: URL, work: URL) throws {
         let destination = Bundle.main.bundlePath
         guard destination.hasSuffix(".app") else { throw UpdateError("MacLean is not running from an app bundle.") }
@@ -243,8 +269,22 @@ final class Updater: NSObject, ObservableObject {
         mv "$DEST" "$DEST.previous" || { open "$DEST"; exit 1; }
         if ditto "$NEW" "$DEST"; then
           xattr -cr "$DEST" 2>/dev/null
-          find "$DEST/Contents/Resources/bin" "$DEST/Contents/MacOS" -type f -perm +111 -exec codesign --force --sign - {} \; 2>/dev/null
-          codesign --force --sign - "$DEST" >/dev/null 2>&1
+          # Sign with the same self-signed identity as the installer, so the
+          # designated requirement does not change and macOS keeps Full Disk
+          # Access across the update. The new build carries the signer; the old
+          # one (now at .previous) is the fallback for older releases.
+          SIGNER=""
+          for candidate in "$DEST/Contents/Resources/local-sign.sh" "$DEST.previous/Contents/Resources/local-sign.sh"; do
+            [ -f "$candidate" ] && { SIGNER="$candidate"; break; }
+          done
+          # local-sign.sh falls back to an ad-hoc signature on its own (and says
+          # that permissions will have to be granted again).
+          if [ -n "$SIGNER" ] && /bin/bash "$SIGNER" sign "$DEST"; then
+            :
+          else
+            find "$DEST/Contents/Resources/bin" "$DEST/Contents/MacOS" -type f -perm +111 -exec codesign --force --sign - {} \; 2>/dev/null
+            codesign --force --sign - "$DEST" >/dev/null 2>&1
+          fi
           rm -rf "$DEST.previous"
         else
           rm -rf "$DEST"; mv "$DEST.previous" "$DEST"

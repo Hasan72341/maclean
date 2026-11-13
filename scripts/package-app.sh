@@ -72,8 +72,16 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Ad-hoc signature (no Apple Developer ID needed). Inner binaries first.
-find "$APP/Contents/Resources/bin" "$APP/Contents/MacOS" -type f -perm +111 -exec codesign --force --sign - {} \; 2>/dev/null || true
-codesign --force --sign - "$APP" >/dev/null 2>&1 || true
+# The signing logic itself ships inside the app so the in-app updater can sign the
+# replacement with the same identity (scripts/local-sign.sh is the one copy).
+cp "$ROOT/scripts/local-sign.sh" "$APP/Contents/Resources/local-sign.sh"
+chmod 755 "$APP/Contents/Resources/local-sign.sh"
+
+# Local signing identity (created once per Mac, reused by installs and updates) so
+# the designated requirement stays the same across builds and macOS keeps the
+# app's permissions. Falls back to an ad-hoc signature if that is not possible.
+# shellcheck source=scripts/local-sign.sh
+. "$ROOT/scripts/local-sign.sh"
+maclean_sign_app_or_adhoc "$APP"
 
 echo "Packaged $APP  (v$VERSION, $(du -sh "$APP" | cut -f1), $(lipo -archs "$APP/Contents/MacOS/MacLeanApp"), $(( $(date +%s) - start ))s)"

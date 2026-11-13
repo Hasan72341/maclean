@@ -38,7 +38,10 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+# Same local identity as the app, so the CLI's designated requirement is stable.
+# shellcheck source=scripts/local-sign.sh
+. "$ROOT/scripts/local-sign.sh"
+maclean_sign_app_or_adhoc "$APP"
 
 echo "Packaged $APP"
 echo "CLI:  $APP/Contents/MacOS/maclean"
