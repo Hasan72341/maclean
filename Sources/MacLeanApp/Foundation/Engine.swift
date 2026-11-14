@@ -52,30 +52,28 @@ struct RemovalSummary: Sendable {
 enum EngineActions {
     static var home: URL { FileManager.default.homeDirectoryForCurrentUser }
 
-    /// Clean scanner `JunkItem`s through the engine's `Cleaner`, which
-    /// re-validates every path against its rule roots and file identity.
+    /// Clean scanner `JunkItem`s through the Rust cleaner, which re-validates
+    /// every path against its rule roots and file identity.
     static func cleanJunk(_ items: [JunkItem], permanent: Bool = false) async -> RemovalSummary {
-        let result = await engine {
-            Cleaner().clean(items, options: CleanOptions(apply: true, permanent: permanent, includeCaution: true))
+        do {
+            return try await RustBackend.removeJunk(items, permanent: permanent)
+        } catch {
+            var summary = RemovalSummary()
+            summary.failures = items.map { ($0.path, error.localizedDescription) }
+            return summary
         }
-        var summary = RemovalSummary()
-        summary.removed = result.movedToTrash.count + result.deleted.count
-        summary.bytes = result.trashedBytes + result.reclaimedBytes
-        summary.failures = (result.failed + result.skipped).map { ($0.path, $0.reason) }
-        return summary
     }
 
-    /// Clean `Artifact`s (privacy, uninstall leftovers, mail, etc.) through
-    /// `ArtifactCleaner`, which validates each against its allowed root.
+    /// Clean `Artifact`s (privacy, uninstall leftovers, mail, etc.) through the
+    /// Rust artifact cleaner, which validates each against its allowed root.
     static func cleanArtifacts(_ artifacts: [Artifact], permanent: Bool = false) async -> RemovalSummary {
-        let result = await engine {
-            ArtifactCleaner().clean(artifacts, apply: true, permanent: permanent, includeCaution: true)
+        do {
+            return try await RustBackend.removeArtifacts(artifacts, permanent: permanent)
+        } catch {
+            var summary = RemovalSummary()
+            summary.failures = artifacts.map { ($0.path, error.localizedDescription) }
+            return summary
         }
-        var summary = RemovalSummary()
-        summary.removed = result.movedToTrash.count + result.deleted.count
-        summary.bytes = result.trashedBytes + result.reclaimedBytes
-        summary.failures = (result.failed + result.skipped).map { ($0.path, $0.reason) }
-        return summary
     }
 
     /// Move arbitrary user-chosen files (duplicates, large files, disk images)

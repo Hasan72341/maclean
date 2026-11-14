@@ -50,6 +50,15 @@ elif [[ -d "$ROOT/Sources/MacLeanCore/Resources/bin" ]]; then
   cp -R "$ROOT/Sources/MacLeanCore/Resources/bin" "$APP/Contents/Resources/bin"
 fi
 
+# The app runs this binary for scans, listings and removals. local-sign.sh signs
+# every Mach-O file in Contents/Resources/bin with the app's stable identifier.
+"$ROOT/scripts/build-rust.sh"
+RUST_BIN="$ROOT/dist/maclean"
+[[ -x "$RUST_BIN" ]] || { echo "missing Rust backend: $RUST_BIN" >&2; exit 1; }
+mkdir -p "$APP/Contents/Resources/bin"
+cp "$RUST_BIN" "$APP/Contents/Resources/bin/maclean"
+chmod 755 "$APP/Contents/Resources/bin/maclean"
+
 [[ -f "$ROOT/packaging/AppIcon.icns" ]] && cp "$ROOT/packaging/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 
 cat > "$APP/Contents/Info.plist" <<PLIST

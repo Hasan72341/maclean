@@ -582,41 +582,64 @@ final class ProtectionStore: ObservableObject {
         mailState = .loading("Scanning…"); photosState = .loading("Scanning…")
         documentsState = .loading("Scanning…"); storesState = .loading("Scanning…")
         let similar = photosSimilar
-        let report = await engine(priority: .userInitiated) {
-            DeepScanner.scan(includePermissions: false, includeSimilarPhotos: similar)
+        do {
+            let report = try await RustBackend.deep(includeSimilar: similar)
+            let now = Date()
+            mail = report.mailTrash; mailState = .loaded(now)
+            photos = report.photos; photosState = .loaded(now)
+            documents = report.documentVersions; documentsState = .loaded(now)
+            stores = report.protectedStores; storesState = .loaded(now)
+            deepDuration = now.timeIntervalSince(started)
+            deepState = .loaded(now)
+        } catch {
+            let now = Date()
+            mailState = .failed(error.localizedDescription)
+            photosState = .failed(error.localizedDescription)
+            documentsState = .failed(error.localizedDescription)
+            storesState = .failed(error.localizedDescription)
+            deepDuration = now.timeIntervalSince(started)
+            deepState = .failed(error.localizedDescription)
         }
-        let now = Date()
-        mail = report.mailTrash; mailState = .loaded(now)
-        photos = report.photos; photosState = .loaded(now)
-        documents = report.documentVersions; documentsState = .loaded(now)
-        stores = report.protectedStores; storesState = .loaded(now)
-        deepDuration = now.timeIntervalSince(started)
-        deepState = .loaded(now)
     }
 
     func scanMail() async {
         mailState = .loading("Scanning Mail trash…")
-        mail = await engine { MailTrashScanner.scan() }
-        mailState = .loaded(Date())
+        do {
+            mail = try await RustBackend.mailTrash(includeJunk: false)
+            mailState = .loaded(Date())
+        } catch {
+            mailState = .failed(error.localizedDescription)
+        }
     }
 
     func scanPhotos() async {
         photosState = .loading("Hashing Photos originals…")
-        let similar = photosSimilar
-        photos = await engine { PhotosDuplicateScanner.scan(includeSimilar: similar) }
-        photosState = .loaded(Date())
+        do {
+            photos = try await RustBackend.photos(includeSimilar: photosSimilar)
+            photosState = .loaded(Date())
+        } catch {
+            photosState = .failed(error.localizedDescription)
+        }
     }
 
     func scanDocuments() async {
         documentsState = .loading("Reading document versions…")
-        documents = await engine { DocumentVersionsScanner.scan() }
-        documentsState = .loaded(Date())
+        do {
+            documents = try await RustBackend.documentVersions()
+            documentsState = .loaded(Date())
+        } catch {
+            documentsState = .failed(error.localizedDescription)
+        }
     }
 
     func scanStores() async {
         storesState = .loading("Measuring protected stores and universal binaries…")
-        stores = await engine { ProtectedStoreScanner.scan() }
-        storesState = .loaded(Date())
+        do {
+            stores = try await RustBackend.protectedStores()
+            storesState = .loaded(Date())
+        } catch {
+            storesState = .failed(error.localizedDescription)
+        }
     }
 
     // MARK: Deep cleaning

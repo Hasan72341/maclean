@@ -197,18 +197,22 @@ final class SpaceStore: ObservableObject {
 
     func scanDuplicates() async {
         dupState = .loading("Hashing files with matching sizes…")
-        let roots = dupRoots.map { URL(fileURLWithPath: $0) }
+        let roots = dupRoots
         let minBytes = Int64(dupMinMB * 1_048_576)
-        let groups = await engine { DuplicateScanner.scan(directories: roots, minBytes: max(1, minBytes)) }
-        let paths = groups.flatMap(\.paths)
-        let info = await engine { () -> [String: SpaceFile] in
-            var map: [String: SpaceFile] = [:]
-            for path in paths { if let f = SpaceFile.load(path, measure: false) { map[path] = f } }
-            return map
+        do {
+            let groups = try await RustBackend.duplicates(paths: roots, minBytes: max(1, minBytes))
+            let paths = groups.flatMap(\.paths)
+            let info = await engine { () -> [String: SpaceFile] in
+                var map: [String: SpaceFile] = [:]
+                for path in paths { if let f = SpaceFile.load(path, measure: false) { map[path] = f } }
+                return map
+            }
+            duplicates = groups
+            dupInfo = info
+            dupState = .loaded(Date())
+        } catch {
+            dupState = .failed(error.localizedDescription)
         }
-        duplicates = groups
-        dupInfo = info
-        dupState = .loaded(Date())
     }
 
     func duplicateGroup(_ hash: String) -> DuplicateGroup? { duplicates.first { $0.hash == hash } }
@@ -250,10 +254,12 @@ final class SpaceStore: ObservableObject {
 
     func scanDiskImages() async {
         diskImagesState = .loading("Looking for disk images…")
-        let age = diskImageAgeDays
-        let minBytes = Int64(diskImageMinMB) * 1_048_576
-        diskImages = await engine { DiskImageScanner.scan(olderThanDays: age, minBytes: minBytes) }
-        diskImagesState = .loaded(Date())
+        do {
+            diskImages = try await RustBackend.diskImages(olderThanDays: diskImageAgeDays, minBytes: Int64(diskImageMinMB) * 1_048_576)
+            diskImagesState = .loaded(Date())
+        } catch {
+            diskImagesState = .failed(error.localizedDescription)
+        }
     }
 
     // MARK: - Project build files
@@ -350,8 +356,12 @@ final class SpaceStore: ObservableObject {
 
     func scanCloud() async {
         cloudState = .loading("Measuring cloud storage folders…")
-        cloud = await engine { CloudScanner.scan(minLargeBytes: 50 * 1_048_576) }
-        cloudState = .loaded(Date())
+        do {
+            cloud = try await RustBackend.cloud()
+            cloudState = .loaded(Date())
+        } catch {
+            cloudState = .failed(error.localizedDescription)
+        }
     }
 
     func cloudLocation(_ path: String) -> CloudLocation? { cloud?.locations.first { $0.path == path } }
@@ -388,13 +398,17 @@ final class SpaceStore: ObservableObject {
 
     func scanMail() async {
         mailState = .loading("Reading Mail attachment folders…")
-        mail = await engine { MailScanner.scan() }
-        let mailDir = SpacePaths.url("Library/Mail").path
-        if mail.isEmpty, FileManager.default.fileExists(atPath: mailDir), !FileManager.default.isReadableFile(atPath: mailDir) {
-            mailState = .failed("Mail data is protected. Grant Full Disk Access to MacLean to scan attachments.")
-            return
+        do {
+            mail = try await RustBackend.mailAttachments()
+            let mailDir = SpacePaths.url("Library/Mail").path
+            if mail.isEmpty, FileManager.default.fileExists(atPath: mailDir), !FileManager.default.isReadableFile(atPath: mailDir) {
+                mailState = .failed("Mail data is protected. Grant Full Disk Access to MacLean to scan attachments.")
+                return
+            }
+            mailState = .loaded(Date())
+        } catch {
+            mailState = .failed(error.localizedDescription)
         }
-        mailState = .loaded(Date())
     }
 
     // MARK: - Empty folders

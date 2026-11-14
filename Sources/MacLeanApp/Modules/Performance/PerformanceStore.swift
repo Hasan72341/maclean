@@ -452,12 +452,15 @@ final class PerformanceStore: ObservableObject {
 
     func loadStartup() async {
         startupState = .loading("Reading launchd property lists…")
-        let result = await engine { () -> ([StartupItem], [String: PerformanceLaunchStatus]) in
-            (PerformanceScanner.startupItems(), PerformanceShell.launchctlList())
+        do {
+            let items = try await RustBackend.performance().startupItems
+            let statuses = await engine { PerformanceShell.launchctlList() }
+            startupItems = items
+            launchStatus = statuses
+            startupState = .loaded(Date())
+        } catch {
+            startupState = .failed(error.localizedDescription)
         }
-        startupItems = result.0
-        launchStatus = result.1
-        startupState = .loaded(Date())
     }
 
     func items(_ filter: PerformanceStartupFilter) -> [StartupItem] {
@@ -633,9 +636,13 @@ final class PerformanceStore: ObservableObject {
 
     func loadSnapshots() async {
         snapshotState = .loading("Listing local Time Machine snapshots…")
-        let names = await engine { PerformanceScanner.localSnapshots() }
-        snapshots = names.map(PerformanceShell.snapshot(from:)).sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
-        snapshotState = .loaded(Date())
+        do {
+            let names = try await RustBackend.performance().localSnapshots
+            snapshots = names.map(PerformanceShell.snapshot(from:)).sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+            snapshotState = .loaded(Date())
+        } catch {
+            snapshotState = .failed(error.localizedDescription)
+        }
     }
 
     func deleteSnapshots(_ list: [PerformanceSnapshot]) async -> ProcessResult? {
@@ -661,9 +668,13 @@ final class PerformanceStore: ObservableObject {
 
     func loadMemory() async {
         memoryState = .loading("Reading vm_stat…")
-        let stats = await engine { PerformanceScanner.memory() }
-        memoryStats = stats
-        memoryState = stats == nil ? .failed("vm_stat failed") : .loaded(Date())
+        do {
+            let stats = try await RustBackend.performance().memory
+            memoryStats = stats
+            memoryState = stats == nil ? .failed("vm_stat failed") : .loaded(Date())
+        } catch {
+            memoryState = .failed(error.localizedDescription)
+        }
     }
 
     func freeRAM() async {

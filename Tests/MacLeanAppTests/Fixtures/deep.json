@@ -1,0 +1,116 @@
+{
+  "documentVersions": {
+    "files": [],
+    "selectedBytes": 0,
+    "totalBytes": 0
+  },
+  "generated": "2026-11-14T07:06:47Z",
+  "mailTrash": {
+    "mailboxes": [
+      {
+        "account": "AFD9A1DD-9770-4C22-AFB0-343421639904",
+        "bytes": 0,
+        "mailbox": "Deleted Messages",
+        "messageCount": 0,
+        "path": "/Users/example/Library/Mail/V10/AFD9A1DD-9770-4C22-AFB0-343421639904/Deleted Messages.mbox"
+      }
+    ],
+    "totalBytes": 0
+  },
+  "permissions": {
+    "database": "",
+    "fullDiskAccess": false,
+    "grants": []
+  },
+  "photos": {
+    "exactGroups": [
+      {
+        "hash": "75b0ab5fd4b013b89a40a90897c537e51994e73c7b370b88f428e60aa6ce3ce3",
+        "paths": [
+          "/Users/example/Pictures/Photos Library.photoslibrary/originals/4/4B17E212-341A-471D-99E1-7FF21B9E394F.mp4",
+          "/Users/example/Pictures/Photos Library.photoslibrary/originals/4/4D2D8694-62A5-4215-90DE-ACAB0AF174A5.mp4",
+          "/Users/example/Pictures/Photos Library.photoslibrary/originals/5/551C900B-C336-43AD-BB1D-5571E25A0946.mp4",
+          "/Users/example/Pictures/Photos Library.photoslibrary/originals/7/71052607-0F81-43CF-8680-3AB54CCC65E4.mp4",
+          "/Users/example/Pictures/Photos Library.photoslibrary/originals/7/7BF7A90F-CD71-4729-ADBA-7E9FD808C80D.mp4",
+          "/Users/example/Pictures/Photos Library.photoslibrary/originals/B/B465C648-B574-43E7-AA5F-0C5E33BB6860.mp4",
+          "/Users/example/Pictures/Photos Library.photoslibrary/originals/F/F77A545C-944C-499F-A2DE-76573A28BEB7.mp4",
+          "/Users/example/Pictures/Photos Library.photoslibrary/originals/F/FD18510F-7F4C-4B54-A683-344E9EF396DD.mp4"
+        ],
+        "size": 8185054
+      },
+      {
+        "hash": "f19a5356789d93a1a0c5572c336a2360a367a19108a956e1f531eaba9fabf6a5",
+        "paths": [
+          "/Users/example/Pictures/Photos Library.photoslibrary/originals/4/46957C54-9893-4A55-978B-FB66DDE1BC27.mp4",
+          "/Users/example/Pictures/Photos Library.photoslibrary/originals/8/83DCA53B-FE77-406C-AA81-F9ED4D387144.mp4",
+          "/Users/example/Pictures/Photos Library.photoslibrary/originals/9/93F85263-9803-4F72-8E81-C678137B41F6.mp4"
+        ],
+        "size": 1384830
+      }
+    ],
+    "libraries": [
+      {
+        "bytes": 2817069056,
+        "originalFiles": 2453,
+        "path": "/Users/example/Pictures/Photos Library.photoslibrary"
+      }
+    ],
+    "similarBytes": 0,
+    "similarGroups": [],
+    "wastedBytes": 65077617
+  },
+  "protectedStores": {
+    "deletedUsers": [],
+    "documentVersions": [],
+    "errors": [],
+    "isRoot": false,
+    "systemCaches": [
+      {
+        "bytes": 1812819968,
+        "detail": "/private/var/db/diagnostics",
+        "device": 16777235,
+        "inode": 18426,
+        "kind": "system-cache",
+        "name": "Special",
+        "path": "/private/var/db/diagnostics/Special",
+        "requiresRoot": true
+      },
+      {
+        "bytes": 523468800,
+        "detail": "/private/var/db/diagnostics",
+        "device": 16777235,
+        "inode": 18425,
+        "kind": "system-cache",
+        "name": "Persist",
+        "path": "/private/var/db/diagnostics/Persist",
+        "requiresRoot": true
+      }
+    ],
+    "universalBinaries": [
+      {
+        "archs": [
+          "x86_64",
+          "arm64"
+        ],
+        "bytes": 531439616,
+        "device": 16777235,
+        "estimatedSavings": 265719808,
+        "inode": 165253220,
+        "name": "Google Chrome",
+        "path": "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/157.0.8103.39/Google Chrome Framework"
+      },
+      {
+        "archs": [
+          "x86_64",
+          "arm64"
+        ],
+        "bytes": 531439616,
+        "device": 16777235,
+        "estimatedSavings": 265719808,
+        "inode": 168395699,
+        "name": "Google Chrome",
+        "path": "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/157.0.8103.52/Google Chrome Framework"
+      }
+    ]
+  }
+}

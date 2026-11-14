@@ -1,0 +1,246 @@
+{
+  "localSnapshots": [],
+  "memory": {
+    "compressedBytes": 4587749376,
+    "freeBytes": 11308548096,
+    "pageSize": 16384,
+    "totalBytes": 25769803776,
+    "wiredBytes": 2616475648
+  },
+  "startupItems": [
+    {
+      "broken": false,
+      "kind": "Login item",
+      "label": "com.devrelay.updater",
+      "path": "/Users/example/Library/LaunchAgents/com.devrelay.updater.plist",
+      "program": "/Users/example/.devrelay/bin/devrelay-update",
+      "requiresRoot": false,
+      "scope": "user"
+    },
+    {
+      "broken": false,
+      "kind": "Login item",
+      "label": "com.google.GoogleUpdater.wake",
+      "path": "/Users/example/Library/LaunchAgents/com.google.GoogleUpdater.wake.plist",
+      "program": "/Users/example/Library/Application Support/Google/GoogleUpdater/Current/GoogleUpdater.app/Contents/MacOS/GoogleUpdater",
+      "requiresRoot": false,
+      "scope": "user"
+    },
+    {
+      "broken": false,
+      "kind": "Login item",
+      "label": "com.google.keystone.agent",
+      "path": "/Users/example/Library/LaunchAgents/com.google.keystone.agent.plist",
+      "program": "",
+      "requiresRoot": false,
+      "scope": "user"
+    },
+    {
+      "broken": false,
+      "kind": "Login item",
+      "label": "com.google.keystone.xpcservice",
+      "path": "/Users/example/Library/LaunchAgents/com.google.keystone.xpcservice.plist",
+      "program": "",
+      "requiresRoot": false,
+      "scope": "user"
+    },
+    {
+      "broken": false,
+      "kind": "Login item",
+      "label": "com.stremio.service",
+      "path": "/Users/example/Library/LaunchAgents/com.stremio.service.plist",
+      "program": "/usr/bin/open",
+      "requiresRoot": false,
+      "scope": "user"
+    },
+    {
+      "broken": false,
+      "kind": "Launch daemon",
+      "label": "dev.orbstack.OrbStack.privhelper",
+      "path": "/Library/LaunchDaemons/dev.orbstack.OrbStack.privhelper.plist",
+      "program": "/Library/PrivilegedHelperTools/dev.orbstack.OrbStack.privhelper",
+      "requiresRoot": true,
+      "scope": "system"
+    },
+    {
+      "broken": false,
+      "kind": "Login item",
+      "label": "homebrew.mxcl.tor",
+      "path": "/Users/example/Library/LaunchAgents/homebrew.mxcl.tor.plist",
+      "program": "/opt/homebrew/opt/tor/bin/tor",
+      "requiresRoot": false,
+      "scope": "user"
+    },
+    {
+      "broken": false,
+      "kind": "Login item",
+      "label": "io.sideloadly.daemon",
+      "path": "/Users/example/Library/LaunchAgents/io.sideloadly.daemon.plist",
+      "program": "/Applications/Sideloadly.app/Contents/Resources/sideloadly-daemon",
+      "requiresRoot": false,
+      "scope": "user"
+    },
+    {
+      "broken": false,
+      "kind": "Launch daemon",
+      "label": "org.wireshark.ChmodBPF",
+      "path": "/Library/LaunchDaemons/org.wireshark.ChmodBPF.plist",
+      "program": "/Library/Application Support/Wireshark/ChmodBPF/ChmodBPF",
+      "requiresRoot": true,
+      "scope": "system"
+    },
+    {
+      "broken": false,
+      "kind": "Launch daemon",
+      "label": "systems.determinate.nix-daemon",
+      "path": "/Library/LaunchDaemons/systems.determinate.nix-daemon.plist",
+      "program": "/usr/local/bin/determinate-nixd",
+      "requiresRoot": true,
+      "scope": "system"
+    },
+    {
+      "broken": false,
+      "kind": "Launch daemon",
+      "label": "systems.determinate.nix-installer.nix-hook",
+      "path": "/Library/LaunchDaemons/systems.determinate.nix-installer.nix-hook.plist",
+      "program": "/bin/sh",
+      "requiresRoot": true,
+      "scope": "system"
+    },
+    {
+      "broken": false,
+      "kind": "Launch daemon",
+      "label": "systems.determinate.nix-store",
+      "path": "/Library/LaunchDaemons/systems.determinate.nix-store.plist",
+      "program": "/usr/local/bin/determinate-nixd",
+      "requiresRoot": true,
+      "scope": "system"
+    },
+    {
+      "broken": false,
+      "kind": "Login item",
+      "label": "tech.example.mac-vm-admin",
+      "path": "/Users/example/Library/LaunchAgents/tech.example.mac-vm-admin.plist",
+      "program": "/opt/homebrew/opt/python@3.14/bin/python3.14",
+      "requiresRoot": false,
+      "scope": "user"
+    },
+    {
+      "broken": false,
+      "kind": "Login item",
+      "label": "tech.example.mac-vm-host-status",
+      "path": "/Users/example/Library/LaunchAgents/tech.example.mac-vm-host-status.plist",
+      "program": "/Users/example/.local/libexec/macvm-host-status",
+      "requiresRoot": false,
+      "scope": "user"
+    },
+    {
+      "broken": false,
+      "kind": "Login item",
+      "label": "tech.example.mac-vm-media",
+      "path": "/Users/example/Library/LaunchAgents/tech.example.mac-vm-media.plist",
+      "program": "/usr/bin/python3",
+      "requiresRoot": false,
+      "scope": "user"
+    },
+    {
+      "broken": false,
+      "kind": "Login item",
+      "label": "tech.example.mac-vm-model-watch",
+      "path": "/Users/example/Library/LaunchAgents/tech.example.mac-vm-model-watch.plist",
+      "program": "/usr/bin/python3",
+      "requiresRoot": false,
+      "scope": "user"
+    },
+    {
+      "broken": false,
+      "kind": "Login item",
+      "label": "tech.example.mac-vm-next-upload",
+      "path": "/Users/example/Library/LaunchAgents/tech.example.mac-vm-next-upload.plist",
+      "program": "/usr/bin/caffeinate",
+      "requiresRoot": false,
+      "scope": "user"
+    },
+    {
+      "broken": false,
+      "kind": "Login item",
+      "label": "tech.example.macvm-settings",
+      "path": "/Users/example/Library/LaunchAgents/tech.example.macvm-settings.plist",
+      "program": "/Users/example/Applications/Mac VM Settings.app/Contents/MacOS/MacVMSettings",
+      "requiresRoot": false,
+      "scope": "user"
+    },
+    {
+      "broken": false,
+      "kind": "Login item",
+      "label": "tech.example.stealthterm",
+      "path": "/Users/example/Library/LaunchAgents/tech.example.stealthterm.plist",
+      "program": "/Applications/StealthTerm.app/Contents/MacOS/nyora",
+      "requiresRoot": false,
+      "scope": "user"
+    },
+    {
+      "broken": false,
+      "kind": "Launch daemon",
+      "label": "tech.example.stealthterm.watchdog",
+      "path": "/Library/LaunchDaemons/tech.example.stealthterm.watchdog.plist",
+      "program": "/Applications/StealthTerm.app/Contents/MacOS/nyora",
+      "requiresRoot": true,
+      "scope": "system"
+    },
+    {
+      "broken": false,
+      "kind": "Login item",
+      "label": "tech.example.supertart-research-hypervisor",
+      "path": "/Users/example/Library/LaunchAgents/tech.example.supertart-research-hypervisor.plist",
+      "program": "/usr/bin/python3",
+      "requiresRoot": false,
+      "scope": "user"
+    },
+    {
+      "broken": false,
+      "kind": "Login item",
+      "label": "tech.example.tart-app-resign",
+      "path": "/Users/example/Library/LaunchAgents/tech.example.tart-app-resign.plist",
+      "program": "/bin/zsh",
+      "requiresRoot": false,
+      "scope": "user"
+    },
+    {
+      "broken": false,
+      "kind": "Login item",
+      "label": "tech.example.tart-transcribe",
+      "path": "/Users/example/Library/LaunchAgents/tech.example.tart-transcribe.plist",
+      "program": "/Users/example/Applications/TartTranscribe.app/Contents/MacOS/tart-transcribe",
+      "requiresRoot": false,
+      "scope": "user"
+    },
+    {
+      "broken": false,
+      "kind": "Login item",
+      "label": "tech.example.tart-transcribe.popup",
+      "path": "/Users/example/Library/LaunchAgents/tech.example.tart-transcribe.popup.plist",
+      "program": "/Users/example/.local/bin/tart-popup",
+      "requiresRoot": false,
+      "scope": "user"
+    },
+    {
+      "broken": false,
+      "kind": "Login item",
+      "label": "tech.example.tart-transcribe.resign",
+      "path": "/Users/example/Library/LaunchAgents/tech.example.tart-transcribe.resign.plist",
+      "program": "/bin/zsh",
+      "requiresRoot": false,
+      "scope": "user"
+    },
+    {
+      "broken": false,
+      "kind": "Login item",
+      "label": "xyz.nyora.maclean.monitor",
+      "path": "/Users/example/Library/LaunchAgents/xyz.nyora.maclean.monitor.plist",
+      "program": "/Applications/MacLean.app/Contents/MacOS/maclean-monitor",
+      "requiresRoot": false,
+      "scope": "user"
+    }
+  ]
+}

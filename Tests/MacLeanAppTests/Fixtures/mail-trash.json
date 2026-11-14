@@ -1,0 +1,12 @@
+{
+  "mailboxes" : [
+    {
+      "account" : "AFD9A1DD-9770-4C22-AFB0-343421639904",
+      "bytes" : 0,
+      "mailbox" : "Deleted Messages",
+      "messageCount" : 0,
+      "path" : "\/Users\/example\/Library\/Mail\/V10\/AFD9A1DD-9770-4C22-AFB0-343421639904\/Deleted Messages.mbox"
+    }
+  ],
+  "totalBytes" : 0
+}

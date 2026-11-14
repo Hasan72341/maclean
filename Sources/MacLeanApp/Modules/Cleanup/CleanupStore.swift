@@ -444,22 +444,16 @@ final class CleanupStore: ObservableObject {
 
     // MARK: Cleaning
 
-    /// Runs the engine `Cleaner` on the given items, records the result and
+    /// Runs the backend cleaner on the given items, records the result and
     /// drops removed items from every cached dataset.
     func clean(_ targets: [JunkItem], title: String) async {
         guard !targets.isEmpty, !cleaning else { return }
         cleaning = true
         defer { cleaning = false }
         let permanent = settings.permanent
-        let list = targets
-        let result = await engine {
-            Cleaner().clean(list, options: CleanOptions(apply: true, permanent: permanent, includeCaution: true))
-        }
-        let removed = result.movedToTrash + result.deleted
-        var summary = RemovalSummary()
-        summary.removed = removed.count
-        summary.bytes = result.trashedBytes + result.reclaimedBytes
-        summary.failures = (result.failed + result.skipped).map { ($0.path, $0.reason) }
+        let summary = await EngineActions.cleanJunk(targets, permanent: permanent)
+        let failurePaths = Set(summary.failures.map(\.path))
+        let removed = targets.filter { !failurePaths.contains($0.path) }
         let tallies = tallies(removed)
         lastClean = CleanupRun(
             date: Date(),

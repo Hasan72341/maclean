@@ -593,16 +593,24 @@ final class MonitorStore: ObservableObject {
     func loadVMStats(force: Bool = false) async {
         if !force, vmStatsState.loadedAt != nil || vmStatsState.isLoading { return }
         vmStatsState = .loading("Running vm_stat through the engine…")
-        let stats = await engine(priority: .utility) { PerformanceScanner.memory() }
-        vmStats = stats
-        vmStatsState = stats == nil ? .failed("vm_stat failed") : .loaded(Date())
+        do {
+            let stats = try await RustBackend.performance().memory
+            vmStats = stats
+            vmStatsState = stats == nil ? .failed("vm_stat failed") : .loaded(Date())
+        } catch {
+            vmStatsState = .failed(error.localizedDescription)
+        }
     }
 
     func loadSnapshots(force: Bool = false) async {
         if !force, snapshotsState.loadedAt != nil || snapshotsState.isLoading { return }
         snapshotsState = .loading("Listing local Time Machine snapshots…")
-        snapshots = await engine(priority: .utility) { PerformanceScanner.localSnapshots() }
-        snapshotsState = .loaded(Date())
+        do {
+            snapshots = try await RustBackend.performance().localSnapshots
+            snapshotsState = .loaded(Date())
+        } catch {
+            snapshotsState = .failed(error.localizedDescription)
+        }
     }
 
     func loadParents(force: Bool = false) async {

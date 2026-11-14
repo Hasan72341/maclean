@@ -1,0 +1,70 @@
+{
+  "apply": false,
+  "artifacts": [
+    {
+      "allowedRoot": "/Users/example/Library/Application Support/Google/Chrome/Profile 1",
+      "autoselect": false,
+      "bytes": 40271872,
+      "detail": "Google Chrome \u00b7 Profile 1",
+      "device": 16777235,
+      "files": 1,
+      "group": "Browsing history",
+      "inode": 282079,
+      "isDirectory": false,
+      "modified": "2026-11-14T06:19:16Z",
+      "path": "/Users/example/Library/Application Support/Google/Chrome/Profile 1/History",
+      "risk": "caution"
+    },
+    {
+      "allowedRoot": "/Users/example/Library/Application Support/Google/Chrome/Profile 10",
+      "autoselect": false,
+      "bytes": 4390912,
+      "detail": "Google Chrome \u00b7 Profile 10",
+      "device": 16777235,
+      "files": 1,
+      "group": "Browsing history",
+      "inode": 75781198,
+      "isDirectory": false,
+      "modified": "2026-11-13T23:09:21Z",
+      "path": "/Users/example/Library/Application Support/Google/Chrome/Profile 10/History",
+      "risk": "caution"
+    },
+    {
+      "allowedRoot": "/Users/example/Library/Application Support/Google/Chrome/Profile 2",
+      "autoselect": false,
+      "bytes": 3473408,
+      "detail": "Google Chrome \u00b7 Profile 2",
+      "device": 16777235,
+      "files": 1,
+      "group": "Browsing history",
+      "inode": 1819053,
+      "isDirectory": false,
+      "modified": "2026-11-11T00:57:30Z",
+      "path": "/Users/example/Library/Application Support/Google/Chrome/Profile 2/History",
+      "risk": "caution"
+    },
+    {
+      "allowedRoot": "/Users/example/Library/Safari",
+      "autoselect": false,
+      "bytes": 3211264,
+      "detail": "Safari",
+      "device": 16777235,
+      "files": 1,
+      "group": "Browsing history",
+      "inode": 112525,
+      "isDirectory": false,
+      "modified": "2026-09-24T20:13:16Z",
+      "path": "/Users/example/Library/Safari/History.db",
+      "risk": "caution"
+    }
+  ],
+  "deleted": [],
+  "failed": [],
+  "movedToTrash": [],
+  "planned": [],
+  "reclaimedBytes": 0,
+  "skipped": [],
+  "title": "Privacy",
+  "totalBytes": 63041536,
+  "trashedBytes": 0
+}

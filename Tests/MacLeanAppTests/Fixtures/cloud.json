@@ -1,0 +1,28 @@
+{
+  "largeFiles": [
+    {
+      "bytes": 111234720,
+      "modified": "2026-07-10T22:00:23Z",
+      "path": "/Users/example/Library/Mobile Documents/com~apple~CloudDocs/Downloads/Payload/Nyora.app/Nyora.debug.dylib"
+    },
+    {
+      "bytes": 111234720,
+      "modified": "2026-07-10T22:00:23Z",
+      "path": "/Users/example/Library/Mobile Documents/com~apple~CloudDocs/Downloads/Payload 2/Nyora.app/Nyora.debug.dylib"
+    }
+  ],
+  "locations": [
+    {
+      "bytes": 242253824,
+      "files": 261,
+      "name": "iCloud Drive",
+      "path": "/Users/example/Library/Mobile Documents/com~apple~CloudDocs"
+    },
+    {
+      "bytes": 0,
+      "files": 0,
+      "name": "OneDrive-Work",
+      "path": "/Users/example/Library/CloudStorage/OneDrive-Work"
+    }
+  ]
+}

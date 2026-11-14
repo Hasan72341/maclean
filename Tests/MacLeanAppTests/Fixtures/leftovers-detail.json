@@ -1,0 +1,372 @@
+[
+  {
+    "appID" : "com.microsoft.autoupdate.helper",
+    "bytes" : 397312,
+    "confidence" : "Medium",
+    "items" : [
+      {
+        "allowedRoot" : "\/Library\/PrivilegedHelperTools",
+        "autoselect" : true,
+        "bytes" : 397312,
+        "detail" : "com.microsoft.autoupdate.helper",
+        "device" : 16777235,
+        "files" : 1,
+        "group" : "Privileged helper",
+        "inode" : 110175446,
+        "isDirectory" : false,
+        "modified" : "2026-09-18T21:46:34Z",
+        "path" : "\/Library\/PrivilegedHelperTools\/com.microsoft.autoupdate.helper",
+        "risk" : "caution"
+      }
+    ],
+    "name" : "Autoupdate",
+    "reasons" : [
+      "Found in 1 location: Privileged helper",
+      "Not modified for 56 days",
+      "1 launch item or helper tool point at a program that no longer exists",
+      "1 item is in \/Library and may need administrator rights to remove",
+      "Another app from com.microsoft is installed and may share this data"
+    ],
+    "trashedApp" : null,
+    "vendorInstalled" : true
+  },
+  {
+    "appID" : "com.contoso.host",
+    "bytes" : 4096,
+    "confidence" : "Medium",
+    "items" : [
+      {
+        "allowedRoot" : "\/Users\/example\/Library\/Preferences",
+        "autoselect" : true,
+        "bytes" : 4096,
+        "detail" : "com.contoso.host",
+        "device" : 16777235,
+        "files" : 1,
+        "group" : "Preferences",
+        "inode" : 168493746,
+        "isDirectory" : false,
+        "modified" : "2026-11-12T00:00:06Z",
+        "path" : "\/Users\/example\/Library\/Preferences\/com.contoso.host.plist",
+        "risk" : "caution"
+      }
+    ],
+    "name" : "Host",
+    "reasons" : [
+      "Found in 1 location: Preferences",
+      "Not modified for 2 days"
+    ],
+    "trashedApp" : null,
+    "vendorInstalled" : false
+  },
+  {
+    "appID" : "com.globaldelight.boom3dhelper",
+    "bytes" : 4096,
+    "confidence" : "Medium",
+    "items" : [
+      {
+        "allowedRoot" : "\/Users\/example\/Library\/Preferences",
+        "autoselect" : true,
+        "bytes" : 4096,
+        "detail" : "com.globaldelight.boom3dhelper",
+        "device" : 16777235,
+        "files" : 1,
+        "group" : "Preferences",
+        "inode" : 166169049,
+        "isDirectory" : false,
+        "modified" : "2026-11-08T20:56:47Z",
+        "path" : "\/Users\/example\/Library\/Preferences\/com.globaldelight.Boom3DHelper.plist",
+        "risk" : "caution"
+      }
+    ],
+    "name" : "Boom3dhelper",
+    "reasons" : [
+      "Found in 1 location: Preferences",
+      "Not modified for 5 days"
+    ],
+    "trashedApp" : null,
+    "vendorInstalled" : false
+  },
+  {
+    "appID" : "com.openai.chat",
+    "bytes" : 4096,
+    "confidence" : "Medium",
+    "items" : [
+      {
+        "allowedRoot" : "\/Users\/example\/Library\/Application Support",
+        "autoselect" : true,
+        "bytes" : 4096,
+        "detail" : "com.openai.chat",
+        "device" : 16777235,
+        "files" : 1,
+        "group" : "Application Support",
+        "inode" : 168581907,
+        "isDirectory" : true,
+        "modified" : "2026-11-12T02:41:53Z",
+        "path" : "\/Users\/example\/Library\/Application Support\/com.openai.chat",
+        "risk" : "caution"
+      }
+    ],
+    "name" : "Chat",
+    "reasons" : [
+      "Found in 1 location: Application Support",
+      "Not modified for 2 days"
+    ],
+    "trashedApp" : null,
+    "vendorInstalled" : false
+  },
+  {
+    "appID" : "org.swift.swiftpm",
+    "bytes" : 348160,
+    "confidence" : "Low",
+    "items" : [
+      {
+        "allowedRoot" : "\/Users\/example\/Library\/Caches",
+        "autoselect" : true,
+        "bytes" : 348160,
+        "detail" : "org.swift.swiftpm",
+        "device" : 16777235,
+        "files" : 6,
+        "group" : "Caches",
+        "inode" : 144844300,
+        "isDirectory" : true,
+        "modified" : "2026-11-14T00:08:09Z",
+        "path" : "\/Users\/example\/Library\/Caches\/org.swift.swiftpm",
+        "risk" : "caution"
+      }
+    ],
+    "name" : "Swiftpm",
+    "reasons" : [
+      "Found in 1 location: Caches",
+      "Modified today"
+    ],
+    "trashedApp" : null,
+    "vendorInstalled" : false
+  },
+  {
+    "appID" : "com.facebook.family",
+    "bytes" : 8192,
+    "confidence" : "Low",
+    "items" : [
+      {
+        "allowedRoot" : "\/Users\/example\/Library\/Group Containers",
+        "autoselect" : true,
+        "bytes" : 8192,
+        "detail" : "com.facebook.family",
+        "device" : 16777235,
+        "files" : 2,
+        "group" : "Group container",
+        "inode" : 168372254,
+        "isDirectory" : true,
+        "modified" : "2026-11-11T21:28:20Z",
+        "path" : "\/Users\/example\/Library\/Group Containers\/group.com.facebook.family",
+        "risk" : "caution"
+      }
+    ],
+    "name" : "Family",
+    "reasons" : [
+      "Found in 1 location: Group container",
+      "Not modified for 2 days"
+    ],
+    "trashedApp" : null,
+    "vendorInstalled" : false
+  },
+  {
+    "appID" : "is.workflow.my.app",
+    "bytes" : 8192,
+    "confidence" : "Low",
+    "items" : [
+      {
+        "allowedRoot" : "\/Users\/example\/Library\/Group Containers",
+        "autoselect" : true,
+        "bytes" : 8192,
+        "detail" : "is.workflow.my.app",
+        "device" : 16777235,
+        "files" : 2,
+        "group" : "Group container",
+        "inode" : 168399065,
+        "isDirectory" : true,
+        "modified" : "2026-11-12T02:43:35Z",
+        "path" : "\/Users\/example\/Library\/Group Containers\/group.is.workflow.my.app",
+        "risk" : "caution"
+      }
+    ],
+    "name" : "Workflow",
+    "reasons" : [
+      "Found in 1 location: Group container",
+      "Not modified for 2 days"
+    ],
+    "trashedApp" : null,
+    "vendorInstalled" : false
+  },
+  {
+    "appID" : "com.openai.sky.cuaservice",
+    "bytes" : 4096,
+    "confidence" : "Low",
+    "items" : [
+      {
+        "allowedRoot" : "\/Users\/example\/Library\/Group Containers",
+        "autoselect" : true,
+        "bytes" : 4096,
+        "detail" : "com.openai.sky.cuaservice",
+        "device" : 16777235,
+        "files" : 1,
+        "group" : "Group container",
+        "inode" : 168490562,
+        "isDirectory" : true,
+        "modified" : "2026-11-11T23:52:48Z",
+        "path" : "\/Users\/example\/Library\/Group Containers\/2DC432GLL2.com.openai.sky.CUAService",
+        "risk" : "caution"
+      }
+    ],
+    "name" : "Cuaservice",
+    "reasons" : [
+      "Found in 1 location: Group container",
+      "Not modified for 2 days"
+    ],
+    "trashedApp" : null,
+    "vendorInstalled" : false
+  },
+  {
+    "appID" : "developer.apple.wwdc",
+    "bytes" : 4096,
+    "confidence" : "Low",
+    "items" : [
+      {
+        "allowedRoot" : "\/Users\/example\/Library\/Group Containers",
+        "autoselect" : true,
+        "bytes" : 4096,
+        "detail" : "developer.apple.wwdc",
+        "device" : 16777235,
+        "files" : 1,
+        "group" : "Group container",
+        "inode" : 170372941,
+        "isDirectory" : true,
+        "modified" : "2026-11-14T00:33:27Z",
+        "path" : "\/Users\/example\/Library\/Group Containers\/group.developer.apple.wwdc",
+        "risk" : "caution"
+      }
+    ],
+    "name" : "Wwdc",
+    "reasons" : [
+      "Found in 1 location: Group container",
+      "Modified today",
+      "Another app from developer.apple is installed and may share this data"
+    ],
+    "trashedApp" : null,
+    "vendorInstalled" : true
+  },
+  {
+    "appID" : "groups.com.apple.podcasts",
+    "bytes" : 4096,
+    "confidence" : "Low",
+    "items" : [
+      {
+        "allowedRoot" : "\/Users\/example\/Library\/Group Containers",
+        "autoselect" : true,
+        "bytes" : 4096,
+        "detail" : "groups.com.apple.podcasts",
+        "device" : 16777235,
+        "files" : 1,
+        "group" : "Group container",
+        "inode" : 168596906,
+        "isDirectory" : true,
+        "modified" : "2026-11-12T02:58:41Z",
+        "path" : "\/Users\/example\/Library\/Group Containers\/243LU875E5.groups.com.apple.podcasts",
+        "risk" : "caution"
+      }
+    ],
+    "name" : "Podcasts",
+    "reasons" : [
+      "Found in 1 location: Group container",
+      "Not modified for 2 days"
+    ],
+    "trashedApp" : null,
+    "vendorInstalled" : false
+  },
+  {
+    "appID" : "is.workflow.shortcuts",
+    "bytes" : 4096,
+    "confidence" : "Low",
+    "items" : [
+      {
+        "allowedRoot" : "\/Users\/example\/Library\/Group Containers",
+        "autoselect" : true,
+        "bytes" : 4096,
+        "detail" : "is.workflow.shortcuts",
+        "device" : 16777235,
+        "files" : 1,
+        "group" : "Group container",
+        "inode" : 168303061,
+        "isDirectory" : true,
+        "modified" : "2026-11-11T20:01:57Z",
+        "path" : "\/Users\/example\/Library\/Group Containers\/group.is.workflow.shortcuts",
+        "risk" : "caution"
+      }
+    ],
+    "name" : "Shortcuts",
+    "reasons" : [
+      "Found in 1 location: Group container",
+      "Not modified for 2 days"
+    ],
+    "trashedApp" : null,
+    "vendorInstalled" : false
+  },
+  {
+    "appID" : "net.whatsapp.family",
+    "bytes" : 4096,
+    "confidence" : "Low",
+    "items" : [
+      {
+        "allowedRoot" : "\/Users\/example\/Library\/Group Containers",
+        "autoselect" : true,
+        "bytes" : 4096,
+        "detail" : "net.whatsapp.family",
+        "device" : 16777235,
+        "files" : 1,
+        "group" : "Group container",
+        "inode" : 168372262,
+        "isDirectory" : true,
+        "modified" : "2026-11-11T21:28:20Z",
+        "path" : "\/Users\/example\/Library\/Group Containers\/group.net.whatsapp.family",
+        "risk" : "caution"
+      }
+    ],
+    "name" : "Family",
+    "reasons" : [
+      "Found in 1 location: Group container",
+      "Not modified for 2 days",
+      "Another app from net.whatsapp is installed and may share this data"
+    ],
+    "trashedApp" : null,
+    "vendorInstalled" : true
+  },
+  {
+    "appID" : "net.whatsapp.whatsappsmb.shared",
+    "bytes" : 4096,
+    "confidence" : "Low",
+    "items" : [
+      {
+        "allowedRoot" : "\/Users\/example\/Library\/Group Containers",
+        "autoselect" : true,
+        "bytes" : 4096,
+        "detail" : "net.whatsapp.whatsappsmb.shared",
+        "device" : 16777235,
+        "files" : 1,
+        "group" : "Group container",
+        "inode" : 168372246,
+        "isDirectory" : true,
+        "modified" : "2026-11-11T21:28:20Z",
+        "path" : "\/Users\/example\/Library\/Group Containers\/group.net.whatsapp.WhatsAppSMB.shared",
+        "risk" : "caution"
+      }
+    ],
+    "name" : "Shared",
+    "reasons" : [
+      "Found in 1 location: Group container",
+      "Not modified for 2 days",
+      "Another app from net.whatsapp is installed and may share this data"
+    ],
+    "trashedApp" : null,
+    "vendorInstalled" : true
+  }
+]

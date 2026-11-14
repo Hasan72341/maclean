@@ -1,0 +1,76 @@
+{
+  "deletedUsers": [],
+  "documentVersions": [],
+  "errors": [],
+  "isRoot": false,
+  "systemCaches": [
+    {
+      "bytes": 1808072704,
+      "detail": "/private/var/db/diagnostics",
+      "device": 16777235,
+      "inode": 18426,
+      "kind": "system-cache",
+      "name": "Special",
+      "path": "/private/var/db/diagnostics/Special",
+      "requiresRoot": true
+    },
+    {
+      "bytes": 523620352,
+      "detail": "/private/var/db/diagnostics",
+      "device": 16777235,
+      "inode": 18425,
+      "kind": "system-cache",
+      "name": "Persist",
+      "path": "/private/var/db/diagnostics/Persist",
+      "requiresRoot": true
+    },
+    {
+      "bytes": 421904384,
+      "detail": "/private/var/db/uuidtext",
+      "device": 16777235,
+      "inode": 20581,
+      "kind": "system-cache",
+      "name": "dsc",
+      "path": "/private/var/db/uuidtext/dsc",
+      "requiresRoot": true
+    }
+  ],
+  "universalBinaries": [
+    {
+      "archs": [
+        "x86_64",
+        "arm64"
+      ],
+      "bytes": 531439616,
+      "device": 16777235,
+      "estimatedSavings": 265719808,
+      "inode": 165253220,
+      "name": "Google Chrome",
+      "path": "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/157.0.8103.39/Google Chrome Framework"
+    },
+    {
+      "archs": [
+        "x86_64",
+        "arm64"
+      ],
+      "bytes": 531439616,
+      "device": 16777235,
+      "estimatedSavings": 265719808,
+      "inode": 168395699,
+      "name": "Google Chrome",
+      "path": "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/157.0.8103.52/Google Chrome Framework"
+    },
+    {
+      "archs": [
+        "x86_64",
+        "arm64"
+      ],
+      "bytes": 531439616,
+      "device": 16777235,
+      "estimatedSavings": 265719808,
+      "inode": 166921805,
+      "name": "Google Chrome",
+      "path": "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/157.0.8103.40/Google Chrome Framework"
+    }
+  ]
+}

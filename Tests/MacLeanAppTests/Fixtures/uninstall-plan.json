@@ -1,0 +1,47 @@
+{
+  "app" : {
+    "bundleID" : "tech.example.stealthshot",
+    "bytes" : 94208,
+    "name" : "StealthShot",
+    "path" : "\/Applications\/StealthShot.app",
+    "version" : "1.0"
+  },
+  "result" : {
+    "apply" : false,
+    "artifacts" : [
+      {
+        "allowedRoot" : "\/Applications",
+        "autoselect" : true,
+        "bytes" : 94208,
+        "detail" : "StealthShot",
+        "device" : 16777235,
+        "files" : 3,
+        "group" : "Application",
+        "inode" : 97253275,
+        "isDirectory" : true,
+        "modified" : "2026-09-02T19:43:54Z",
+        "path" : "\/Applications\/StealthShot.app",
+        "risk" : "caution"
+      }
+    ],
+    "deleted" : [
+
+    ],
+    "failed" : [
+
+    ],
+    "movedToTrash" : [
+
+    ],
+    "planned" : [
+      "\/Applications\/StealthShot.app"
+    ],
+    "reclaimedBytes" : 0,
+    "skipped" : [
+
+    ],
+    "title" : "Uninstall StealthShot",
+    "totalBytes" : 94208,
+    "trashedBytes" : 0
+  }
+}

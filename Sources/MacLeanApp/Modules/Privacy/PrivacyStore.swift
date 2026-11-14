@@ -110,20 +110,28 @@ final class PrivacyStore: ObservableObject {
     func loadArtifacts() async {
         guard !artifactState.isLoading else { return }
         artifactState = .loading("Scanning browsers and recent items…")
-        let found = await engine(priority: .userInitiated) { PrivacyScanner.scan() }
-        artifacts = found
-        let present = Set(found.map(\.path))
-        selected = selected.intersection(present)
-        append(&scanHistory, Double(found.reduce(0) { $0 + $1.bytes }))
-        artifactState = .loaded(Date())
-        await refreshRunning()
+        do {
+            let found = try await RustBackend.privacyArtifacts()
+            artifacts = found
+            let present = Set(found.map(\.path))
+            selected = selected.intersection(present)
+            append(&scanHistory, Double(found.reduce(0) { $0 + $1.bytes }))
+            artifactState = .loaded(Date())
+            await refreshRunning()
+        } catch {
+            artifactState = .failed(error.localizedDescription)
+        }
     }
 
     func loadPermissions() async {
         guard !permissionState.isLoading else { return }
         permissionState = .loading("Reading TCC database…")
-        permissions = await engine { PermissionsScanner.scan() }
-        permissionState = .loaded(Date())
+        do {
+            permissions = try await RustBackend.permissions()
+            permissionState = .loaded(Date())
+        } catch {
+            permissionState = .failed(error.localizedDescription)
+        }
     }
 
     func loadSavedStates() async {

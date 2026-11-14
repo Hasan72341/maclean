@@ -15,8 +15,10 @@ enum AppsScan {
 
     // MARK: Applications
 
-    static func installedApps() -> [AppsApp] {
-        let catalog = AppCatalog.installed()
+    /// Adds the per-app metadata the views show to a catalog produced by the
+    /// Rust backend. The bundle walk and sizes come from the backend; these
+    /// fields are not part of the CLI's JSON payload.
+    static func apps(from catalog: [InstalledApp]) -> [AppsApp] {
         let userApps = home.appendingPathComponent("Applications").path + "/"
         let box = AppsBox<[AppsApp?]>(Array(repeating: nil, count: catalog.count))
         DispatchQueue.concurrentPerform(iterations: catalog.count) { index in

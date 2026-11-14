@@ -19,5 +19,10 @@ let package = Package(
         .executableTarget(name: "MacLeanApp", dependencies: ["MacLeanCore"]),
         .executableTarget(name: "maclean-monitor", dependencies: ["MacLeanCore"]),
         .testTarget(name: "MacLeanCoreTests", dependencies: ["MacLeanCore"]),
+        .testTarget(
+            name: "MacLeanAppTests",
+            dependencies: ["MacLeanApp", "MacLeanCore"],
+            resources: [.copy("Fixtures")]
+        ),
     ]
 )

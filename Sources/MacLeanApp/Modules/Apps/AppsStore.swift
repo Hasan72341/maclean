@@ -130,10 +130,14 @@ final class AppsStore: ObservableObject {
         if !force, appsState.loadedAt != nil { return }
         appsState = .loading("Reading /Applications and ~/Applications, measuring bundles…")
         Task {
-            let list = await engine { AppsScan.installedApps() }
-            apps = list
-            appsState = .loaded(Date())
-            iconCache = [:]
+            do {
+                let catalog = try await RustBackend.installedApps()
+                apps = await engine { AppsScan.apps(from: catalog) }
+                appsState = .loaded(Date())
+                iconCache = [:]
+            } catch {
+                appsState = .failed(error.localizedDescription)
+            }
         }
     }
 
@@ -165,12 +169,14 @@ final class AppsStore: ObservableObject {
             ensureApp(path)
             return
         }
-        let info = app.appInfo
         planStates[path] = .loading("Finding everything \(app.name) left on this Mac…")
         Task {
-            let artifacts = await engine { Uninstaller.plan(for: info) }
-            plans[path] = artifacts
-            planStates[path] = .loaded(Date())
+            do {
+                plans[path] = try await RustBackend.uninstallPlan(path: path)
+                planStates[path] = .loaded(Date())
+            } catch {
+                planStates[path] = .failed(error.localizedDescription)
+            }
         }
     }
 
@@ -196,20 +202,19 @@ final class AppsStore: ObservableObject {
             var installed = Set(apps.compactMap(\.bundleID))
             installed.formUnion(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
             orphansState = .loading("Matching \(Leftovers.userLocations.count) Library locations against \(installed.count) installed bundle IDs…")
-            let known = installed
-            let groups = await engine { () -> [LeftoverGroup] in
-                var ids = known
-                ids.formUnion(Leftovers.installedBundleIDs())
-                ids.formUnion(AppsScan.systemBundleIDs())
-                return Leftovers.orphans(installedIDs: ids, isInstalled: { id in
-                    guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return false }
-                    return FileManager.default.fileExists(atPath: url.path) && !url.path.contains("/.Trash/")
-                })
+            do {
+                let groups = try await RustBackend.leftoverGroups().filter { group in
+                    if installed.contains(group.appID) { return false }
+                    guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: group.appID) else { return true }
+                    return !(FileManager.default.fileExists(atPath: url.path) && !url.path.contains("/.Trash/"))
+                }
+                orphans = groups
+                let valid = Set(groups.flatMap { $0.items.map(\.path) })
+                leftoverSelection.formIntersection(valid)
+                orphansState = .loaded(Date())
+            } catch {
+                orphansState = .failed(error.localizedDescription)
             }
-            orphans = groups
-            let valid = Set(groups.flatMap { $0.items.map(\.path) })
-            leftoverSelection.formIntersection(valid)
-            orphansState = .loaded(Date())
         }
     }
 
@@ -263,21 +268,25 @@ final class AppsStore: ObservableObject {
             if appsState.loadedAt == nil { loadApps() }
             while appsState.isLoading { try? await Task.sleep(nanoseconds: 300_000_000) }
             let catalog = apps.map { ($0.path, $0.name, $0.bundleID?.lowercased() ?? "", $0.executable?.lowercased() ?? "") }
-            let matches = await engine { () -> [AppsLaunchMatch] in
-                let items = PerformanceScanner.startupItems()
-                return items.map { item in
-                    let hay = (item.label + " " + item.path + " " + item.program).lowercased()
-                    let owner = catalog.first { entry in
-                        if item.program.hasPrefix(entry.0 + "/") { return true }
-                        if entry.2.count >= 3, hay.contains(entry.2) { return true }
-                        if entry.3.count >= 4, item.label.lowercased().contains(entry.3) { return true }
-                        return false
+            do {
+                let items = try await RustBackend.performance().startupItems
+                let matches = await engine { () -> [AppsLaunchMatch] in
+                    items.map { item in
+                        let hay = (item.label + " " + item.path + " " + item.program).lowercased()
+                        let owner = catalog.first { entry in
+                            if item.program.hasPrefix(entry.0 + "/") { return true }
+                            if entry.2.count >= 3, hay.contains(entry.2) { return true }
+                            if entry.3.count >= 4, item.label.lowercased().contains(entry.3) { return true }
+                            return false
+                        }
+                        return AppsLaunchMatch(item: item, appPath: owner?.0, appName: owner?.1)
                     }
-                    return AppsLaunchMatch(item: item, appPath: owner?.0, appName: owner?.1)
                 }
+                launchItems = matches
+                launchState = .loaded(Date())
+            } catch {
+                launchState = .failed(error.localizedDescription)
             }
-            launchItems = matches
-            launchState = .loaded(Date())
         }
     }
 
@@ -286,11 +295,15 @@ final class AppsStore: ObservableObject {
         if !force, updatesState.loadedAt != nil { return }
         updatesState = .loading("Asking softwareupdate for pending updates (can take a minute)…")
         Task {
-            async let pending = engine { UpdateChecker.pendingSystemUpdates() }
             async let history = engine { AppsScan.updateHistory() }
-            updates = await pending
-            updateHistory = await history
-            updatesState = .loaded(Date())
+            do {
+                updates = try await RustBackend.updates()
+                updateHistory = await history
+                updatesState = .loaded(Date())
+            } catch {
+                updateHistory = await history
+                updatesState = .failed(error.localizedDescription)
+            }
         }
     }
 
@@ -446,8 +459,13 @@ final class AppsStore: ObservableObject {
                 total.failures.append((path, "\(app.name) is running — quit it first"))
                 continue
             }
-            let info = app.appInfo
-            let artifacts = await engine { Uninstaller.plan(for: info).filter(\.autoselect) }
+            let artifacts: [Artifact]
+            do {
+                artifacts = try await RustBackend.uninstallPlan(path: path).filter(\.autoselect)
+            } catch {
+                total.failures.append((path, error.localizedDescription))
+                continue
+            }
             let summary = await EngineActions.cleanArtifacts(artifacts)
             total.removed += summary.removed
             total.bytes += summary.bytes
