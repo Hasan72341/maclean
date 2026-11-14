@@ -270,6 +270,29 @@ fn full_mode_json_has_no_preview_keys() {
 }
 
 #[test]
+fn default_json_on_a_pipe_never_touches_spotlight() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    write_file(&root.join("big.bin"), 2_000_000);
+    let fake = fake_spotlight(dir.path(), &[&root.join("big.bin")]);
+    let envs = spotlight_env(&fake);
+    let root = root.to_string_lossy().into_owned();
+
+    let out = run(&["lens", &root, "--json"], &envs);
+    assert!(out.status.success());
+    assert!(
+        !fake.log.exists() || fs::read_to_string(&fake.log).unwrap().trim().is_empty(),
+        "a piped --json run must not probe or query Spotlight"
+    );
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(value.get("mode").is_none());
+    assert!(value.get("approximate").is_none());
+
+    let full = run(&["lens", &root, "--mode", "full", "--json"], &envs);
+    assert_eq!(out.stdout, full.stdout);
+}
+
+#[test]
 fn fast_mode_labels_its_json() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("root");
