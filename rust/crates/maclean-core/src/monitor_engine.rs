@@ -1,12 +1,17 @@
+use crate::corpus_fetcher;
+use crate::corpus_scanner::CorpusScanner;
 use crate::date::Date;
 use crate::monitor_protocol::{MonitorAlert, MonitorStatus, Severity, MACH_SERVICE_NAME};
+use crate::panther_corpus::PantherCorpus;
+use crate::protection_config::ScanConfiguration;
+use crate::protection_scanner::Severity as ProtectionSeverity;
 use crate::quarantine::{self, QuarantineRecord};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::ffi::{c_char, c_void, CString};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -49,6 +54,9 @@ pub struct MonitorEngine {
     alert_keys: Mutex<HashSet<String>>,
     pending: Mutex<Vec<String>>,
     last_event: Mutex<Instant>,
+    corpus: Mutex<Option<Arc<PantherCorpus>>>,
+    last_scan: Mutex<Option<Date>>,
+    error_message: Mutex<Option<String>>,
     running: AtomicBool,
     stop: AtomicBool,
     stream: Mutex<*mut c_void>,
@@ -168,6 +176,9 @@ impl MonitorEngine {
             alert_keys: Mutex::new(HashSet::new()),
             pending: Mutex::new(Vec::new()),
             last_event: Mutex::new(Instant::now()),
+            corpus: Mutex::new(None),
+            last_scan: Mutex::new(None),
+            error_message: Mutex::new(None),
             running: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             stream: Mutex::new(std::ptr::null_mut()),
@@ -179,6 +190,14 @@ impl MonitorEngine {
 
     pub fn corpus_source(&self) -> &str {
         &self.corpus_source
+    }
+
+    fn load_corpus(&self) -> Result<PantherCorpus, String> {
+        let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        let resolved = corpus_fetcher::resolve(&self.corpus_source, None, false)
+            .map_err(|error| error.to_string())?;
+        PantherCorpus::load(&resolved.to_string_lossy(), &home, false)
+            .map_err(|error| error.to_string())
     }
 
     pub fn watch_paths(&self) -> &[PathBuf] {
@@ -256,8 +275,28 @@ impl MonitorEngine {
         if self.ensure_state_directory().is_err() {
             return Err("Could not create the state directory.".to_string());
         }
+        match self.load_corpus() {
+            Ok(corpus) => {
+                if let Ok(mut slot) = self.corpus.lock() {
+                    *slot = Some(Arc::new(corpus));
+                }
+                if let Ok(mut slot) = self.error_message.lock() {
+                    *slot = None;
+                }
+            }
+            Err(error) => {
+                let message = format!("Could not load corpus: {}", error);
+                if let Ok(mut slot) = self.error_message.lock() {
+                    *slot = Some(message.clone());
+                }
+                return Err(message);
+            }
+        }
         if !self.start_stream() {
             let message = "Could not start the file watcher.".to_string();
+            if let Ok(mut slot) = self.error_message.lock() {
+                *slot = Some(message.clone());
+            }
             self.log("failed to start FSEvents");
             return Err(message);
         }
@@ -431,9 +470,86 @@ impl MonitorEngine {
             return;
         }
         self.log(&format!("queued {} changed paths", paths.len()));
-        self.log(
-            "scan skipped: the corpus scanner is not part of this build (protection lands separately)",
-        );
+        self.scan_batch(&paths);
+    }
+
+    fn scan_batch(&self, paths: &[String]) {
+        let corpus = match self.corpus.lock() {
+            Ok(slot) => slot.clone(),
+            Err(_) => None,
+        };
+        let Some(corpus) = corpus else {
+            self.log("scan skipped: corpus not loaded");
+            return;
+        };
+
+        let urls: Vec<PathBuf> = paths
+            .iter()
+            .filter(|path| Path::new(path).exists())
+            .map(PathBuf::from)
+            .collect();
+        if urls.is_empty() {
+            return;
+        }
+
+        let url_strings: Vec<String> = urls
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        let mut configuration = ScanConfiguration::protected_with_directories(&url_strings);
+        configuration.max_enumeration_depth = 2;
+        let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        let result = CorpusScanner::new(&corpus, &configuration, &home, Some(true), None)
+            .scan(&urls);
+        let date = Date::now();
+        if let Ok(mut slot) = self.last_scan.lock() {
+            *slot = Some(date);
+        }
+        self.log(&format!(
+            "scanned {} paths, {} findings",
+            urls.len(),
+            result.findings.len()
+        ));
+
+        let mut added = false;
+        if let Ok(mut keys) = self.alert_keys.lock() {
+            if let Ok(mut alerts) = self.alerts.lock() {
+                for finding in &result.findings {
+                    let key = format!("{}|{}|{}", finding.path, finding.kind, finding.title);
+                    if !keys.insert(key) {
+                        continue;
+                    }
+                    alerts.push(MonitorAlert {
+                        id: crate::uuid::v4(),
+                        date,
+                        path: finding.path.clone(),
+                        title: finding.title.clone(),
+                        detail: finding.detail.clone(),
+                        severity: match finding.severity {
+                            ProtectionSeverity::Info => Severity::Info,
+                            ProtectionSeverity::Low => Severity::Low,
+                            ProtectionSeverity::Medium => Severity::Medium,
+                            ProtectionSeverity::High => Severity::High,
+                        },
+                        kind: finding.kind.clone(),
+                    });
+                    added = true;
+                }
+
+                alerts.sort_by_key(|alert| std::cmp::Reverse(alert.date));
+                if alerts.len() > 500 {
+                    alerts.truncate(500);
+                    *keys = alerts
+                        .iter()
+                        .map(|alert| format!("{}|{}|{}", alert.path, alert.kind, alert.title))
+                        .collect();
+                }
+            }
+        }
+
+        if added {
+            self.save_alerts();
+        }
     }
 
     pub fn status(&self) -> MonitorStatus {
@@ -445,9 +561,21 @@ impl MonitorEngine {
                 .map(|path| path.to_string_lossy().into_owned())
                 .collect(),
             alert_count: self.alerts.lock().map(|alerts| alerts.len() as i64).unwrap_or(0),
-            corpus_version: None,
-            last_scan: None,
-            error: None,
+            corpus_version: self
+                .corpus
+                .lock()
+                .ok()
+                .and_then(|corpus| {
+                    corpus
+                        .as_ref()
+                        .and_then(|corpus| corpus.info.version.clone())
+                }),
+            last_scan: self.last_scan.lock().ok().and_then(|value| *value),
+            error: self
+                .error_message
+                .lock()
+                .ok()
+                .and_then(|value| value.clone()),
         }
     }
 

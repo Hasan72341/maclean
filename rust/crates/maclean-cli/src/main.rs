@@ -1,5 +1,10 @@
 use maclean_core::artifact::{Artifact, ArtifactCleanResult, ArtifactCleaner, ArtifactBuilder};
+use maclean_core::bundled_rules;
 use maclean_core::cleaner::{CleanOptions, CleanResult, Cleaner};
+use maclean_core::corpus_fetcher;
+use maclean_core::panther_corpus::PantherCorpus;
+use maclean_core::protection_config::{ScanConfiguration, ScanOption};
+use maclean_core::protection_scanner::{ProtectionFinding, ProtectionScanner, Severity};
 use maclean_core::date::Date;
 use maclean_core::deep_cleaner::{self, DeepCleanResult};
 use maclean_core::deep_scan::{self, DeepScanOptions};
@@ -2085,6 +2090,287 @@ fn document_versions_command(args: &ParsedArgs) -> Result<i32, CliError> {
     Ok(0)
 }
 
+fn protection_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    let profile = args
+        .last_value("--profile")
+        .unwrap_or("protected")
+        .to_lowercase();
+    let extra_paths: Vec<PathBuf> = args
+        .values
+        .get("--path")
+        .map(|values| {
+            values
+                .iter()
+                .map(|value| PathBuf::from(rules::expand_tilde(value)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let extra_strings: Vec<String> = extra_paths
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+
+    let mut configuration = match profile.as_str() {
+        "fast" => ScanConfiguration::fast(),
+        "default" | "standard" => ScanConfiguration::standard(),
+        "smart" => ScanConfiguration::smart(),
+        "protected" => ScanConfiguration::protected_scan(),
+        "protected-dirs" => ScanConfiguration::protected_with_directories(&extra_strings),
+        "paranoid" => ScanConfiguration::paranoid(),
+        "paranoid-dirs" => ScanConfiguration::paranoid_with_directories(&extra_strings),
+        _ => {
+            return Err(CliError::new(
+                format!(
+                    "unknown profile '{}'. Use fast, default, smart, protected, protected-dirs, paranoid, or paranoid-dirs.",
+                    profile
+                ),
+                2,
+            ))
+        }
+    };
+
+    if !extra_paths.is_empty() {
+        configuration.scan_option.insert(ScanOption::DISK_URLS);
+        configuration.disk_scan_urls = extra_strings;
+    }
+
+    let explicit_yara = args
+        .last_value("--yara-rules")
+        .map(|value| PathBuf::from(rules::expand_tilde(value)));
+    let yara_rules = explicit_yara.or_else(|| {
+        if args.has("--no-bundled-rules") {
+            None
+        } else {
+            bundled_rules::rules_directory()
+        }
+    });
+    let use_clamav = args.has("--clamav");
+    let clamav_database = args
+        .last_value("--clamav-db")
+        .map(|value| PathBuf::from(rules::expand_tilde(value)));
+    let run_corpus_yara = if args.has("--corpus-yara") {
+        Some(true)
+    } else if args.has("--no-corpus-yara") {
+        Some(false)
+    } else {
+        None
+    };
+
+    let home = home_directory();
+    let corpus = match args.last_value("--corpus") {
+        Some(source) => {
+            let resolved = corpus_fetcher::resolve(
+                source,
+                None,
+                args.has("--corpus-refresh"),
+            )
+            .map_err(|error| {
+                CliError::new(format!("could not load corpus: {}", error), 2)
+            })?;
+            let corpus = PantherCorpus::load(
+                &resolved.to_string_lossy(),
+                &home,
+                configuration.extended_rules_usage_enabled,
+            )
+            .map_err(|error| {
+                CliError::new(format!("could not load corpus: {}", error), 2)
+            })?;
+            Some(corpus)
+        }
+        None => None,
+    };
+
+    let report = ProtectionScanner::new(configuration.clone(), home.clone()).scan(
+        &extra_paths,
+        yara_rules.as_deref(),
+        use_clamav,
+        clamav_database.as_deref(),
+        corpus.as_ref(),
+        run_corpus_yara,
+    );
+
+    if args.has("--json") {
+        print_json(&report)?;
+        return Ok(0);
+    }
+
+    let mut high = 0;
+    let mut medium = 0;
+    let mut low = 0;
+    let mut info = 0;
+    for finding in &report.findings {
+        match finding.severity {
+            Severity::High => high += 1,
+            Severity::Medium => medium += 1,
+            Severity::Low => low += 1,
+            Severity::Info => info += 1,
+        }
+    }
+
+    println!(
+        "{} {}",
+        color("1;36", "Protection audit"),
+        color(
+            "2",
+            &format!(
+                "— {} (mode {}, options 0x{:X})",
+                configuration.scan_mode.title(),
+                configuration.scan_mode.raw_value(),
+                configuration.scan_option.raw_value
+            )
+        )
+    );
+    println!(
+        "  {}",
+        color(
+            "2",
+            &format!("Detectors: {}", configuration.options_description())
+        )
+    );
+    let depth = if configuration.max_enumeration_depth < 0 {
+        "unlimited".to_string()
+    } else {
+        configuration.max_enumeration_depth.to_string()
+    };
+    println!(
+        "  {}",
+        color(
+            "2",
+            &format!(
+                "Depth: {} · extended rules: {} · privileged auth allowed: {} (never requested)",
+                depth,
+                configuration.extended_rules_usage_enabled,
+                configuration
+                    .scan_mode
+                    .can_ask_privileged_agent_authorization_on_scan()
+            )
+        )
+    );
+    println!(
+        "  {}",
+        color("2", &format!("Scanned {} files", report.scanned_files))
+    );
+    if let Some(corpus) = &report.corpus {
+        let version = corpus
+            .version
+            .as_ref()
+            .map(|value| format!("v{}", value))
+            .unwrap_or_else(|| "unknown version".to_string());
+        println!(
+            "  {}",
+            color(
+                "2",
+                &format!(
+                    "Corpus: {}, updated {} — {} hash, {} path, {} launch, {} team, {} section, {} YARA, {} targets",
+                    version,
+                    corpus.update_date.as_deref().unwrap_or("unknown"),
+                    corpus.hash_rules,
+                    corpus.path_rules,
+                    corpus.launch_agent_rules,
+                    corpus.team_id_rules,
+                    corpus.section_hash_rules,
+                    corpus.yara_rules,
+                    corpus.scan_targets
+                )
+            )
+        );
+    }
+
+    if report.findings.is_empty() {
+        println!();
+        println!("No findings.");
+    } else {
+        println!();
+        println!(
+            "{} {} high, {} medium, {} low, {} info",
+            color("1", "Findings:"),
+            high,
+            medium,
+            low,
+            info
+        );
+        let visible = report.findings.len().min(100);
+        for finding in report.findings.iter().take(visible) {
+            print_finding(finding, &home);
+        }
+        if report.findings.len() > visible {
+            println!(
+                "  {}",
+                color(
+                    "2",
+                    &format!(
+                        "… and {} more (use --json)",
+                        report.findings.len() - visible
+                    )
+                )
+            );
+        }
+    }
+
+    if let Some(yara) = &report.yara {
+        println!();
+        println!("{} {} matches", color("1", "YARA:"), yara.matches);
+        if let Some(note) = &yara.note {
+            println!("  {}", color("2", note));
+        }
+    } else {
+        println!();
+        println!(
+            "{}",
+            color(
+                "2",
+                "YARA: not requested (pass --yara-rules <file-or-directory> and --path <dir>)"
+            )
+        );
+    }
+
+    if let Some(corpus_yara) = &report.corpus_yara {
+        println!();
+        println!(
+            "{} {} matches",
+            color("1", "Corpus YARA:"),
+            corpus_yara.matches
+        );
+        if let Some(note) = &corpus_yara.note {
+            println!("  {}", color("2", note));
+        }
+    }
+
+    if let Some(clamav) = &report.clamav {
+        println!();
+        println!("{} {} matches", color("1", "ClamAV:"), clamav.matches);
+        if let Some(note) = &clamav.note {
+            println!("  {}", color("2", note));
+        }
+    } else {
+        println!();
+        println!(
+            "{}",
+            color(
+                "2",
+                "ClamAV: not requested (pass --clamav; install with `brew install clamav`, update with `freshclam`)"
+            )
+        );
+    }
+
+    Ok(0)
+}
+
+fn print_finding(finding: &ProtectionFinding, home: &Path) {
+    let tag = match finding.severity {
+        Severity::High => color("31", "[HIGH]"),
+        Severity::Medium => color("33", "[MED ]"),
+        Severity::Low => color("36", "[LOW ]"),
+        Severity::Info => color("2", "[INFO]"),
+    };
+    println!("  {} {}", tag, abbreviated(&finding.path, home));
+    println!("      {}", finding.title);
+    if !finding.detail.is_empty() {
+        let detail: String = finding.detail.chars().take(300).collect();
+        println!("      {}", color("2", &detail));
+    }
+}
+
 fn quarantine_command(args: &ParsedArgs) -> Result<i32, CliError> {
     let Some(path) = args.positionals.first() else {
         return Err(CliError::new(
@@ -2666,6 +2952,11 @@ USAGE
                 [--apply --yes] [--permanent] [--include-caution] [--json]
   maclean cloud [--min-size <MB>] [--json]
   maclean updates [--json]
+  maclean protection [--profile fast|default|smart|protected|protected-dirs|paranoid]
+                     [--path <dir>]... [--yara-rules <file|dir>]
+                     [--bundled-rules | --no-bundled-rules]
+                     [--clamav [--clamav-db <dir>]] [--corpus <sqlite|url> [--corpus-refresh]]
+                     [--corpus-yara | --no-corpus-yara] [--json]
   maclean apps  [--unused-days <n>] [--json]
   maclean quarantine <path> [--reason <text>] [--json]
   maclean rules [--json]
@@ -2745,6 +3036,7 @@ fn run(raw: &[String]) -> Result<i32, CliError> {
         Some("purge") => purge_command(&args)?,
         Some("cloud") => cloud_command(&args)?,
         Some("updates") => updates_command(&args)?,
+        Some("protection") => protection_command(&args)?,
         Some(command) => {
             return Err(CliError::new(
                 format!("unknown command '{}'. Try `maclean help`.", command),
