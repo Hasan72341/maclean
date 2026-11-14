@@ -38,9 +38,9 @@ use maclean_core::scanner::{JunkScanner, ScanEvent, ScanOptions};
 use maclean_core::system_registry::SystemRegistry;
 use maclean_core::universal_thinner;
 use maclean_core::{app_catalog, cloud, disk_images, uninstaller, updates};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -303,6 +303,30 @@ struct CleanPayload {
     failed: Vec<FailurePayload>,
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum RemoveItemsRequest {
+    Junk {
+        items: Vec<JunkItem>,
+        #[serde(default)]
+        permanent: bool,
+    },
+    Artifact {
+        items: Vec<Artifact>,
+        #[serde(default)]
+        permanent: bool,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoveItemsPayload {
+    apply: bool,
+    removed: i64,
+    bytes: i64,
+    failures: Vec<FailurePayload>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct AppsPayload {
@@ -332,6 +356,23 @@ struct LeftoverPayload {
     bytes: i64,
     reasons: Vec<String>,
     items: Vec<Artifact>,
+}
+
+/// The app needs the vendor/trash markers to show the same badges as the
+/// in-process scanner. Kept behind `--detail` so `leftovers --json` stays
+/// byte-identical to the Swift CLI.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DetailedLeftoverPayload {
+    #[serde(rename = "appID")]
+    app_id: String,
+    name: String,
+    confidence: String,
+    bytes: i64,
+    reasons: Vec<String>,
+    items: Vec<Artifact>,
+    vendor_installed: bool,
+    trashed_app: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -683,6 +724,92 @@ fn clean_command(args: &ParsedArgs) -> Result<i32, CliError> {
     Ok(if result.failed.is_empty() { 0 } else { 1 })
 }
 
+/// Cleans exactly the items a caller already confirmed, re-validating every
+/// path against the same rule roots, allowed roots and file identity checks the
+/// scanner and cleaner use. Used by the app after the user approves a selection.
+fn remove_items_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    let apply = args.has("--apply");
+    if apply && !args.has("--yes") {
+        return Err(CliError::new("--apply requires --yes", 2));
+    }
+    let mut input = String::new();
+    std::io::stdin()
+        .read_to_string(&mut input)
+        .map_err(|error| CliError::new(format!("could not read the item list: {}", error), 2))?;
+    let request: RemoveItemsRequest = serde_json::from_str(&input)
+        .map_err(|error| CliError::new(format!("invalid item list: {}", error), 2))?;
+    let home = home_directory();
+
+    let payload = match request {
+        RemoveItemsRequest::Junk { items, permanent } => {
+            let result = Cleaner::new(home, true).clean(
+                &items,
+                &CleanOptions {
+                    apply,
+                    permanent,
+                    include_caution: true,
+                    categories: None,
+                },
+            );
+            let mut failures: Vec<FailurePayload> = result
+                .skipped
+                .iter()
+                .map(|failure| FailurePayload {
+                    path: failure.path.clone(),
+                    reason: failure.reason.clone(),
+                })
+                .collect();
+            failures.extend(result.failed.iter().map(|failure| FailurePayload {
+                path: failure.path.clone(),
+                reason: failure.reason.clone(),
+            }));
+            RemoveItemsPayload {
+                apply,
+                removed: (result.moved_to_trash.len() + result.deleted.len()) as i64,
+                bytes: result.trashed_bytes() + result.reclaimed_bytes(),
+                failures,
+            }
+        }
+        RemoveItemsRequest::Artifact { items, permanent } => {
+            let result = ArtifactCleaner::new(home).clean(&items, apply, permanent, true);
+            let mut failures: Vec<FailurePayload> = result
+                .skipped
+                .iter()
+                .map(|failure| FailurePayload {
+                    path: failure.path.clone(),
+                    reason: failure.reason.clone(),
+                })
+                .collect();
+            failures.extend(result.failed.iter().map(|failure| FailurePayload {
+                path: failure.path.clone(),
+                reason: failure.reason.clone(),
+            }));
+            RemoveItemsPayload {
+                apply,
+                removed: (result.moved_to_trash.len() + result.deleted.len()) as i64,
+                bytes: result.trashed_bytes() + result.reclaimed_bytes(),
+                failures,
+            }
+        }
+    };
+
+    if args.has("--json") {
+        print_json(&payload)?;
+    } else {
+        println!(
+            "{} {} items, {}",
+            if apply { "Removed" } else { "Planned" },
+            payload.removed,
+            human_bytes(payload.bytes)
+        );
+        for failure in &payload.failures {
+            println!("  {} — {}", failure.path, failure.reason);
+        }
+    }
+    // The payload reports per-item failures; the caller needs it either way.
+    Ok(0)
+}
+
 fn apps_command(args: &ParsedArgs) -> Result<i32, CliError> {
     let home = home_directory();
     let apps = match args.last_value("--unused-days") {
@@ -824,6 +951,23 @@ fn leftovers_command(args: &ParsedArgs) -> Result<i32, CliError> {
     let groups = leftovers::orphans(&installed, None, true, &home, Date::now());
 
     if args.has("--json") {
+        if args.has("--detail") {
+            let payload: Vec<DetailedLeftoverPayload> = groups
+                .iter()
+                .map(|group| DetailedLeftoverPayload {
+                    app_id: group.app_id.clone(),
+                    name: group.display_name.clone(),
+                    confidence: group.confidence.title().to_string(),
+                    bytes: group.bytes(),
+                    reasons: group.reasons.clone(),
+                    items: group.items.clone(),
+                    vendor_installed: group.vendor_installed,
+                    trashed_app: group.trashed_app.clone(),
+                })
+                .collect();
+            print_json(&payload)?;
+            return Ok(0);
+        }
         let payload: Vec<LeftoverPayload> = groups
             .iter()
             .map(|group| LeftoverPayload {
@@ -3894,6 +4038,7 @@ fn run(raw: &[String]) -> Result<i32, CliError> {
     let code = match args.command.as_deref() {
         Some("scan") => scan_command(&args)?,
         Some("clean") => clean_command(&args)?,
+        Some("remove-items") => remove_items_command(&args)?,
         Some("apps") => apps_command(&args)?,
         Some("rules") => rules_command(&args)?,
         Some("leftovers") => leftovers_command(&args)?,
