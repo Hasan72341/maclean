@@ -19,6 +19,24 @@ fn tree_from(root: &TempDir) -> LensItem {
 }
 
 #[test]
+fn a_seed_only_changes_walk_order() {
+    let root = make_root();
+    write(root.path(), "small/a.txt", 10);
+    write(root.path(), "big/movie.mov", 4_000_000);
+    write(root.path(), "big/nested/deep.bin", 2_000_000);
+    let options = LensOptions::default();
+    let plain = lens_tree::scan(root.path(), &options, &LensProgress::new());
+    let root_text = maclean_core::safety::standardized(&root.path().to_string_lossy());
+    let seed = vec![
+        format!("{}/big", root_text),
+        format!("{}/small", root_text),
+    ];
+    let seeded = lens_tree::scan_seeded(root.path(), &options, &LensProgress::new(), &seed);
+    assert_eq!(plain.root.node(5), seeded.root.node(5));
+    assert_eq!(plain.root.bytes, seeded.root.bytes);
+}
+
+#[test]
 fn totals_kinds_and_aggregation() {
     let root = make_root();
     write(root.path(), "a/movie.mov", 2_000_000);

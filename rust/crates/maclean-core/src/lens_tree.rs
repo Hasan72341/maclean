@@ -594,6 +594,15 @@ struct Context<'a> {
     hard_links: Mutex<HashSet<(u64, u64)>>,
     largest: Mutex<Vec<LensFile>>,
     unreadable: Mutex<Vec<String>>,
+    /// Paths to walk first, largest first. Comes from the previous snapshot or
+    /// a fast-mode preview; it only changes scheduling, never the result.
+    seed: Vec<String>,
+}
+
+/// Directories that are known to fan out into a huge number of entries. They
+/// are dispatched to workers early so the slowest subtree does not start last.
+fn is_high_fanout(name: &str) -> bool {
+    matches!(name, "node_modules" | ".git" | "objects" | "DerivedData" | "Caches")
 }
 
 /// A file small enough that its folder may fold it into its "smaller items"
@@ -671,6 +680,27 @@ impl Folded {
 }
 
 impl Context<'_> {
+    fn subdir_priority(&self, pending: &PendingDir) -> (i64, i64) {
+        let path = pending.path.to_string_lossy();
+        let seed_rank = self
+            .seed
+            .iter()
+            .position(|seed| seed == path.as_ref())
+            .map(|index| -(index as i64))
+            .unwrap_or(i64::MIN / 2);
+        let cached_bytes = pending
+            .cached
+            .as_ref()
+            .map(|item| item.bytes)
+            .unwrap_or(0);
+        let fanout = if is_high_fanout(&pending.name) {
+            1_i64 << 40
+        } else {
+            0
+        };
+        (seed_rank, cached_bytes.saturating_add(fanout))
+    }
+
     fn first_visit(&self, identity: (u64, u64)) -> bool {
         self.visited
             .lock()
@@ -923,6 +953,11 @@ impl Context<'_> {
                 pending.force,
             )
         };
+        subdirs.sort_by(|lhs, rhs| {
+            self.subdir_priority(rhs)
+                .cmp(&self.subdir_priority(lhs))
+                .then_with(|| lhs.path.cmp(&rhs.path))
+        });
         let dir_items: Vec<LensItem> = if subdirs.len() > 1 {
             subdirs.into_par_iter().map(resolve).collect()
         } else {
@@ -1103,6 +1138,18 @@ fn volume_capacity(path: &Path) -> (Option<i64>, Option<i64>) {
 }
 
 pub fn scan(root: &Path, options: &LensOptions, progress: &LensProgress) -> LensResult {
+    scan_seeded(root, options, progress, &[])
+}
+
+/// A scan whose directory dispatch starts with `seed` (largest first). The
+/// seed only changes the order work is handed to the workers, so the map is
+/// identical to a plain [`scan`].
+pub fn scan_seeded(
+    root: &Path,
+    options: &LensOptions,
+    progress: &LensProgress,
+    seed: &[String],
+) -> LensResult {
     let started = Instant::now();
     let root_path = crate::safety::standardized(&root.to_string_lossy());
     let root_url = PathBuf::from(&root_path);
@@ -1129,6 +1176,7 @@ pub fn scan(root: &Path, options: &LensOptions, progress: &LensProgress) -> Lens
         hard_links: Mutex::new(HashSet::new()),
         largest: Mutex::new(Vec::new()),
         unreadable: Mutex::new(Vec::new()),
+        seed: seed.to_vec(),
     };
     let item = context.walk(
         &root_url,
@@ -1199,6 +1247,7 @@ pub fn refresh(
         hard_links: Mutex::new(HashSet::new()),
         largest: Mutex::new(seeded_largest),
         unreadable: Mutex::new(seeded_unreadable),
+        seed: Vec::new(),
     };
     let item = context.walk(
         &root_url,
