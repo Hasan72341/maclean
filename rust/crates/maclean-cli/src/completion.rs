@@ -1,0 +1,327 @@
+//! Shell completion output for bash, zsh and fish.
+//!
+//! The scripts reference the same command and flag names the CLI accepts. They
+//! are printed, never installed: no file outside the caller's terminal is
+//! touched.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shell {
+    Bash,
+    Zsh,
+    Fish,
+}
+
+impl Shell {
+    pub fn parse(value: &str) -> Option<Shell> {
+        match value {
+            "bash" => Some(Shell::Bash),
+            "zsh" => Some(Shell::Zsh),
+            "fish" => Some(Shell::Fish),
+            _ => None,
+        }
+    }
+}
+
+pub const COMMANDS: [(&str, &str); 17] = [
+    ("clean", "Free up disk space"),
+    ("uninstall", "Remove apps completely"),
+    ("optimize", "Refresh caches and services"),
+    ("analyze", "Explore disk usage"),
+    ("status", "Monitor system health"),
+    ("history", "Review cleanup activity"),
+    ("purge", "Remove old project artifacts"),
+    ("installer", "Find and remove installer files"),
+    ("slim", "Remove Intel code from universal apps"),
+    ("touchid", "Configure Touch ID for sudo"),
+    ("completion", "Print shell completion"),
+    ("scan", "List junk without changing anything"),
+    ("lens", "Map disk usage"),
+    ("rules", "List scan rules"),
+    ("leftovers", "List leftovers of removed apps"),
+    ("apps", "List installed applications"),
+    ("version", "Show version"),
+];
+
+const CLEAN_OPTIONS: &str = "--dry-run -n --whitelist --include-caution --permanent --apply --yes --debug --json --help -h";
+const UNINSTALL_OPTIONS: &str =
+    "--list --with-data --dry-run -n --include-caution --permanent --apply --yes --force --debug --json --help -h";
+const OPTIMIZE_OPTIONS: &str = "--dry-run -n --whitelist --yes --apply --debug --json --help -h";
+const ANALYZE_OPTIONS: &str = "--depth --top --json --help -h";
+const STATUS_OPTIONS: &str = "--json --help -h";
+const HISTORY_OPTIONS: &str = "--json --limit --help -h";
+const PURGE_OPTIONS: &str =
+    "--paths --include-empty --dry-run -n --recent-days --min-size --include-caution --permanent --apply --yes --debug --json --help -h";
+const INSTALLER_OPTIONS: &str =
+    "--dry-run -n --min-size --older-than --include-caution --permanent --apply --yes --debug --json --help -h";
+const SLIM_OPTIONS: &str = "--dry-run -n --apply --yes --json --no-resign --help -h";
+const TOUCHID_OPTIONS: &str = "--help -h";
+
+pub fn for_shell(shell: Shell, program: &str) -> String {
+    match shell {
+        Shell::Bash => bash(program),
+        Shell::Zsh => zsh(program),
+        Shell::Fish => fish(program),
+    }
+}
+
+fn bash(program: &str) -> String {
+    let names = COMMANDS
+        .iter()
+        .map(|(name, _)| *name)
+        .collect::<Vec<&str>>()
+        .join(" ");
+    format!(
+        r#"# {program} bash completion
+#
+# Install for the current shell:
+#   if output="$({program} completion bash 2>/dev/null)"; then eval "$output"; fi
+# Or add that line to ~/.bashrc / ~/.bash_profile.
+
+_{program}_complete() {{
+    local cur prev words cword
+    COMPREPLY=()
+    cur="${{COMP_WORDS[COMP_CWORD]}}"
+    prev="${{COMP_WORDS[COMP_CWORD-1]}}"
+    cword=$COMP_CWORD
+
+    local commands="{names}"
+
+    if [[ $cword -eq 1 ]]; then
+        if [[ "$cur" == -* ]]; then
+            COMPREPLY=( $(compgen -W "--version --help -h" -- "$cur") )
+        else
+            COMPREPLY=( $(compgen -W "$commands" -- "$cur") )
+        fi
+        return 0
+    fi
+
+    local cmd="${{COMP_WORDS[1]}}"
+    case "$cmd" in
+        clean)              COMPREPLY=( $(compgen -W "{clean}" -- "$cur") ) ;;
+        uninstall)          COMPREPLY=( $(compgen -W "{uninstall}" -- "$cur") ) ;;
+        optimize|optimise)  COMPREPLY=( $(compgen -W "{optimize}" -- "$cur") ) ;;
+        analyze|analyse)    COMPREPLY=( $(compgen -W "{analyze}" -- "$cur") ) ;;
+        status)             COMPREPLY=( $(compgen -W "{status}" -- "$cur") ) ;;
+        history)            COMPREPLY=( $(compgen -W "{history}" -- "$cur") ) ;;
+        purge)              COMPREPLY=( $(compgen -W "{purge}" -- "$cur") ) ;;
+        installer)          COMPREPLY=( $(compgen -W "{installer}" -- "$cur") ) ;;
+        slim)               COMPREPLY=( $(compgen -W "{slim}" -- "$cur") ) ;;
+        touchid)            COMPREPLY=( $(compgen -W "enable disable status {touchid}" -- "$cur") ) ;;
+        completion)         COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") ) ;;
+        *)
+            COMPREPLY=( $(compgen -W "--help -h" -- "$cur") )
+            ;;
+    esac
+
+    if [[ "$prev" == "--path" || "$prev" == "--library" || "$prev" == "--yara-rules" ]]; then
+        COMPREPLY=( $(compgen -d -- "$cur") )
+    fi
+    return 0
+}}
+
+complete -F _{program}_complete {program}
+complete -F _{program}_complete mo
+complete -F _{program}_complete mole
+"#,
+        program = program,
+        names = names,
+        clean = CLEAN_OPTIONS,
+        uninstall = UNINSTALL_OPTIONS,
+        optimize = OPTIMIZE_OPTIONS,
+        analyze = ANALYZE_OPTIONS,
+        status = STATUS_OPTIONS,
+        history = HISTORY_OPTIONS,
+        purge = PURGE_OPTIONS,
+        installer = INSTALLER_OPTIONS,
+        slim = SLIM_OPTIONS,
+        touchid = TOUCHID_OPTIONS,
+    )
+}
+
+fn zsh(program: &str) -> String {
+    let mut commands = String::new();
+    for (name, description) in COMMANDS.iter() {
+        commands.push_str(&format!("        '{}:{}'\n", name, description));
+    }
+
+    format!(
+        r#"#compdef {program} mo mole
+# {program} zsh completion
+#
+# Install for the current shell:
+#   if output="$({program} completion zsh 2>/dev/null)"; then eval "$output"; fi
+# Or add that line to ~/.zshrc.
+
+_{program}() {{
+    local -a commands
+    commands=(
+{commands}    )
+
+    _arguments -C \
+        '1: :->command' \
+        '*:: :->args' && return 0
+
+    case $state in
+        command)
+            _describe -t commands 'command' commands
+            ;;
+        args)
+            case $words[1] in
+                clean)
+                    _arguments '*: :({clean})'
+                    ;;
+                uninstall)
+                    _arguments '*: :({uninstall})' '*:app:_files -g "*.app"'
+                    ;;
+                optimize|optimise)
+                    _arguments '*: :({optimize})'
+                    ;;
+                analyze|analyse|lens)
+                    _arguments '*: :({analyze})' '*:path:_files -/'
+                    ;;
+                status)
+                    _arguments '*: :({status})'
+                    ;;
+                history)
+                    _arguments '*: :({history})'
+                    ;;
+                purge)
+                    _arguments '*: :({purge})' '*:path:_files -/'
+                    ;;
+                installer)
+                    _arguments '*: :({installer})'
+                    ;;
+                slim)
+                    _arguments '*: :({slim})'
+                    ;;
+                touchid)
+                    _arguments '1: :(enable disable status)' '*: :({touchid})'
+                    ;;
+                completion)
+                    _arguments '1: :(bash zsh fish)'
+                    ;;
+            esac
+            ;;
+    esac
+}}
+
+_{program} "$@"
+"#,
+        program = program,
+        commands = commands,
+        clean = CLEAN_OPTIONS,
+        uninstall = UNINSTALL_OPTIONS,
+        optimize = OPTIMIZE_OPTIONS,
+        analyze = ANALYZE_OPTIONS,
+        status = STATUS_OPTIONS,
+        history = HISTORY_OPTIONS,
+        purge = PURGE_OPTIONS,
+        installer = INSTALLER_OPTIONS,
+        slim = SLIM_OPTIONS,
+        touchid = TOUCHID_OPTIONS,
+    )
+}
+
+fn fish(program: &str) -> String {
+    let mut output = String::new();
+    output.push_str(&format!("# {} fish completion\n", program));
+    output.push_str("#\n");
+    output.push_str(&format!(
+        "# Install: {} completion fish > ~/.config/fish/completions/{}.fish\n\n",
+        program, program
+    ));
+
+    for (name, description) in COMMANDS.iter() {
+        output.push_str(&format!(
+            "complete -c {program} -n __fish_use_subcommand -a {name} -d '{description}'\n",
+            program = program,
+            name = name,
+            description = description
+        ));
+    }
+
+    let flags: &[(&str, &str)] = &[
+        ("clean", CLEAN_OPTIONS),
+        ("uninstall", UNINSTALL_OPTIONS),
+        ("optimize", OPTIMIZE_OPTIONS),
+        ("analyze", ANALYZE_OPTIONS),
+        ("status", STATUS_OPTIONS),
+        ("history", HISTORY_OPTIONS),
+        ("purge", PURGE_OPTIONS),
+        ("installer", INSTALLER_OPTIONS),
+        ("slim", SLIM_OPTIONS),
+        ("touchid", TOUCHID_OPTIONS),
+    ];
+    for (command, options) in flags {
+        for option in options.split_whitespace() {
+            let long = option.trim_start_matches('-');
+            if option.starts_with("--") {
+                output.push_str(&format!(
+                    "complete -c {} -n '__fish_seen_subcommand_from {}' -l {}\n",
+                    program, command, long
+                ));
+            } else if option.starts_with('-') && option.len() == 2 {
+                output.push_str(&format!(
+                    "complete -c {} -n '__fish_seen_subcommand_from {}' -s {}\n",
+                    program, command, long
+                ));
+            }
+        }
+    }
+
+    output.push_str(&format!(
+        "complete -c {p} -n '__fish_seen_subcommand_from touchid' -a 'enable disable status'\n",
+        p = program
+    ));
+    output.push_str(&format!(
+        "complete -c {p} -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish'\n",
+        p = program
+    ));
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_supported_shells() {
+        assert_eq!(Shell::parse("bash"), Some(Shell::Bash));
+        assert_eq!(Shell::parse("zsh"), Some(Shell::Zsh));
+        assert_eq!(Shell::parse("fish"), Some(Shell::Fish));
+        assert_eq!(Shell::parse("powershell"), None);
+    }
+
+    #[test]
+    fn bash_mentions_every_command() {
+        let script = for_shell(Shell::Bash, "maclean");
+        for (command, _) in COMMANDS.iter() {
+            assert!(script.contains(command), "bash missing {}", command);
+        }
+        assert!(script.contains("complete -F _maclean_complete maclean"));
+        assert!(script.contains("complete -F _maclean_complete mo"));
+        assert!(script.contains("complete -F _maclean_complete mole"));
+    }
+
+    #[test]
+    fn zsh_declares_the_aliases() {
+        let script = for_shell(Shell::Zsh, "maclean");
+        assert!(script.starts_with("#compdef maclean mo mole"));
+        assert!(script.contains("'clean:Free up disk space'"));
+    }
+
+    #[test]
+    fn fish_offers_subcommands_and_flags() {
+        let script = for_shell(Shell::Fish, "maclean");
+        assert!(script.contains("-a clean -d 'Free up disk space'"));
+        assert!(script.contains("__fish_seen_subcommand_from purge"));
+        assert!(script.contains("-l dry-run"));
+    }
+
+    #[test]
+    fn completion_uses_the_invoked_name() {
+        let script = for_shell(Shell::Bash, "mo");
+        assert!(script.contains("complete -F _mo_complete mo"));
+        assert!(script.contains("_mo_complete()"));
+    }
+}

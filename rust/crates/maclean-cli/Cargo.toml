@@ -13,3 +13,7 @@ maclean-core = { path = "../maclean-core" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 libc = { workspace = true }
+crossterm = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

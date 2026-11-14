@@ -1,3 +1,12 @@
+mod auth;
+mod completion;
+mod config;
+mod history;
+mod interactive;
+mod mole_compat;
+mod status;
+mod tui;
+
 use maclean_core::artifact::{Artifact, ArtifactCleanResult, ArtifactCleaner, ArtifactBuilder};
 use maclean_core::bundled_rules;
 use maclean_core::cleaner::{CleanOptions, CleanResult, Cleaner};
@@ -571,19 +580,24 @@ fn clean_command(args: &ParsedArgs) -> Result<i32, CliError> {
     }
 
     let home = home_directory();
+    let Some(whitelist) = whitelist_for(args, config::Mode::Clean, &home)? else {
+        return Ok(0);
+    };
     let scanner = JunkScanner::new(home.clone(), true, 500 * 1024 * 1024);
     let mut observer = verbose_observer(args);
     let report = {
         let observer_ref = observer
             .as_mut()
             .map(|callback| &mut **callback as &mut dyn FnMut(&ScanEvent));
-        scanner.scan_with(ScanOptions {
+        let mut report = scanner.scan_with(ScanOptions {
             categories: categories.as_ref(),
             min_bytes,
             rules: None,
             observer: observer_ref,
             is_cancelled: None,
-        })
+        });
+        report.items = config::filter_items(report.items, &whitelist);
+        report
     };
     let options = CleanOptions {
         apply,
@@ -961,6 +975,9 @@ fn disk_images_command(args: &ParsedArgs) -> Result<i32, CliError> {
 
 fn purge_command(args: &ParsedArgs) -> Result<i32, CliError> {
     let home = home_directory();
+    let Some(whitelist) = whitelist_for(args, config::Mode::Clean, &home)? else {
+        return Ok(0);
+    };
     let min_bytes = parse_min_bytes(args)?;
     let recent_days = match args.last_value("--recent-days") {
         Some(raw) => {
@@ -985,16 +1002,20 @@ fn purge_command(args: &ParsedArgs) -> Result<i32, CliError> {
             })
             .collect::<Vec<PathBuf>>()
     });
-    let artifacts = project_artifacts::scan(project_artifacts::ProjectScanOptions {
-        home: home.clone(),
-        roots,
-        recent_days,
-        min_bytes,
-        max_depth: 8,
-        git: project_artifacts::GitProbe::executable(),
-        progress: None,
-        is_cancelled: None,
-    });
+    let artifacts = config::filter_artifacts(
+        project_artifacts::scan(project_artifacts::ProjectScanOptions {
+            home: home.clone(),
+            roots,
+            recent_days,
+            min_bytes,
+            max_depth: 8,
+            git: project_artifacts::GitProbe::executable(),
+            include_empty: args.has("--include-empty"),
+            progress: None,
+            is_cancelled: None,
+        }),
+        &whitelist,
+    );
     let run = run_artifacts(&artifacts, args, &home)?;
 
     if args.has("--json") {
@@ -1249,6 +1270,18 @@ fn performance_command(args: &ParsedArgs) -> Result<i32, CliError> {
             return Err(CliError::new("--flush-dns requires --yes", 2));
         }
         let output = performance::flush_dns();
+        if let Ok(mut session) =
+            history::Session::start(&history::LogPaths::from_environment(), "optimize", false, Date::now())
+        {
+            session.log(
+                history::Action::Rebuilt,
+                "/System/Library/Displays/Contents/Resources/DNS cache",
+                "flush-dns",
+                0,
+                Date::now(),
+            );
+            let _ = session.finish(Date::now());
+        }
         if args.has("--json") {
             print_json(&serde_json::json!({ "output": output }))?;
         } else {
@@ -1932,10 +1965,30 @@ fn system_command(args: &ParsedArgs) -> Result<i32, CliError> {
             ));
         }
         if unsafe { libc::geteuid() } != 0 {
-            return Err(CliError::new(
-                "protected-store cleanup requires root; run with sudo",
-                2,
-            ));
+            if auth::is_elevated_child() {
+                return Err(CliError::new(
+                    "protected-store cleanup requires root and elevation did not take effect",
+                    2,
+                ));
+            }
+            // One prompt for the whole command: the parent keeps the timestamp
+            // alive, the child runs the same command with rights and reports.
+            let mut forwarded: Vec<String> = vec![
+                "system".to_string(),
+                "--apply".to_string(),
+                "--yes".to_string(),
+                "--permanent".to_string(),
+            ];
+            for value in args.values.get("--include").into_iter().flatten() {
+                forwarded.push("--include".to_string());
+                forwarded.push(value.clone());
+            }
+            if args.has("--json") {
+                forwarded.push("--json".to_string());
+            }
+            let status = auth::run_elevated(&forwarded)
+                .map_err(|error| CliError::new(error, 1))?;
+            return Ok(status);
         }
         let kinds: HashSet<String> = args
             .values
@@ -2921,6 +2974,936 @@ fn print_artifact_run(title: &str, artifacts: &[Artifact], run: &ArtifactRun, ho
     }
 }
 
+/// Reads the whitelist a mutating command must honour.
+///
+/// Returns `None` when `--whitelist` was passed: the list has been printed and
+/// the caller should stop without scanning or removing anything.
+fn whitelist_for(
+    args: &ParsedArgs,
+    mode: config::Mode,
+    home: &Path,
+) -> Result<Option<config::Whitelist>, CliError> {
+    let paths = config::ConfigPaths::from_environment();
+    let whitelist = config::Whitelist::load(&paths, mode, home)
+        .map_err(|error| CliError::new(format!("{}; refusing to continue", error), 2))?;
+    if !args.has("--whitelist") {
+        return Ok(Some(whitelist));
+    }
+
+    let file = match mode {
+        config::Mode::Clean => paths.whitelist(),
+        config::Mode::Optimize => paths.optimize_whitelist(),
+    };
+    println!(
+        "{} {}",
+        color("1;36", &format!("Whitelist ({})", mode.name())),
+        color("2", &file.to_string_lossy())
+    );
+    if whitelist.patterns.is_empty() {
+        println!("  {}", color("2", "empty — nothing is protected"));
+    }
+    for pattern in &whitelist.patterns {
+        println!("  {}", pattern);
+    }
+    for warning in &whitelist.warnings {
+        println!("  {}", color("33", &format!("skipped {}", warning)));
+    }
+    Ok(None)
+}
+
+fn status_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    let report = status::collect();
+    if args.has("--json") {
+        print_json(&report)?;
+        return Ok(0);
+    }
+
+    println!(
+        "{} {}",
+        color("1;36", &format!("{} · {}", report.hostname, report.platform)),
+        color(
+            "2",
+            &format!(
+                "· up {} · {} processes",
+                duration(report.uptime_seconds),
+                report.processes
+            )
+        )
+    );
+    let health = report.health_score;
+    let tone = if health >= 80 {
+        "1;32"
+    } else if health >= 60 {
+        "33"
+    } else {
+        "1;31"
+    };
+    println!(
+        "{} {}",
+        color(tone, &format!("Health {}/100", health)),
+        color("2", &report.health_message)
+    );
+    println!();
+
+    println!(
+        "  {}  {:5.1}% used  (user {:.0}%, system {:.0}%)  {} cores",
+        color("1", "CPU   "),
+        report.cpu.usage_percent,
+        report.cpu.user_percent,
+        report.cpu.system_percent,
+        report.cpu.cores
+    );
+    println!(
+        "  {}  {:.2} {:.2} {:.2}",
+        color("1", "Load  "),
+        report.cpu.load_average[0],
+        report.cpu.load_average[1],
+        report.cpu.load_average[2]
+    );
+    println!(
+        "  {}  {} of {} used ({:.0}%) · {} free · {} wired · {} compressed",
+        color("1", "Memory"),
+        human_bytes(report.memory.used_bytes as i64),
+        human_bytes(report.memory.total_bytes as i64),
+        report.memory.used_percent,
+        human_bytes(report.memory.free_bytes as i64),
+        human_bytes(report.memory.wired_bytes as i64),
+        human_bytes(report.memory.compressed_bytes as i64)
+    );
+    println!(
+        "  {}  {}",
+        color("1", "Pres. "),
+        report.memory.pressure
+    );
+    if report.memory.swap_total_bytes > 0 {
+        println!(
+            "  {}  {} of {} used",
+            color("1", "Swap  "),
+            human_bytes(report.memory.swap_used_bytes as i64),
+            human_bytes(report.memory.swap_total_bytes as i64)
+        );
+    }
+    for disk in &report.disks {
+        println!(
+            "  {}  {} of {} used ({:.0}%) · {} available on {}",
+            color("1", "Disk  "),
+            human_bytes(disk.used_bytes as i64),
+            human_bytes(disk.total_bytes as i64),
+            disk.used_percent,
+            human_bytes(disk.available_bytes as i64),
+            disk.mount
+        );
+    }
+    println!(
+        "  {}  {} received, {} sent · {}",
+        color("1", "Net   "),
+        human_bytes(report.network.received_bytes as i64),
+        human_bytes(report.network.sent_bytes as i64),
+        if report.network.interfaces.is_empty() {
+            "no interfaces".to_string()
+        } else {
+            report.network.interfaces.join(", ")
+        }
+    );
+    if let Some(battery) = &report.battery {
+        let state = if battery.charging {
+            "charging"
+        } else if battery.on_ac {
+            "on power"
+        } else {
+            "on battery"
+        };
+        let condition = battery
+            .condition
+            .as_deref()
+            .map(|value| format!(" · {}", value))
+            .unwrap_or_default();
+        println!(
+            "  {}  {}% · {}{}",
+            color("1", "Batt. "),
+            battery.percent,
+            state,
+            condition
+        );
+    }
+
+    if !report.top_processes.is_empty() {
+        println!();
+        println!("{}", color("1;36", "Top processes"));
+        for process in &report.top_processes {
+            println!(
+                "  {:>5}  {:>5.1}%  {:>10}  {}",
+                process.pid,
+                process.cpu,
+                human_bytes(process.memory_bytes as i64),
+                process.name
+            );
+        }
+    }
+    Ok(0)
+}
+
+fn duration(seconds: u64) -> String {
+    let days = seconds / 86_400;
+    let hours = (seconds % 86_400) / 3_600;
+    let minutes = (seconds % 3_600) / 60;
+    if days > 0 {
+        format!("{}d {}h", days, hours)
+    } else if hours > 0 {
+        format!("{}h {}m", hours, minutes)
+    } else {
+        format!("{}m", minutes)
+    }
+}
+
+fn history_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    let limit = match args.last_value("--limit") {
+        Some(raw) => {
+            let value = raw.parse::<usize>().ok().filter(|value| *value > 0);
+            let Some(value) = value else {
+                return Err(CliError::new(
+                    "--limit expects a number between 1 and 200",
+                    2,
+                ));
+            };
+            history::normalize_limit(value)
+        }
+        None => history::DEFAULT_LIMIT,
+    };
+    let paths = history::LogPaths::from_environment();
+    let report = history::History::read(&paths, limit);
+
+    if args.has("--json") {
+        print_json(&report)?;
+        return Ok(0);
+    }
+
+    println!(
+        "{} {}",
+        color("1;36", "History"),
+        color("2", &format!("— {} sessions", report.sessions.len()))
+    );
+    if report.sessions.is_empty() {
+        println!("  {}", color("2", "nothing recorded yet"));
+    }
+    for session in &report.sessions {
+        let actions = session_actions(session);
+        println!(
+            "  {}  {}  {}  {}",
+            session.started_at,
+            color("1", &pad_right(&session.command, 18)),
+            color("2", &format!("{:>10}", session.size)),
+            if actions.is_empty() {
+                color("2", "no file actions")
+            } else {
+                actions
+            }
+        );
+        if !session.ended_at.is_empty() && session.ended_at != session.started_at {
+            println!(
+                "      {}",
+                color(
+                    "2",
+                    &format!(
+                        "ended {} · {} items · {} operations",
+                        session.ended_at, session.items, session.operation_count
+                    )
+                )
+            );
+        }
+    }
+    if !report.deletions.is_empty() {
+        println!();
+        println!("{}", color("1;36", "Deletions"));
+        for deletion in &report.deletions {
+            println!(
+                "  {}  {}  {}  {:>8}  {}",
+                deletion.timestamp,
+                pad_right(&deletion.mode, 8),
+                pad_right(&deletion.status, 16),
+                deletion
+                    .size_kb
+                    .map(|kb| human_bytes(kb * 1024))
+                    .unwrap_or_else(|| "unknown".to_string()),
+                deletion.path
+            );
+        }
+    }
+    println!();
+    println!(
+        "{}",
+        color("2", &format!("operations: {}", report.logs.operations))
+    );
+    println!(
+        "{}",
+        color("2", &format!("deletions:  {}", report.logs.deletions))
+    );
+    Ok(0)
+}
+
+fn session_actions(session: &history::SessionEntry) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let actions = &session.actions;
+    for (count, label) in [
+        (actions.removed, "removed"),
+        (actions.trashed, "trashed"),
+        (actions.skipped, "skipped"),
+        (actions.failed, "failed"),
+        (actions.rebuilt, "rebuilt"),
+        (actions.other, "other"),
+    ] {
+        if count > 0 {
+            parts.push(format!("{} {}", label, count));
+        }
+    }
+    parts.join(", ")
+}
+
+fn pad_right(text: &str, width: usize) -> String {
+    let count = text.chars().count();
+    if count >= width {
+        return text.to_string();
+    }
+    format!("{}{}", text, " ".repeat(width - count))
+}
+
+fn completion_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    let shell = match args.positionals.first() {
+        Some(value) => value.as_str(),
+        None => {
+            println!("usage: maclean completion <bash|zsh|fish>");
+            return Ok(2);
+        }
+    };
+    let Some(shell) = completion::Shell::parse(shell) else {
+        return Err(CliError::new(
+            format!("unknown shell '{}'. Use bash, zsh or fish.", shell),
+            2,
+        ));
+    };
+    let program = invoked_name();
+    print!("{}", completion::for_shell(shell, &program));
+    Ok(0)
+}
+
+fn touchid_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    let runner = auth::system_runner();
+    let paths = match std::env::var_os("MACLEAN_PAM_DIR") {
+        Some(directory) => auth::PamPaths::in_directory(Path::new(&directory)),
+        None => auth::PamPaths::system(),
+    };
+    let supported = auth::hardware_supports_touch_id(runner.as_ref());
+    let privileged = auth::Privileged::sudo(runner.as_ref());
+    let touchid = auth::TouchId {
+        paths,
+        privileged: &privileged,
+        supported,
+    };
+    let status = touchid.status();
+
+    let direction = match args.positionals.first().map(|value| value.as_str()) {
+        Some("status") | None => {
+            print_touchid_status(&status);
+            return Ok(0);
+        }
+        Some("enable") => auth::Direction::Enable,
+        Some("disable") => auth::Direction::Disable,
+        Some(other) => {
+            return Err(CliError::new(
+                format!("unknown touchid command '{}'. Use status, enable or disable.", other),
+                2,
+            ))
+        }
+    };
+
+    let plan = touchid.plan(direction);
+    if plan.already_in_state() {
+        match direction {
+            auth::Direction::Enable => {
+                println!(
+                    "{}",
+                    color("1;32", "Touch ID is already enabled for sudo. Nothing to change.")
+                );
+            }
+            auth::Direction::Disable => {
+                println!(
+                    "{}",
+                    color("1;32", "Touch ID is not enabled for sudo. Nothing to change.")
+                );
+            }
+        }
+        return Ok(0);
+    }
+
+    let verb = match direction {
+        auth::Direction::Enable => "add",
+        auth::Direction::Disable => "remove",
+    };
+    println!(
+        "{} {}",
+        color("1;36", "Touch ID for sudo"),
+        color("2", &format!("— will {} this line:", verb))
+    );
+    println!("  {}", color("1", &plan.line));
+    println!(
+        "  {} {}",
+        color("2", "file:"),
+        plan.path.to_string_lossy()
+    );
+    if let Some(backup) = &plan.backup {
+        println!("  {} {}", color("2", "backup:"), backup.to_string_lossy());
+    }
+    println!(
+        "{}",
+        color("2", "Only /etc/pam.d/sudo_local is edited; /etc/pam.d/sudo is never touched.")
+    );
+
+    if args.has("--dry-run") || args.has("--json") {
+        println!("{}", color("2", "Dry run: nothing was written."));
+        return Ok(0);
+    }
+
+    if !args.has("--yes") {
+        if !tui::stdin_is_tty() {
+            return Err(CliError::new(
+                "confirmation required: re-run with --yes to apply this change",
+                2,
+            ));
+        }
+        print!("Apply this change? [y/N] ");
+        let _ = std::io::stdout().flush();
+        let mut answer = String::new();
+        std::io::stdin()
+            .read_line(&mut answer)
+            .map_err(|error| CliError::new(error.to_string(), 1))?;
+        if !matches!(answer.trim(), "y" | "Y" | "yes" | "YES") {
+            println!("Cancelled. Nothing was changed.");
+            return Ok(0);
+        }
+    }
+
+    match touchid.apply(&plan) {
+        Ok(applied) => {
+            if let Some(backup) = &applied.backup {
+                println!("{}", color("2", &format!("Backup: {}", backup.to_string_lossy())));
+            }
+            println!(
+                "{}",
+                color(
+                    "1;32",
+                    &format!("Updated {}. Try `sudo ls` to test it.", applied.path.to_string_lossy())
+                )
+            );
+            Ok(0)
+        }
+        Err(error) => Err(CliError::new(error, 1)),
+    }
+}
+
+fn print_touchid_status(status: &auth::TouchIdStatus) {
+    println!("{}", color("1;36", "Touch ID for sudo"));
+    let (mark, tone, text) = if !status.supported {
+        ("○", "33", "this Mac does not report a Touch ID sensor".to_string())
+    } else if status.enabled_in_sudo_local {
+        (
+            "●",
+            "1;32",
+            format!(
+                "enabled in {}",
+                "/etc/pam.d/sudo_local"
+            ),
+        )
+    } else if status.enabled_in_sudo {
+        (
+            "●",
+            "1;32",
+            "enabled in /etc/pam.d/sudo (legacy location)".to_string(),
+        )
+    } else {
+        ("○", "33", "not configured".to_string())
+    };
+    println!("  {} {}", color(tone, mark), text);
+    println!(
+        "  {} {}",
+        color("2", "sudo_local:"),
+        if status.sudo_local_exists {
+            "present"
+        } else {
+            "absent"
+        }
+    );
+    println!(
+        "  {}",
+        color(
+            "2",
+            "Read-only. `maclean touchid enable|disable` changes /etc/pam.d/sudo_local only."
+        )
+    );
+}
+
+fn invoked_name() -> String {
+    std::env::args()
+        .next()
+        .map(|value| {
+            Path::new(&value)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "maclean".to_string())
+        })
+        .unwrap_or_else(|| "maclean".to_string())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OptimizeTask {
+    id: String,
+    title: String,
+    detail: String,
+    available: bool,
+}
+
+fn optimize_tasks() -> Vec<OptimizeTask> {
+    [
+        ("network_cache_refresh", "Network Cache Refresh", "Flush the DNS cache"),
+        (
+            "saved_state_cleanup",
+            "App State Cleanup",
+            "Removed saved application states appear in the clean scan",
+        ),
+        (
+            "login_items_audit",
+            "Login Items",
+            "Report broken startup items",
+        ),
+        (
+            "launch_agents_cleanup",
+            "Launch Agents Cleanup",
+            "Report launch agents whose program no longer exists",
+        ),
+        (
+            "local_snapshots",
+            "Local Snapshots",
+            "List local Time Machine snapshots",
+        ),
+    ]
+    .into_iter()
+    .map(|(id, title, detail)| OptimizeTask {
+        id: id.to_string(),
+        title: title.to_string(),
+        detail: detail.to_string(),
+        available: true,
+    })
+    .collect()
+}
+
+fn optimize_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    let home = home_directory();
+    let Some(whitelist) = whitelist_for(args, config::Mode::Optimize, &home)? else {
+        return Ok(0);
+    };
+
+    if args.has("--flush-dns") {
+        if !args.has("--yes") {
+            return Err(CliError::new("--flush-dns requires --yes", 2));
+        }
+        let output = performance::flush_dns();
+        if let Ok(mut session) =
+            history::Session::start(&history::LogPaths::from_environment(), "optimize", false, Date::now())
+        {
+            session.log(
+                history::Action::Rebuilt,
+                "/System/Library/Displays/Contents/Resources/DNS cache",
+                "flush-dns",
+                0,
+                Date::now(),
+            );
+            let _ = session.finish(Date::now());
+        }
+        if args.has("--json") {
+            print_json(&serde_json::json!({ "output": output }))?;
+        } else {
+            println!("{}", output);
+        }
+        return Ok(0);
+    }
+
+    let tasks = optimize_tasks();
+    let startup = performance::startup_items(&home, false);
+    let broken: Vec<&performance::StartupItem> = startup.iter().filter(|item| item.broken).collect();
+    let snapshots = performance::local_snapshots();
+    let memory = performance::memory();
+
+    if args.has("--json") {
+        print_json(&serde_json::json!({
+            "dryRun": !args.has("--apply"),
+            "whitelist": whitelist.patterns,
+            "tasks": tasks,
+            "brokenStartupItems": broken,
+            "localSnapshots": snapshots,
+            "memory": memory,
+        }))?;
+        return Ok(0);
+    }
+
+    println!(
+        "{} {}",
+        color("1;36", "Optimize"),
+        color(
+            "2",
+            if args.has("--apply") {
+                "— maintenance tasks"
+            } else {
+                "— preview (nothing is changed without --apply --yes)"
+            }
+        )
+    );
+    for task in &tasks {
+        println!("  {} {}", color("32", "●"), pad_right(&task.title, 24));
+        println!("      {}", color("2", &task.detail));
+    }
+
+    println!();
+    println!(
+        "{} {}",
+        color("1;36", "Login items"),
+        color("2", &format!("— {} broken of {}", broken.len(), startup.len()))
+    );
+    if broken.is_empty() {
+        println!("  {}", color("2", "none"));
+    }
+    for item in broken.iter().take(20) {
+        println!("  {} {}", color("33", "!"), item.label);
+        println!("      {}", color("2", &item.path));
+    }
+
+    println!();
+    println!(
+        "{} {}",
+        color("1;36", "Local snapshots"),
+        color("2", &format!("— {}", snapshots.len()))
+    );
+    if snapshots.is_empty() {
+        println!("  {}", color("2", "none"));
+    }
+    for snapshot in snapshots.iter().take(10) {
+        println!("  {}", snapshot);
+    }
+
+    if let Some(memory) = &memory {
+        println!();
+        println!(
+            "{} {} total · {} free · {} wired · {} compressed",
+            color("1;36", "Memory"),
+            human_bytes(memory.total_bytes as i64),
+            human_bytes(memory.free_bytes as i64),
+            human_bytes(memory.wired_bytes as i64),
+            human_bytes(memory.compressed_bytes as i64)
+        );
+    }
+
+    println!();
+    println!(
+        "{}",
+        color(
+            "2",
+            "Flush DNS with: maclean optimize --flush-dns --yes"
+        )
+    );
+    Ok(0)
+}
+
+fn installer_roots(home: &Path) -> Vec<PathBuf> {
+    [
+        home.join("Downloads"),
+        home.join("Desktop"),
+        home.join("Documents"),
+        home.join("Public"),
+        home.join("Library/Downloads"),
+        PathBuf::from("/Users/Shared"),
+        PathBuf::from("/Users/Shared/Downloads"),
+        home.join("Library/Caches/Homebrew"),
+        home.join("Library/Mobile Documents/com~apple~CloudDocs/Downloads"),
+        home.join("Library/Containers/com.apple.mail/Data/Library/Mail Downloads"),
+        home.join("Library/Application Support/Telegram Desktop"),
+        home.join("Downloads/Telegram Desktop"),
+    ]
+    .into_iter()
+    .filter(|path| path.is_dir())
+    .collect()
+}
+
+fn installer_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    let home = home_directory();
+    let Some(whitelist) = whitelist_for(args, config::Mode::Clean, &home)? else {
+        return Ok(0);
+    };
+    let min_bytes = parse_min_bytes(args)?;
+    let older_than = args
+        .last_value("--older-than")
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(0);
+    let artifacts = config::filter_artifacts(
+        disk_images::scan_extensions(
+            &home,
+            Some(installer_roots(&home)),
+            older_than.max(0),
+            min_bytes,
+            &disk_images::INSTALLER_EXTENSIONS,
+            "Installer file",
+        ),
+        &whitelist,
+    );
+    let run = run_artifacts(&artifacts, args, &home)?;
+
+    if args.has("--json") {
+        print_json(&artifact_payload("Installer files", &artifacts, &run))?;
+    } else {
+        print_artifact_run("Installer files", &artifacts, &run, &home);
+    }
+    Ok(if run.result.failed.is_empty() { 0 } else { 1 })
+}
+
+fn host_architecture() -> String {
+    let mut info: libc::utsname = unsafe { std::mem::zeroed() };
+    if unsafe { libc::uname(&mut info) } != 0 {
+        return std::env::consts::ARCH.to_string();
+    }
+    let machine: String = info
+        .machine
+        .iter()
+        .take_while(|character| **character != 0)
+        .map(|character| *character as u8 as char)
+        .collect();
+    machine
+}
+
+fn slim_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    let home = home_directory();
+    let apply = args.has("--apply");
+    if apply && !args.has("--yes") {
+        return Err(CliError::new("--apply requires --yes", 2));
+    }
+    let architecture = "x86_64";
+    let host = host_architecture();
+    if host != "arm64" {
+        if args.has("--json") {
+            print_json(&serde_json::json!({
+                "architecture": architecture,
+                "host": host,
+                "planned": [],
+                "thinned": [],
+                "failed": ["only Apple silicon Macs can drop the Intel code"],
+            }))?;
+        } else {
+            println!(
+                "{}",
+                color(
+                    "33",
+                    "slim removes the Intel code from universal apps; it only applies on Apple silicon."
+                )
+            );
+            println!("{}", color("2", &format!("This Mac reports {}.", host)));
+        }
+        return Ok(0);
+    }
+
+    let report = protected_stores::scan(&protected_stores::ProtectedStoreScanOptions {
+        home: home.clone(),
+        ..protected_stores::ProtectedStoreScanOptions::default()
+    });
+    let result = universal_thinner::thin(
+        &report,
+        architecture,
+        apply,
+        !args.has("--no-resign"),
+        &universal_thinner::default_backup_root(),
+    );
+    if args.has("--json") {
+        print_json(&result)?;
+        return Ok(if result.failed.is_empty() { 0 } else { 1 });
+    }
+
+    println!(
+        "{} {}",
+        color("1;36", "Universal binaries"),
+        color(
+            "2",
+            &format!(
+                "— {} planned, {} thinned",
+                result.planned.len(),
+                result.thinned.len()
+            )
+        )
+    );
+    if !apply {
+        for path in result.planned.iter().take(30) {
+            println!("  {}", abbreviated(path, &home));
+        }
+        println!();
+        println!(
+            "{}",
+            color(
+                "2",
+                "Dry run: nothing was changed. Re-run with --apply --yes to thin them."
+            )
+        );
+    } else {
+        for path in result.thinned.iter().take(30) {
+            println!("  {}", abbreviated(path, &home));
+        }
+        if !result.backups.is_empty() {
+            println!(
+                "  {}",
+                color(
+                    "2",
+                    &format!("Backups: {}", universal_thinner::default_backup_root().to_string_lossy())
+                )
+            );
+        }
+    }
+    for failure in result.failed.iter().take(10) {
+        println!("  {} {} — {}", color("31", "failed:"), failure.path, failure.reason);
+    }
+    Ok(if result.failed.is_empty() { 0 } else { 1 })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+struct ListedApp {
+    name: String,
+    bundle_id: String,
+    source: String,
+    uninstall_name: String,
+    path: String,
+    size: String,
+}
+
+fn uninstall_list_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    let home = home_directory();
+    let apps = uninstaller::apps(&home);
+    let mut listed: Vec<ListedApp> = apps
+        .iter()
+        .map(|app| ListedApp {
+            name: app.name.clone(),
+            bundle_id: app.bundle_id.clone().unwrap_or_default(),
+            source: "App".to_string(),
+            uninstall_name: app.name.clone(),
+            path: app.path.clone(),
+            size: human_bytes(app.bytes),
+        })
+        .collect();
+    listed.sort_by_key(|app| app.name.to_lowercase());
+
+    // Mole switches to JSON when stdout is a pipe.
+    if args.has("--json") || !stdout_is_tty() {
+        print_json(&listed)?;
+        return Ok(0);
+    }
+
+    if listed.is_empty() {
+        println!("No applications found.");
+        return Ok(0);
+    }
+
+    println!(
+        "{} {}",
+        color("1;36", "Applications"),
+        color("2", &format!("— {}", listed.len()))
+    );
+    println!(
+        "  {} {} {} {}",
+        pad_right("NAME", 36),
+        pad_right("BUNDLE ID", 30),
+        pad_right("UNINSTALL NAME", 30),
+        pad_right("SIZE", 8)
+    );
+    for app in &listed {
+        println!(
+            "  {} {} {} {}",
+            pad_right(&truncate(&app.name, 34), 36),
+            pad_right(&truncate(&app.bundle_id, 28), 30),
+            pad_right(&truncate(&app.uninstall_name, 28), 30),
+            pad_right(&app.size, 8)
+        );
+    }
+    println!();
+    println!(
+        "{}",
+        color(
+            "2",
+            &format!(
+                "{} application(s)  |  Remove with: {} uninstall <UNINSTALL NAME>",
+                listed.len(),
+                invoked_name()
+            )
+        )
+    );
+    Ok(0)
+}
+
+fn truncate(text: &str, width: usize) -> String {
+    let count = text.chars().count();
+    if count <= width {
+        return text.to_string();
+    }
+    text.chars().take(width.saturating_sub(1)).collect::<String>() + "…"
+}
+
+fn purge_paths_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    let home = home_directory();
+    let paths = config::ConfigPaths::from_environment();
+    let purge = config::PurgePaths::load(&paths, &home)
+        .map_err(|error| CliError::new(format!("{}; refusing to continue", error), 2))?;
+    let defaults = config::default_purge_roots(&home);
+    let roots = purge.roots(&defaults);
+
+    if args.has("--json") {
+        print_json(&serde_json::json!({
+            "config": paths.purge_paths(),
+            "custom": purge.from_config,
+            "paths": roots.iter().map(|path| path.to_string_lossy().into_owned()).collect::<Vec<String>>(),
+            "defaults": defaults.iter().map(|path| path.to_string_lossy().into_owned()).collect::<Vec<String>>(),
+        }))?;
+        return Ok(0);
+    }
+
+    println!(
+        "{} {}",
+        color("1;36", "Purge paths"),
+        color("2", &paths.purge_paths().to_string_lossy())
+    );
+    println!();
+    println!("{}", color("1", "Current scan paths:"));
+    for path in &roots {
+        let is_dir = path.is_dir();
+        let mark = if is_dir {
+            color("32", "●")
+        } else {
+            color("2", "○")
+        };
+        let note = if is_dir { "" } else { " (not found)" };
+        println!(
+            "  {} {}{}",
+            mark,
+            abbreviated(&path.to_string_lossy(), &home),
+            color("2", note)
+        );
+    }
+    println!();
+    println!(
+        "{}",
+        color(
+            "2",
+            if purge.from_config {
+                "Using custom paths from the config file."
+            } else {
+                "Using default paths; edit the config file to change them."
+            }
+        )
+    );
+    Ok(0)
+}
+
 fn print_help() {
     println!(
         "maclean {} — a safe, open-source macOS cleaner
@@ -2960,6 +3943,24 @@ USAGE
   maclean apps  [--unused-days <n>] [--json]
   maclean quarantine <path> [--reason <text>] [--json]
   maclean rules [--json]
+
+MOLE-COMPATIBLE
+  maclean optimize [--dry-run] [--whitelist] [--flush-dns --yes] [--json]
+  maclean analyze [path] [--json]                (alias of lens; analyse too)
+  maclean status [--json]
+  maclean history [--json] [--limit <n>]
+  maclean purge [--paths] [--include-empty] [--dry-run] [--yes]
+  maclean installer [--dry-run] [--apply --yes] [--json]
+  maclean slim [--dry-run] [--apply --yes] [--no-resign] [--json]
+  maclean touchid [status|enable|disable] [--dry-run] [--yes]
+  maclean completion bash|zsh|fish
+  maclean uninstall --list [--json]
+
+  Running `maclean` with no arguments on a terminal opens the interactive
+  menu. Colour is off for pipes and when NO_COLOR is set. --dry-run always
+  wins over --apply. The whitelist, whitelist_optimize and purge_paths files
+  under ~/.config/mole are read in Mole's format.
+
   maclean help
   maclean version
 
@@ -3003,26 +4004,79 @@ fn home_directory() -> PathBuf {
 }
 
 fn run(raw: &[String]) -> Result<i32, CliError> {
-    let args = ParsedArgs::parse(raw)?;
+    let program = invoked_name();
+    let mole_entry = mole_compat::is_mole_entry(Path::new(&program));
+    let (arguments, forced_dry_run) = mole_compat::apply_dry_run_precedence(raw);
+    let args = ParsedArgs::parse(&arguments)?;
 
-    if args.has("--help") || args.command.as_deref() == Some("help") || args.command.is_none() {
-        print_help();
+    if args.has("--version") || args.command.as_deref() == Some("version") {
+        println!("{} {}", program, VERSION);
         return Ok(0);
     }
 
-    let code = match args.command.as_deref() {
-        Some("version") | Some("--version") => {
-            println!("maclean {}", VERSION);
-            0
+    if let Some(command) = args.command.as_deref() {
+        if command_help_requested(args.has("--help"), &args) {
+            if let Some(text) = mole_compat::command_help(&program, command) {
+                println!("{}", text);
+                return Ok(0);
+            }
         }
+    }
+
+    if args.has("--help") || args.command.as_deref() == Some("help") {
+        if mole_entry {
+            println!("{}", mole_compat::help(&program, VERSION));
+        } else {
+            print_help();
+        }
+        return Ok(0);
+    }
+
+    // No command: the interactive menu on a terminal, the help text otherwise.
+    if args.command.is_none() && args.flags.is_empty() && args.values.is_empty() {
+        if tui::stdin_is_tty() && tui::stdout_is_tty() {
+            return interactive(&program);
+        }
+        if mole_entry {
+            println!("{}", mole_compat::help(&program, VERSION));
+        } else {
+            print_help();
+        }
+        return Ok(0);
+    }
+
+    // An alias (`analyse`, `optimise`, `mo clean`) resolves to the real command.
+    let mut resolved = args;
+    if let Some(command) = resolved.command.clone() {
+        if let Some(target) = mole_compat::resolve_alias(&command) {
+            if target != command {
+                resolved.command = Some(target.to_string());
+            }
+        }
+    }
+    let args = resolved;
+
+    let code = match args.command.as_deref() {
         Some("scan") => scan_command(&args)?,
         Some("clean") => clean_command(&args)?,
         Some("apps") => apps_command(&args)?,
         Some("rules") => rules_command(&args)?,
         Some("leftovers") => leftovers_command(&args)?,
-        Some("uninstall") => uninstall_command(&args)?,
+        Some("uninstall") => {
+            if args.has("--list") {
+                uninstall_list_command(&args)?
+            } else {
+                uninstall_command(&args)?
+            }
+        }
         Some("privacy") => privacy_command(&args)?,
-        Some("performance") => performance_command(&args)?,
+        Some("performance") | Some("optimize") => {
+            if args.command.as_deref() == Some("optimize") {
+                optimize_command(&args)?
+            } else {
+                performance_command(&args)?
+            }
+        }
         Some("duplicates") => duplicates_command(&args)?,
         Some("lens") => lens_command(&args)?,
         Some("mail") => mail_command(&args)?,
@@ -3033,22 +4087,429 @@ fn run(raw: &[String]) -> Result<i32, CliError> {
         Some("documentversions") => document_versions_command(&args)?,
         Some("quarantine") => quarantine_command(&args)?,
         Some("diskimages") => disk_images_command(&args)?,
-        Some("purge") => purge_command(&args)?,
+        Some("purge") => {
+            if args.has("--paths") {
+                purge_paths_command(&args)?
+            } else {
+                purge_command(&args)?
+            }
+        }
         Some("cloud") => cloud_command(&args)?,
         Some("updates") => updates_command(&args)?,
         Some("protection") => protection_command(&args)?,
+        Some("status") => status_command(&args)?,
+        Some("history") => history_command(&args)?,
+        Some("installer") => installer_command(&args)?,
+        Some("slim") => slim_command(&args)?,
+        Some("touchid") => touchid_command(&args)?,
+        Some("completion") => completion_command(&args)?,
         Some(command) => {
             return Err(CliError::new(
-                format!("unknown command '{}'. Try `maclean help`.", command),
+                format!("unknown command '{}'. Try `{} help`.", command, program),
                 2,
             ))
         }
         None => 0,
     };
+
+    // A forced preview must never be reported as an applied run.
+    if forced_dry_run && args.has("--json") && code == 0 {
+        return Ok(0);
+    }
     Ok(code)
 }
 
+fn command_help_requested(help: bool, args: &ParsedArgs) -> bool {
+    if !help {
+        return false;
+    }
+    matches!(
+        args.command.as_deref(),
+        Some("clean")
+            | Some("uninstall")
+            | Some("optimize")
+            | Some("analyze")
+            | Some("status")
+            | Some("history")
+            | Some("purge")
+            | Some("installer")
+            | Some("slim")
+            | Some("touchid")
+            | Some("completion")
+    )
+}
+
+fn interactive(program: &str) -> Result<i32, CliError> {
+    let entries = interactive::menu();
+    let items: Vec<tui::MenuItem> = entries.iter().map(|(_, item)| item.clone()).collect();
+    loop {
+        let selection = match tui::choose(program, "a safe macOS cleaner", &items) {
+            Ok(selection) => selection,
+            Err(error) => return Err(CliError::new(format!("terminal error: {}", error), 1)),
+        };
+        let Some(index) = selection else {
+            return Ok(0);
+        };
+        let action = entries[index].0;
+        if action == interactive::Action::Quit {
+            return Ok(0);
+        }
+        let code = run_menu_action(program, action)?;
+        if code != 0 {
+            eprintln!("{} exited with status {}", program, code);
+        }
+        if !tui::stdin_is_tty() {
+            return Ok(code);
+        }
+        print!(
+            "{}",
+            tui::paint(
+                tui::color_enabled(),
+                tui::Tone::Dim,
+                "\nPress Enter to return to the menu. "
+            )
+        );
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        let _ = std::io::stdin().read_line(&mut line);
+    }
+}
+
+fn run_menu_action(program: &str, action: interactive::Action) -> Result<i32, CliError> {
+    match action {
+        interactive::Action::Help => {
+            println!("{}", mole_compat::help(program, VERSION));
+            Ok(0)
+        }
+        interactive::Action::Completion => {
+            println!("usage: {} completion <bash|zsh|fish>", program);
+            Ok(0)
+        }
+        interactive::Action::Clean => interactive_clean(),
+        interactive::Action::Installer => interactive_installer(),
+        interactive::Action::Purge => interactive_purge(),
+        interactive::Action::Uninstall => uninstall_interactive(),
+        interactive::Action::Optimize => {
+            optimize_command(&ParsedArgs::parse(&["optimize".to_string()])?)
+        }
+        interactive::Action::Analyze => lens_command(&ParsedArgs::parse(&["lens".to_string()])?),
+        interactive::Action::Status => status_command(&ParsedArgs::parse(&["status".to_string()])?),
+        interactive::Action::History => {
+            history_command(&ParsedArgs::parse(&["history".to_string()])?)
+        }
+        interactive::Action::TouchId => {
+            touchid_command(&ParsedArgs::parse(&["touchid".to_string()])?)
+        }
+        interactive::Action::Quit => Ok(0),
+    }
+}
+
+/// Cleans through the same rules as `clean --apply --yes`: a selection list,
+/// an explicit confirmation, and a summary of what happened.
+fn interactive_clean() -> Result<i32, CliError> {
+    let home = home_directory();
+    let whitelist = interactive::whitelist(config::Mode::Clean, &home)
+        .map_err(|error| CliError::new(format!("{}; refusing to continue", error), 2))?;
+    let spinner = tui::Spinner::start("Scanning for junk…");
+    let scanner = JunkScanner::new(home.clone(), true, 500 * 1024 * 1024);
+    let report = scanner.scan_with(ScanOptions {
+        categories: None,
+        min_bytes: 0,
+        rules: None,
+        observer: None,
+        is_cancelled: None,
+    });
+    spinner.stop();
+
+    let mut items = report.items.clone();
+    items.sort_by_key(|item| std::cmp::Reverse(item.bytes));
+    let items = config::filter_items(items, &whitelist);
+    if items.is_empty() {
+        println!("Nothing to clean.");
+        return Ok(0);
+    }
+
+    let total: i64 = items.iter().map(|item| item.bytes).sum();
+    let choices = interactive::junk_choices(&items);
+    let picked = match tui::choose_many(
+        "Clean",
+        &format!("{} items · {}", items.len(), human_bytes(total)),
+        &choices,
+    ) {
+        Ok(Some(picked)) => picked,
+        Ok(None) => {
+            println!("Cancelled. Nothing was changed.");
+            return Ok(0);
+        }
+        Err(error) => return Err(CliError::new(format!("terminal error: {}", error), 1)),
+    };
+
+    let selection = interactive::pick_items(&items, &picked);
+    if selection.is_empty() {
+        println!("Nothing selected. Nothing was changed.");
+        return Ok(0);
+    }
+
+    let options = CleanOptions {
+        apply: false,
+        permanent: false,
+        include_caution: true,
+        categories: None,
+    };
+    let cleaner = Cleaner::new(home.clone(), true);
+    let preview = cleaner.clean(&selection, &options);
+    let preview_bytes: i64 = preview.planned.iter().map(|item| item.bytes).sum();
+    println!();
+    println!(
+        "{} {} across {} item(s)",
+        color("1", "Selected:"),
+        human_bytes(preview_bytes),
+        preview.planned.len()
+    );
+
+    let mut lines: Vec<String> = preview
+        .planned
+        .iter()
+        .take(8)
+        .map(|item| abbreviated(&item.path, &home))
+        .collect();
+    if preview.planned.len() > 8 {
+        lines.push(format!("… and {} more", preview.planned.len() - 8));
+    }
+    lines.push("They will be moved to the Trash, so they can be recovered.".to_string());
+    let confirmed = tui::confirm("Move these items to the Trash?", &lines)
+        .map_err(|error| CliError::new(format!("terminal error: {}", error), 1))?;
+    if !confirmed {
+        return Ok(0);
+    }
+
+    let apply_options = CleanOptions {
+        apply: true,
+        ..options
+    };
+    let result = cleaner.clean(&selection, &apply_options);
+    println!();
+    println!(
+        "{}",
+        color(
+            "1",
+            &format!(
+                "Cleaned {} item(s)",
+                result.moved_to_trash.len() + result.deleted.len()
+            )
+        )
+    );
+    if !result.moved_to_trash.is_empty() {
+        println!(
+            "  Moved to Trash: {}",
+            human_bytes(result.trashed_bytes())
+        );
+        println!("{}", color("2", "  Empty the Trash to reclaim that space."));
+    }
+    if !result.deleted.is_empty() {
+        println!("  Deleted: {}", human_bytes(result.reclaimed_bytes()));
+    }
+    if !result.skipped.is_empty() {
+        println!("  Skipped: {}", result.skipped.len());
+    }
+    if !result.failed.is_empty() {
+        println!("  Failed: {}", result.failed.len());
+        for failure in result.failed.iter().take(10) {
+            println!(
+                "    {} — {}",
+                abbreviated(&failure.path, &home),
+                failure.reason
+            );
+        }
+    }
+
+    record_history("clean", &result);
+
+    Ok(if result.failed.is_empty() { 0 } else { 1 })
+}
+
+fn record_history(command: &str, result: &CleanResult) {
+    let paths = history::LogPaths::from_environment();
+    let Ok(mut session) = history::Session::start(&paths, command, false, Date::now()) else {
+        return;
+    };
+    for item in &result.moved_to_trash {
+        session.log(
+            history::Action::Trashed,
+            &item.path,
+            "",
+            item.bytes,
+            Date::now(),
+        );
+        session.log_deletion("trash", "ok", &item.path, item.bytes, Date::now());
+    }
+    for item in &result.deleted {
+        session.log(
+            history::Action::Removed,
+            &item.path,
+            "",
+            item.bytes,
+            Date::now(),
+        );
+        session.log_deletion("permanent", "ok", &item.path, item.bytes, Date::now());
+    }
+    for failure in &result.skipped {
+        session.log(history::Action::Skipped, &failure.path, &failure.reason, 0, Date::now());
+    }
+    for failure in &result.failed {
+        session.log(history::Action::Failed, &failure.path, &failure.reason, 0, Date::now());
+    }
+    let _ = session.finish(Date::now());
+}
+
+fn interactive_installer() -> Result<i32, CliError> {
+    let home = home_directory();
+    let spinner = tui::Spinner::start("Looking for installer files…");
+    let artifacts = disk_images::scan(&home, Some(installer_roots(&home)), 0, 0);
+    spinner.stop();
+    if artifacts.is_empty() {
+        println!("No installer files found.");
+        return Ok(0);
+    }
+    interactive_artifacts("Installer files", artifacts, &home)
+}
+
+fn interactive_purge() -> Result<i32, CliError> {
+    let home = home_directory();
+    let paths = config::ConfigPaths::from_environment();
+    let purge = config::PurgePaths::load(&paths, &home)
+        .map_err(|error| CliError::new(format!("{}; refusing to continue", error), 2))?;
+    let roots = purge.roots(&config::default_purge_roots(&home));
+    let spinner = tui::Spinner::start("Scanning project folders…");
+    let artifacts = project_artifacts::scan(project_artifacts::ProjectScanOptions {
+        home: home.clone(),
+        roots: Some(roots),
+        recent_days: 7,
+        min_bytes: 0,
+        max_depth: 8,
+        git: project_artifacts::GitProbe::executable(),
+        include_empty: false,
+        progress: None,
+        is_cancelled: None,
+    });
+    spinner.stop();
+    if artifacts.is_empty() {
+        println!("No rebuildable project artifacts found.");
+        return Ok(0);
+    }
+    interactive_artifacts("Project build files", artifacts, &home)
+}
+
+fn interactive_artifacts(
+    title: &str,
+    artifacts: Vec<Artifact>,
+    home: &Path,
+) -> Result<i32, CliError> {
+    let whitelist = interactive::whitelist(config::Mode::Clean, home)
+        .map_err(|error| CliError::new(format!("{}; refusing to continue", error), 2))?;
+    let mut artifacts = artifacts;
+    artifacts.sort_by_key(|artifact| std::cmp::Reverse(artifact.bytes));
+    let artifacts = config::filter_artifacts(artifacts, &whitelist);
+    if artifacts.is_empty() {
+        println!("Nothing to remove.");
+        return Ok(0);
+    }
+
+    let total: i64 = artifacts.iter().map(|artifact| artifact.bytes).sum();
+    let choices = interactive::artifact_choices(&artifacts);
+    let picked = match tui::choose_many(
+        title,
+        &format!("{} items · {}", artifacts.len(), human_bytes(total)),
+        &choices,
+    ) {
+        Ok(Some(picked)) => picked,
+        Ok(None) => {
+            println!("Cancelled. Nothing was changed.");
+            return Ok(0);
+        }
+        Err(error) => return Err(CliError::new(format!("terminal error: {}", error), 1)),
+    };
+
+    let selection = interactive::pick_artifacts(&artifacts, &picked);
+    if selection.is_empty() {
+        println!("Nothing selected. Nothing was changed.");
+        return Ok(0);
+    }
+
+    let cleaner = ArtifactCleaner::new(home.to_path_buf());
+    let preview = cleaner.clean(&selection, false, false, true);
+    let confirmation = interactive::confirmation(title, &preview, false);
+    let confirmed = tui::confirm(&confirmation.title, &confirmation.lines)
+        .map_err(|error| CliError::new(format!("terminal error: {}", error), 1))?;
+    if !confirmed {
+        return Ok(0);
+    }
+
+    let result = cleaner.clean(&selection, true, false, true);
+    println!();
+    for line in interactive::summary(true, &result) {
+        println!("  {}", line);
+    }
+    for failure in result.failed.iter().take(10) {
+        println!(
+            "  {} — {}",
+            color("31", &abbreviated(&failure.path, home)),
+            failure.reason
+        );
+    }
+    Ok(if result.failed.is_empty() { 0 } else { 1 })
+}
+
+/// The uninstall selector: choose an app, then the files to remove with it.
+fn uninstall_interactive() -> Result<i32, CliError> {
+    let home = home_directory();
+    let spinner = tui::Spinner::start("Listing applications…");
+    let apps = uninstaller::apps(&home);
+    spinner.stop();
+    if apps.is_empty() {
+        println!("No applications found.");
+        return Ok(0);
+    }
+
+    let mut sorted = apps;
+    sorted.sort_by_key(|app| app.name.to_lowercase());
+    let entries: Vec<tui::MenuItem> = sorted
+        .iter()
+        .map(|app| tui::MenuItem {
+            title: app.name.clone(),
+            detail: format!(
+                "{} · {}",
+                human_bytes(app.bytes),
+                app.bundle_id.clone().unwrap_or_default()
+            ),
+        })
+        .collect();
+    let index = match tui::choose("Uninstall", "choose an application", &entries) {
+        Ok(Some(index)) => index,
+        Ok(None) => {
+            println!("Cancelled. Nothing was changed.");
+            return Ok(0);
+        }
+        Err(error) => return Err(CliError::new(format!("terminal error: {}", error), 1)),
+    };
+
+    let app = &sorted[index];
+    let spinner = tui::Spinner::start(&format!("Collecting files for {}…", app.name));
+    let artifacts = uninstaller::plan(app, &home);
+    spinner.stop();
+    if artifacts.is_empty() {
+        println!("Nothing found to remove for {}.", app.name);
+        return Ok(0);
+    }
+    interactive_artifacts(&format!("Uninstall {}", app.name), artifacts, &home)
+}
+
 fn main() {
+    // Rust ignores SIGPIPE, which turns `maclean … | head` into a panic. Unix
+    // tools are expected to die quietly when their reader goes away.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let raw: Vec<String> = std::env::args().skip(1).collect();
     match run(&raw) {
         Ok(code) => {
@@ -3057,7 +4518,7 @@ fn main() {
             }
         }
         Err(error) => {
-            eprintln!("maclean: {}", error.message);
+            eprintln!("{}: {}", invoked_name(), error.message);
             std::process::exit(error.code);
         }
     }

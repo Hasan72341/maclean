@@ -47,6 +47,7 @@ impl Fixture {
             min_bytes: 0,
             max_depth: 8,
             git,
+            include_empty: false,
             progress: None,
             is_cancelled: None,
         })
@@ -222,4 +223,31 @@ fn cleaner_moves_selected_artifacts_only() {
     assert!(!fixture.projects.join("web/node_modules").exists());
     assert!(fixture.projects.join("site/dist").exists());
     assert!(fixture.projects.join("web/package.json").exists());
+}
+
+#[test]
+fn empty_artifacts_are_hidden_unless_requested() {
+    let fixture = Fixture::new();
+    let old = Date::now().adding_days(-60);
+    fixture.write("web/package.json", 4096, Some(old));
+    std::fs::create_dir_all(fixture.projects.join("web/node_modules")).unwrap();
+    fixture.touch("web/node_modules", old);
+
+    let default = fixture.scan(None);
+    assert!(default.is_empty());
+
+    let listed = project_artifacts::scan(ProjectScanOptions {
+        home: fixture.home.clone(),
+        roots: Some(vec![fixture.projects.clone()]),
+        recent_days: 7,
+        min_bytes: 0,
+        max_depth: 8,
+        git: None,
+        include_empty: true,
+        progress: None,
+        is_cancelled: None,
+    });
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].bytes, 0);
+    assert!(listed[0].path.ends_with("web/node_modules"));
 }

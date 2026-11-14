@@ -8,11 +8,33 @@ use std::path::{Path, PathBuf};
 
 const EXTENSIONS: [&str; 4] = ["dmg", "iso", "sparseimage", "toast"];
 
+/// Installers in the wider sense Mole's `installer` command uses.
+pub const INSTALLER_EXTENSIONS: [&str; 6] = ["dmg", "pkg", "mpkg", "iso", "xip", "zip"];
+
 pub fn scan(
     home: &Path,
     directories: Option<Vec<PathBuf>>,
     older_than_days: i64,
     min_bytes: i64,
+) -> Vec<Artifact> {
+    scan_extensions(
+        home,
+        directories,
+        older_than_days,
+        min_bytes,
+        &EXTENSIONS,
+        "Unused disk image",
+    )
+}
+
+/// The same scan over an explicit extension list, used by `installer`.
+pub fn scan_extensions(
+    home: &Path,
+    directories: Option<Vec<PathBuf>>,
+    older_than_days: i64,
+    min_bytes: i64,
+    extensions: &[&str],
+    group: &str,
 ) -> Vec<Artifact> {
     let roots = directories.unwrap_or_else(|| {
         vec![
@@ -34,7 +56,7 @@ pub fn scan(
                 .extension()
                 .map(|value| value.to_string_lossy().to_lowercase())
                 .unwrap_or_default();
-            if !EXTENSIONS.contains(&extension.as_str()) {
+            if !extensions.contains(&extension.as_str()) {
                 continue;
             }
             let metadata = match fs::symlink_metadata(&url) {
@@ -60,7 +82,7 @@ pub fn scan(
             if let Some(artifact) = ArtifactBuilder::make(
                 &path_text,
                 &root.to_string_lossy(),
-                "Unused disk image",
+                group,
                 &extension.to_uppercase(),
                 Risk::Caution,
                 false,

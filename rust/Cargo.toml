@@ -18,3 +18,4 @@ tempfile = "3"
 regex = "1"
 rusqlite = { version = "0.31", features = ["bundled"] }
 ureq = "2"
+crossterm = "0.29"

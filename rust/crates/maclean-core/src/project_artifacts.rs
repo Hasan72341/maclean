@@ -257,6 +257,8 @@ pub struct ProjectScanOptions<'a> {
     pub min_bytes: i64,
     pub max_depth: i64,
     pub git: Option<String>,
+    /// List artifact folders that are empty (zero bytes, zero files).
+    pub include_empty: bool,
     pub progress: Option<&'a mut ProgressCallback<'a>>,
     pub is_cancelled: Option<&'a dyn Fn() -> bool>,
 }
@@ -270,6 +272,7 @@ impl Default for ProjectScanOptions<'static> {
             min_bytes: 0,
             max_depth: 8,
             git: GitProbe::executable(),
+            include_empty: false,
             progress: None,
             is_cancelled: None,
         }
@@ -311,6 +314,7 @@ pub fn scan(mut options: ProjectScanOptions<'_>) -> Vec<Artifact> {
         min_bytes: options.min_bytes,
         max_depth: options.max_depth,
         git: options.git.as_deref(),
+        include_empty: options.include_empty,
     };
 
     let mut results: Vec<Artifact> = Vec::new();
@@ -354,6 +358,7 @@ struct ScanContext<'a> {
     min_bytes: i64,
     max_depth: i64,
     git: Option<&'a str>,
+    include_empty: bool,
 }
 
 fn scan_directory(context: &ScanContext<'_>, dir: &Path, depth: i64) -> Vec<Artifact> {
@@ -378,6 +383,7 @@ fn scan_directory(context: &ScanContext<'_>, dir: &Path, depth: i64) -> Vec<Arti
                         context.recent_cutoff,
                         context.min_bytes,
                         context.git,
+                        context.include_empty,
                     ) {
                         results.push(artifact);
                     }
@@ -447,6 +453,7 @@ fn scan_directory_sequential(
                         context.recent_cutoff,
                         context.min_bytes,
                         context.git,
+                        context.include_empty,
                     ) {
                         results.push(artifact);
                     }
@@ -497,6 +504,7 @@ fn evaluate(
     recent_cutoff: Date,
     min_bytes: i64,
     git: Option<&str>,
+    include_empty: bool,
 ) -> Option<Artifact> {
     // A repository of its own nested in the project is someone's work, not output.
     if folder.join(".git").exists() {
@@ -549,15 +557,35 @@ fn evaluate(
         .unwrap_or_default()];
     detail_parts.extend(notes);
 
-    let artifact = ArtifactBuilder::make(
+    let detail = detail_parts.join(" · ");
+    // An empty folder builds no artifact, so `--include-empty` lists it here
+    // rather than through ArtifactBuilder, which refuses zero-byte entries.
+    let artifact = match ArtifactBuilder::make(
         &folder.to_string_lossy(),
         &project.to_string_lossy(),
         kind.title,
-        &detail_parts.join(" · "),
+        &detail,
         if preselect { Risk::Safe } else { Risk::Caution },
         preselect,
-    )?;
-    if artifact.bytes < min_bytes {
+    ) {
+        Some(artifact) => artifact,
+        None if include_empty && folder_is_empty(folder) => Artifact {
+            path: crate::safety::resolve(&folder.to_string_lossy()),
+            bytes: 0,
+            files: 0,
+            group: kind.title.to_string(),
+            detail,
+            risk: if preselect { Risk::Safe } else { Risk::Caution },
+            autoselect: preselect,
+            allowed_root: crate::safety::resolve(&project.to_string_lossy()),
+            is_directory: true,
+            modified: last_active,
+            device: None,
+            inode: None,
+        },
+        None => return None,
+    };
+    if artifact.bytes < min_bytes && !include_empty {
         return None;
     }
 
@@ -565,6 +593,12 @@ fn evaluate(
         modified: last_active.or(artifact.modified),
         ..artifact
     })
+}
+
+fn folder_is_empty(folder: &Path) -> bool {
+    fs::read_dir(folder)
+        .map(|mut entries| entries.next().is_none())
+        .unwrap_or(false)
 }
 
 /// The newest modification time of the folder itself and the project's marker files.

@@ -1,0 +1,73 @@
+#!/bin/sh
+# Thin wrapper: run the Rust maclean binary as `mo`.
+#
+# Builds are looked up in this order, so a checkout, a dist bundle and an
+# installed copy all work:
+#   1. $MACLEAN_BINARY
+#   2. dist/maclean beside this repository
+#   3. target/release/maclean from a cargo build
+#   4. maclean on PATH, when it is not this script itself
+#
+# The binary sees argv[0] = the real executable, so `mo` behaviour comes from
+# the wrapper rather than from a copy named mo. Pass --version, --help or any
+# subcommand straight through.
+
+set -eu
+
+resolve_script_dir() {
+    # POSIX: follow symlinks without readlink -f, which BSD lacks.
+    target=$0
+    hops=0
+    while [ -L "$target" ]; do
+        hops=$((hops + 1))
+        if [ "$hops" -gt 32 ]; then
+            echo "mo: too many symlink hops resolving $0" >&2
+            exit 1
+        fi
+        directory=$(cd -P "$(dirname "$target")" && pwd)
+        link=$(readlink "$target")
+        case $link in
+            /*) target=$link ;;
+            *) target=$directory/$link ;;
+        esac
+    done
+    cd -P "$(dirname "$target")" && pwd
+}
+
+SCRIPT_DIR=$(resolve_script_dir)
+ROOT_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
+
+if [ -n "${MACLEAN_BINARY:-}" ]; then
+    if [ ! -x "$MACLEAN_BINARY" ]; then
+        echo "mo: MACLEAN_BINARY is not executable: $MACLEAN_BINARY" >&2
+        exit 1
+    fi
+    exec "$MACLEAN_BINARY" "$@"
+fi
+
+for candidate in \
+    "$ROOT_DIR/dist/maclean" \
+    "$ROOT_DIR/rust/target/release/maclean" \
+    "$ROOT_DIR/rust/target/debug/maclean"
+do
+    if [ -x "$candidate" ]; then
+        exec "$candidate" "$@"
+    fi
+done
+
+if command -v maclean >/dev/null 2>&1; then
+    installed=$(command -v maclean)
+    if [ "$installed" != "$0" ]; then
+        exec "$installed" "$@"
+    fi
+fi
+
+cat >&2 <<'MESSAGE'
+mo: the maclean binary was not found.
+
+Build it first:
+  cargo build --release --manifest-path rust/Cargo.toml
+
+or install it with scripts/build-rust.sh and run dist/maclean.
+MESSAGE
+exit 1
