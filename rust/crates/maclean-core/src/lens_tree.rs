@@ -399,7 +399,6 @@ pub struct LensOptions {
     pub largest_min_bytes: i64,
     pub largest_count: usize,
     pub cross_volumes: bool,
-    pub parallel_depth: i64,
 }
 
 impl Default for LensOptions {
@@ -412,7 +411,6 @@ impl Default for LensOptions {
             largest_min_bytes: 20 * 1024 * 1024,
             largest_count: 400,
             cross_volumes: false,
-            parallel_depth: 3,
         }
     }
 }
@@ -484,6 +482,80 @@ struct Context<'a> {
     unreadable: Mutex<Vec<String>>,
 }
 
+/// A file small enough that its folder may fold it into its "smaller items"
+/// total. Only the largest few are ever kept, so the scan holds at most
+/// `keep_top_files` of them per folder.
+struct SmallFile {
+    name: String,
+    kind: LensKind,
+    bytes: i64,
+    modified: Option<Date>,
+}
+
+/// Offers a small file to the folder's candidate list, folding the one it
+/// displaces. Ordering matches the final sort: bytes descending, then path.
+fn offer_small(small: &mut Vec<SmallFile>, folded: &mut Folded, limit: usize, file: SmallFile) {
+    if limit == 0 {
+        folded.add(file.bytes, 1, 0, Some(file.kind), &[], file.modified);
+        return;
+    }
+    let position = small
+        .iter()
+        .position(|existing| {
+            file.bytes > existing.bytes || (file.bytes == existing.bytes && file.name < existing.name)
+        })
+        .unwrap_or(small.len());
+    if position >= limit {
+        folded.add(file.bytes, 1, 0, Some(file.kind), &[], file.modified);
+        return;
+    }
+    small.insert(position, file);
+    if small.len() > limit {
+        let displaced = small.pop().unwrap();
+        folded.add(
+            displaced.bytes,
+            1,
+            0,
+            Some(displaced.kind),
+            &[],
+            displaced.modified,
+        );
+    }
+}
+
+/// Running totals for everything a folder folds away.
+#[derive(Clone, Debug, Default)]
+struct Folded {
+    bytes: i64,
+    files: i64,
+    folders: i64,
+    count: usize,
+    kinds: [i64; 8],
+    modified: Option<Date>,
+}
+
+impl Folded {
+    fn add(&mut self, bytes: i64, files: i64, folders: i64, kind: Option<LensKind>, kinds: &[i64], modified: Option<Date>) {
+        self.bytes += bytes;
+        self.files += files;
+        self.folders += folders;
+        self.count += 1;
+        match kind {
+            Some(kind) => self.kinds[kind.raw_value()] += bytes,
+            None => {
+                for (index, value) in kinds.iter().enumerate().take(self.kinds.len()) {
+                    self.kinds[index] += value;
+                }
+            }
+        }
+        if let Some(date) = modified {
+            if self.modified.map(|current| date > current).unwrap_or(true) {
+                self.modified = Some(date);
+            }
+        }
+    }
+}
+
 impl Context<'_> {
     fn first_visit(&self, identity: (u64, u64)) -> bool {
         self.visited
@@ -546,7 +618,7 @@ impl Context<'_> {
             .unwrap_or_default()
     }
 
-    fn walk(&self, path: &Path, name: &str, is_package: bool, depth: i64) -> LensItem {
+    fn walk(&self, path: &Path, name: &str, is_package: bool) -> LensItem {
         let path_text = path.to_string_lossy().into_owned();
         let own_kind = LensKind::classify(name, is_package);
         let mut kind_bytes = vec![0i64; LensKind::ALL.len()];
@@ -593,8 +665,11 @@ impl Context<'_> {
         }
 
         let mut file_items: Vec<LensItem> = Vec::new();
+        let mut small: Vec<SmallFile> = Vec::new();
+        let mut folded = Folded::default();
         let mut subdirs: Vec<(PathBuf, String, bool, (u64, u64))> = Vec::new();
         let mut bytes = 0i64;
+        let mut file_count = 0i64;
         let mut newest: Option<Date> = None;
         let mut large: Vec<LensFile> = Vec::new();
 
@@ -638,6 +713,7 @@ impl Context<'_> {
             let kind = LensKind::classify(&entry.name, false);
             kind_bytes[kind.raw_value()] += size;
             bytes += size;
+            file_count += 1;
             if let Some(modified) = entry.modified {
                 if newest.map(|current| modified > current).unwrap_or(true) {
                     newest = Some(modified);
@@ -651,46 +727,61 @@ impl Context<'_> {
                     kind: kind.raw_value(),
                 });
             }
-            file_items.push(LensItem {
-                path: child_path,
-                name: entry.name.clone(),
-                is_directory: false,
-                is_package: false,
-                is_aggregate: false,
-                aggregate_count: 0,
-                kind,
-                bytes: size,
-                files: 1,
-                folders: 0,
-                modified: entry.modified,
-                children: Vec::new(),
-                kind_bytes: Vec::new(),
-                unreadable: 0,
-            });
+            if size >= self.options.keep_file_bytes {
+                file_items.push(LensItem {
+                    path: child_path,
+                    name: entry.name.clone(),
+                    is_directory: false,
+                    is_package: false,
+                    is_aggregate: false,
+                    aggregate_count: 0,
+                    kind,
+                    bytes: size,
+                    files: 1,
+                    folders: 0,
+                    modified: entry.modified,
+                    children: Vec::new(),
+                    kind_bytes: Vec::new(),
+                    unreadable: 0,
+                });
+            } else {
+                offer_small(
+                    &mut small,
+                    &mut folded,
+                    self.options.keep_top_files,
+                    SmallFile {
+                        name: entry.name.clone(),
+                        kind,
+                        bytes: size,
+                        modified: entry.modified,
+                    },
+                );
+            }
         }
         self.note_large(large);
         self.progress
-            .add(file_items.len() as i64, bytes, &path_text, 0);
+            .add(file_count, bytes, &path_text, 0);
+        // The listing is no longer needed; releasing it before descending keeps
+        // a wide directory's entry list out of every child's stack frame.
+        drop(entries);
 
-        let dir_items: Vec<LensItem> = if depth < self.options.parallel_depth
-            && subdirs.len() > 1
-        {
+        let dir_items: Vec<LensItem> = if subdirs.len() > 1 {
             subdirs
                 .par_iter()
                 .map(|(child_url, child_name, package, _)| {
-                    self.walk(child_url, child_name, *package, depth + 1)
+                    self.walk(child_url, child_name, *package)
                 })
                 .collect()
         } else {
             subdirs
                 .iter()
                 .map(|(child_url, child_name, package, _)| {
-                    self.walk(child_url, child_name, *package, depth + 1)
+                    self.walk(child_url, child_name, *package)
                 })
                 .collect()
         };
 
-        let mut files = file_items.len() as i64;
+        let mut files = file_count;
         let mut folders = 0i64;
         let mut unreadable = 0i64;
         let mut folder_items: Vec<LensItem> = Vec::new();
@@ -721,7 +812,7 @@ impl Context<'_> {
             folder_items.push(item);
         }
 
-        let children = self.trim(folder_items, file_items, &path_text);
+        let children = self.trim(folder_items, file_items, small, folded, &path_text);
         LensItem {
             path: path_text,
             name: name.to_string(),
@@ -740,7 +831,14 @@ impl Context<'_> {
         }
     }
 
-    fn trim(&self, folders: Vec<LensItem>, files: Vec<LensItem>, parent: &str) -> Vec<LensItem> {
+    fn trim(
+        &self,
+        folders: Vec<LensItem>,
+        files: Vec<LensItem>,
+        small: Vec<SmallFile>,
+        folded: Folded,
+        parent: &str,
+    ) -> Vec<LensItem> {
         let mut sorted_folders = folders;
         sorted_folders.sort_by(|lhs, rhs| {
             rhs.bytes
@@ -753,90 +851,78 @@ impl Context<'_> {
                 .cmp(&lhs.bytes)
                 .then_with(|| lhs.path.cmp(&rhs.path))
         });
+        let mut sorted_small = small;
+        sorted_small.sort_by(|lhs, rhs| {
+            rhs.bytes
+                .cmp(&lhs.bytes)
+                .then_with(|| lhs.name.cmp(&rhs.name))
+        });
 
         let mut kept: Vec<LensItem> = Vec::new();
-        let mut rest_bytes = 0i64;
-        let mut rest_files = 0i64;
-        let mut rest_folders = 0i64;
-        let mut rest_count = 0usize;
-        let mut rest_kinds = vec![0i64; LensKind::ALL.len()];
-        let mut rest_modified: Option<Date> = None;
-
-        let fold = |item: LensItem,
-                    rest_bytes: &mut i64,
-                    rest_files: &mut i64,
-                    rest_folders: &mut i64,
-                    rest_count: &mut usize,
-                    rest_kinds: &mut Vec<i64>,
-                    rest_modified: &mut Option<Date>| {
-            *rest_bytes += item.bytes;
-            *rest_files += item.files;
-            *rest_folders += item.folders + if item.is_directory { 1 } else { 0 };
-            *rest_count += 1;
-            if item.is_directory {
-                for (index, value) in item.kind_bytes.iter().enumerate() {
-                    if index < rest_kinds.len() {
-                        rest_kinds[index] += value;
-                    }
-                }
-            } else {
-                rest_kinds[item.kind.raw_value()] += item.bytes;
-            }
-            if let Some(modified) = item.modified {
-                if rest_modified
-                    .map(|current| modified > current)
-                    .unwrap_or(true)
-                {
-                    *rest_modified = Some(modified);
-                }
-            }
-        };
+        let mut rest = folded;
 
         for (index, item) in sorted_folders.into_iter().enumerate() {
             if index < self.options.keep_top_folders || item.bytes >= self.options.keep_folder_bytes {
                 kept.push(item);
             } else {
-                fold(
-                    item,
-                    &mut rest_bytes,
-                    &mut rest_files,
-                    &mut rest_folders,
-                    &mut rest_count,
-                    &mut rest_kinds,
-                    &mut rest_modified,
+                rest.add(
+                    item.bytes,
+                    item.files,
+                    item.folders + 1,
+                    None,
+                    &item.kind_bytes,
+                    item.modified,
                 );
             }
         }
-        for (index, item) in sorted_files.into_iter().enumerate() {
-            if index < self.options.keep_top_files || item.bytes >= self.options.keep_file_bytes {
-                kept.push(item);
+
+        // Every file at or above the threshold is kept, and they all rank ahead
+        // of the smaller ones, so they consume the leading keep-top slots.
+        let leading = sorted_files.len();
+        kept.extend(sorted_files);
+        let quota = self.options.keep_top_files.saturating_sub(leading);
+        for (index, file) in sorted_small.into_iter().enumerate() {
+            if index < quota {
+                kept.push(LensItem {
+                    path: if parent == "/" {
+                        format!("/{}", file.name)
+                    } else {
+                        format!("{}/{}", parent, file.name)
+                    },
+                    name: file.name,
+                    is_directory: false,
+                    is_package: false,
+                    is_aggregate: false,
+                    aggregate_count: 0,
+                    kind: file.kind,
+                    bytes: file.bytes,
+                    files: 1,
+                    folders: 0,
+                    modified: file.modified,
+                    children: Vec::new(),
+                    kind_bytes: Vec::new(),
+                    unreadable: 0,
+                });
             } else {
-                fold(
-                    item,
-                    &mut rest_bytes,
-                    &mut rest_files,
-                    &mut rest_folders,
-                    &mut rest_count,
-                    &mut rest_kinds,
-                    &mut rest_modified,
-                );
+                rest.add(file.bytes, 1, 0, Some(file.kind), &[], file.modified);
             }
         }
-        if rest_count > 0 {
+
+        if rest.count > 0 {
             kept.push(LensItem {
                 path: format!("{}/\u{2026}smaller-items", parent),
-                name: format!("{} smaller items", rest_count),
+                name: format!("{} smaller items", rest.count),
                 is_directory: false,
                 is_package: false,
                 is_aggregate: true,
-                aggregate_count: rest_count,
+                aggregate_count: rest.count,
                 kind: LensKind::Other,
-                bytes: rest_bytes,
-                files: rest_files,
-                folders: rest_folders,
-                modified: rest_modified,
+                bytes: rest.bytes,
+                files: rest.files,
+                folders: rest.folders,
+                modified: rest.modified,
                 children: Vec::new(),
-                kind_bytes: rest_kinds,
+                kind_bytes: rest.kinds.to_vec(),
                 unreadable: 0,
             });
         }
@@ -896,7 +982,7 @@ pub fn scan(root: &Path, options: &LensOptions, progress: &LensProgress) -> Lens
         largest: Mutex::new(Vec::new()),
         unreadable: Mutex::new(Vec::new()),
     };
-    let item = context.walk(&root_url, &root_name, is_package_name(&root_name), 0);
+    let item = context.walk(&root_url, &root_name, is_package_name(&root_name));
     let (volume_total, volume_available) = volume_capacity(&root_url);
     LensResult {
         root: item,
