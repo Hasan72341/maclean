@@ -7,8 +7,6 @@ use maclean_core::document_versions;
 use maclean_core::duplicates::{self, DuplicateGroup, SimilarImageGroup};
 use maclean_core::json;
 use maclean_core::leftovers;
-use maclean_core::lens_archive;
-use maclean_core::lens_tree::{self, LensOptions, LensProgress};
 use maclean_core::mail_scanner;
 use maclean_core::mail_trash;
 use maclean_core::models::{JunkCategory, JunkItem, Risk, ScanReport};
@@ -29,9 +27,9 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::Instant;
+
+mod lens_hybrid_cmd;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -57,7 +55,7 @@ struct ParsedArgs {
     positionals: Vec<String>,
 }
 
-const VALUE_FLAGS: [&str; 25] = [
+const VALUE_FLAGS: [&str; 26] = [
     "--category",
     "--categories",
     "--min-size",
@@ -65,6 +63,7 @@ const VALUE_FLAGS: [&str; 25] = [
     "--path",
     "--depth",
     "--top",
+    "--spotlight",
     "--older-than",
     "--max-distance",
     "--profile",
@@ -1588,176 +1587,7 @@ fn render_lens(
 }
 
 fn lens_command(args: &ParsedArgs) -> Result<i32, CliError> {
-    let home = home_directory();
-    let root = args
-        .positionals
-        .first()
-        .map(|path| PathBuf::from(rules::expand_tilde(path)))
-        .unwrap_or_else(|| home.clone());
-    let depth = args
-        .last_value("--depth")
-        .and_then(|value| value.parse::<i64>().ok())
-        .unwrap_or(3)
-        .clamp(0, 10);
-    let top = args
-        .last_value("--top")
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or(20)
-        .max(1);
-
-    if !root.exists() {
-        return Err(CliError::new(
-            format!("not found: {}", root.to_string_lossy()),
-            2,
-        ));
-    }
-
-    let progress = Arc::new(LensProgress::new());
-    let stop = Arc::new(AtomicBool::new(false));
-    let mut handles = Vec::new();
-
-    if args.has("--verbose") {
-        let progress = Arc::clone(&progress);
-        let stop = Arc::clone(&stop);
-        handles.push(std::thread::spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
-                std::thread::sleep(std::time::Duration::from_secs(1));
-                if stop.load(Ordering::Relaxed) {
-                    break;
-                }
-                let snapshot = progress.snapshot();
-                eprint!(
-                    "\r{} files · {} folders · {}    ",
-                    snapshot.files,
-                    snapshot.folders,
-                    human_bytes(snapshot.bytes)
-                );
-                let _ = std::io::stderr().flush();
-            }
-        }));
-    }
-
-    let progress_file = args.last_value("--progress-file").map(|value| value.to_string());
-    if let Some(file) = progress_file.clone() {
-        let progress = Arc::clone(&progress);
-        let stop = Arc::clone(&stop);
-        handles.push(std::thread::spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
-                if Path::new(&format!("{}.cancel", file)).exists() {
-                    progress.cancel();
-                }
-                let snapshot = progress.snapshot();
-                let _ = std::fs::write(
-                    &file,
-                    format!(
-                        "{}\t{}\t{}\t{}\t{}",
-                        snapshot.files,
-                        snapshot.folders,
-                        snapshot.bytes,
-                        snapshot.unreadable,
-                        snapshot.current
-                    ),
-                );
-                std::thread::sleep(std::time::Duration::from_millis(500));
-            }
-        }));
-    }
-
-    let result = lens_tree::scan(&root, &LensOptions::default(), &progress);
-    stop.store(true, Ordering::Relaxed);
-    for handle in handles {
-        let _ = handle.join();
-    }
-
-    if let Some(archive) = args.last_value("--archive") {
-        if result.cancelled {
-            return Err(CliError::new("cancelled", 130));
-        }
-        let (data, _) = lens_archive::encode(&result, Date::now());
-        let Some(data) = data else {
-            return Err(CliError::new("could not encode the map", 1));
-        };
-        let target = PathBuf::from(archive);
-        let temporary = target.with_extension("mlens.tmp");
-        std::fs::write(&temporary, &data)
-            .map_err(|error| CliError::new(format!("could not write map: {}", error), 1))?;
-        std::fs::rename(&temporary, &target)
-            .map_err(|error| CliError::new(format!("could not write map: {}", error), 1))?;
-        if let Some(owner) = args.last_value("--owner") {
-            if let Ok(uid) = owner.parse::<u32>() {
-                let _ = chown_path(&target, uid);
-                if let Some(file) = progress_file.as_deref() {
-                    let _ = chown_path(Path::new(file), uid);
-                }
-            }
-        }
-        println!(
-            "{} files · {} · {} unreadable",
-            result.root.files,
-            human_bytes(result.root.bytes),
-            result.root.unreadable
-        );
-        return Ok(0);
-    }
-
-    if args.has("--verbose") {
-        eprintln!();
-    }
-
-    if args.has("--save") {
-        let started = Instant::now();
-        if let Some(url) = lens_archive::write(&result, Date::now(), 8) {
-            let size = std::fs::metadata(&url).map(|value| value.len()).unwrap_or(0);
-            let written = started.elapsed().as_secs_f64();
-            let read_started = Instant::now();
-            let loaded = lens_archive::read(&url);
-            let read_seconds = read_started.elapsed().as_secs_f64();
-            let same = loaded
-                .as_ref()
-                .map(|(header, loaded_result)| {
-                    loaded_result.root.bytes == result.root.bytes
-                        && loaded_result.root.files == result.root.files
-                        && header.items > 0
-                })
-                .unwrap_or(false);
-            let items = loaded
-                .as_ref()
-                .map(|(header, _)| header.items)
-                .unwrap_or(0);
-            eprintln!(
-                "saved map: {} · {} items · write {:.2} s · read {:.2} s · round-trip {}",
-                human_bytes(size as i64),
-                items,
-                written,
-                read_seconds,
-                if same { "identical" } else { "MISMATCH" }
-            );
-        }
-    }
-
-    let node = result.root.node(depth);
-    if args.has("--json") {
-        print_json(&node)?;
-        return Ok(0);
-    }
-
-    let unreadable = if result.root.unreadable > 0 {
-        format!(" · {} unreadable folders", result.root.unreadable)
-    } else {
-        String::new()
-    };
-    let summary = format!(
-        "{} files · {} folders · {:.1}s{}",
-        node.files, result.root.folders, result.duration, unreadable
-    );
-    println!(
-        "{}  {}  {}",
-        color("1;36", &human_bytes(node.bytes)),
-        abbreviated(&node.path, &home),
-        color("2", &format!("({})", summary))
-    );
-    render_lens(&node, top, depth, 1);
-    Ok(0)
+    lens_hybrid_cmd::lens_command(args)
 }
 
 fn chown_path(path: &Path, uid: u32) -> std::io::Result<()> {
@@ -2650,7 +2480,8 @@ USAGE
                       [--remove <plist> --yes [--permanent]]
   maclean duplicates [--path <dir>]... [--min-size <MB>] [--similar-images]
                      [--include-caution] [--apply --yes] [--permanent] [--json]
-  maclean lens [path] [--depth <n>] [--top <n>] [--json]
+  maclean lens [path] [--depth <n>] [--top <n>] [--spotlight auto|on|off]
+               [--preview | --preview-accuracy] [--stream] [--json]
   maclean mail [--trash] [--apply --yes] [--permanent] [--include-caution] [--force] [--json]
   maclean permissions [--json]
   maclean permissions --reset <service> --bundle <bundle> --apply --yes
