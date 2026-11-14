@@ -4,14 +4,15 @@
 #   scripts/bench-lens.sh [path] [repetitions]
 #
 # Times read-only `maclean lens <path> --json` runs and prints min/median
-# wall clock, plus system time and peak RSS from /usr/bin/time. The Rust runs
-# use a cache directory created under a temp dir, so the first run is cold and
-# the rest exercise the repeat-scan cache; the Swift CLI has no cache. When the
-# Rust CLI is built it compares against the Swift CLI in .build/release/maclean,
-# and always prints `du -sk` for the same tree as an outside reference.
+# wall clock, plus system time, peak RSS and the time at which 90% of the bytes
+# were accounted for (from `--trace`). The Rust runs use a cache directory
+# created under a temp dir, so the first run is cold and the rest exercise the
+# repeat-scan cache; the Swift CLI has no cache. When the Rust CLI is built it
+# compares against the Swift CLI in .build/release/maclean, and always prints
+# `du -sk` for the same tree as an outside reference.
 #
-# Uses hyperfine when it is installed (and for the warm/cold comparison),
-# otherwise plain repetitions. Nothing here writes outside a temp dir.
+# Uses hyperfine when it is installed, otherwise plain repetitions. Nothing
+# here writes outside a temp dir.
 set -u
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -38,38 +39,42 @@ stats() {
     }'
 }
 
-# One timed run: prints "<wall> <user> <sys> <maxrss_kb>".
+# One timed run: prints "<wall> <user> <sys> <maxrss_kb> <ninety>".
 timed() {
   local bin="$1" path="$2" out="$3" cache="$4"
-  local args=(lens "$path" --json)
+  shift 4
+  local args=(lens "$path" --json "$@")
   [ -n "$cache" ] && args+=(--cache-dir "$cache")
   /usr/bin/time -l "$bin" "${args[@]}" >"$out" 2>"$out.time" || return 1
-  local wall user sys rss
+  local wall user sys rss ninety
   wall=$(awk '/ real/ { print $1 }' "$out.time")
   user=$(awk '/ user/ { print $1 }' "$out.time")
   sys=$(awk '/ sys/ { print $1 }' "$out.time")
   rss=$(awk '/maximum resident set size/ { print $1 }' "$out.time")
-  echo "$wall $user $sys $rss"
+  ninety=$(awk '/^bench: / { for (i = 1; i <= NF; i++) if ($i ~ /^ninety=/) { sub(/^ninety=/, "", $i); print $i } }' "$out.time" | tail -n 1)
+  echo "$wall $user $sys $rss ${ninety:--}"
 }
 
 measure() {
   local bin="$1" path="$2" label="$3" use_cache="$4"
+  shift 4
   local dir; dir=$(mktemp -d "${TMPDIR:-/tmp}/maclean-bench.XXXXXX")
   local cache=""
   [ "$use_cache" = 1 ] && cache="$dir/cache"
   local walls="" first=""
-  local wall user sys rss
+  local wall user sys rss ninety
   for _ in $(seq 1 "$REPEATS"); do
-    read -r wall user sys rss < <(timed "$bin" "$path" "$dir/out.json" "$cache") || {
+    read -r wall user sys rss ninety < <(timed "$bin" "$path" "$dir/out.json" "$cache" "$@") || {
       echo "$label: failed" >&2; rm -rf "$dir"; return 1; }
     walls="$walls$wall"$'\n'
-    [ -z "$first" ] && first="$user $sys $rss"
+    [ -z "$first" ] && first="$user $sys $rss ${ninety:--}"
     sleep 0.2
   done
   local best med
   read -r best med < <(printf '%s' "$walls" | stats)
-  read -r first_user first_sys first_rss <<< "$first"
-  echo "$label|$best|$med|$first_user|$first_sys|$first_rss"
+  local first_user first_sys first_rss first_ninety
+  read -r first_user first_sys first_rss first_ninety <<< "$first"
+  echo "$label|$best|$med|$first_user|$first_sys|$first_ninety|$first_rss"
   rm -rf "$dir"
 }
 
@@ -77,26 +82,26 @@ if command -v hyperfine >/dev/null 2>&1; then
   echo "hyperfine $(hyperfine --version 2>/dev/null | awk '{print $2}')"
   hf_cache=$(mktemp -d "${TMPDIR:-/tmp}/maclean-hf.XXXXXX")
   hyperfine --warmup 1 --runs "$REPEATS" --style basic \
-    --command-name rust "$RUST_BIN lens '$TARGET' --json --cache-dir '$hf_cache' > /dev/null"
+    --command-name rust "$RUST_BIN lens '$TARGET' --mode full --json --cache-dir '$hf_cache' > /dev/null"
   rm -rf "$hf_cache"
   echo
 fi
 
 echo "lens $TARGET — $REPEATS runs"
-printf '%-10s %8s %8s %8s %8s %10s\n' binary min-s median-s user-s sys-s peak-MB
+printf '%-10s %8s %8s %8s %8s %8s %10s\n' binary min-s median-s user-s sys-s 90%-s peak-MB
 
 rows=""
-rows="$rows$(measure "$RUST_BIN" "$TARGET" "rust" 1)"$'\n'
+rows="$rows$(measure "$RUST_BIN" "$TARGET" "rust" 1 --mode full --trace)"$'\n'
 if [ -x "$SWIFT_BIN" ]; then
   rows="$rows$(measure "$SWIFT_BIN" "$TARGET" "swift" 0)"$'\n'
 else
   echo "note: no Swift CLI at .build/release/maclean, skipping the comparison" >&2
 fi
 
-printf '%s' "$rows" | while IFS='|' read -r label min med user sys rss; do
+printf '%s' "$rows" | while IFS='|' read -r label min med user sys ninety rss; do
   [ -z "${label:-}" ] && continue
-  printf '%-10s %8s %8s %8s %8s %10s\n' \
-    "$label" "$min" "$med" "$user" "$sys" "$(human "${rss:-0}")"
+  printf '%-10s %8s %8s %8s %8s %8s %10s\n' \
+    "$label" "$min" "$med" "$user" "$sys" "${ninety:-—}" "$(human "${rss:-0}")"
 done
 
 # Total allocated size on disk for the same tree, as an outside check.
