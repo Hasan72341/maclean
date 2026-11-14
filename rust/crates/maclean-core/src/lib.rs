@@ -15,6 +15,8 @@ pub mod json;
 pub mod leftovers;
 pub mod lens;
 pub mod lens_archive;
+pub mod lens_cache;
+pub mod lens_fsevents;
 pub mod lens_tree;
 pub mod mail_scanner;
 pub mod mail_trash;

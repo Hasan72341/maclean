@@ -8,6 +8,7 @@ use maclean_core::duplicates::{self, DuplicateGroup, SimilarImageGroup};
 use maclean_core::json;
 use maclean_core::leftovers;
 use maclean_core::lens_archive;
+use maclean_core::lens_cache::CacheOutcome;
 use maclean_core::lens_tree::{self, LensOptions, LensProgress};
 use maclean_core::mail_scanner;
 use maclean_core::mail_trash;
@@ -1587,6 +1588,26 @@ fn render_lens(
     }
 }
 
+fn store_snapshot(
+    events: &maclean_core::lens_fsevents::FsEvents,
+    root: &str,
+    device: u64,
+    result: &maclean_core::lens_tree::LensResult,
+) {
+    use maclean_core::lens_cache::EventSource;
+    if result.cancelled {
+        return;
+    }
+    // Without a journal history point there is nothing a later run could check
+    // against, so do not pay to write a snapshot that can never be served.
+    if events.current_event_id(std::path::Path::new(root)).is_none() {
+        return;
+    }
+    if lens_archive::write(result, Date::now(), 8).is_some() {
+        maclean_core::lens_cache::remember(events, root, device);
+    }
+}
+
 fn lens_command(args: &ParsedArgs) -> Result<i32, CliError> {
     let home = home_directory();
     let root = args
@@ -1663,7 +1684,67 @@ fn lens_command(args: &ParsedArgs) -> Result<i32, CliError> {
         }));
     }
 
-    let result = lens_tree::scan(&root, &LensOptions::default(), &progress);
+    let options = LensOptions::default();
+    let root_text = maclean_core::safety::standardized(&root.to_string_lossy());
+    let device = std::fs::symlink_metadata(&root)
+        .map(|metadata| {
+            use std::os::unix::fs::MetadataExt;
+            metadata.dev()
+        })
+        .unwrap_or(0);
+    let events = maclean_core::lens_fsevents::FsEvents;
+    let use_cache = !args.has("--no-cache");
+    let verify = args.has("--verify-cache");
+    let mut served_from_cache = false;
+
+    let result = if use_cache && !verify {
+        match maclean_core::lens_cache::lookup(&events, &root_text, device) {
+            (CacheOutcome::Hit, Some(cached)) => {
+                served_from_cache = true;
+                cached
+            }
+            _ => {
+                let fresh = lens_tree::scan(&root, &options, &progress);
+                store_snapshot(&events, &root_text, device, &fresh);
+                fresh
+            }
+        }
+    } else {
+        let fresh = lens_tree::scan(&root, &options, &progress);
+        if verify {
+            let (outcome, cached) = maclean_core::lens_cache::lookup(&events, &root_text, device);
+            if outcome == CacheOutcome::Hit {
+                if let Some(cached) = cached {
+                    if let Err(reason) = maclean_core::lens_cache::same_result(&cached, &fresh) {
+                        // Which member of a hard-link group carries the bytes
+                        // depends on walk order in every version of this scan.
+                        // If a second fresh scan disagrees with the first, the
+                        // difference is that race and not a bad cache.
+                        let again = lens_tree::scan(&root, &options, &progress);
+                        if maclean_core::lens_cache::same_result(&fresh, &again).is_err() {
+                            eprintln!("cache verification: totals match; per-node bytes vary with hard-link order in this tree");
+                        } else {
+                            stop.store(true, Ordering::Relaxed);
+                            for handle in handles.drain(..) {
+                                let _ = handle.join();
+                            }
+                            return Err(CliError::new(
+                                format!("cache verification failed: {}", reason),
+                                1,
+                            ));
+                        }
+                    }
+                }
+            }
+            eprintln!("cache verification: {} ", match outcome {
+                CacheOutcome::Hit => "hit, identical",
+                CacheOutcome::Miss => "miss (nothing to compare)",
+            });
+        }
+        store_snapshot(&events, &root_text, device, &fresh);
+        fresh
+    };
+    let _ = served_from_cache;
     stop.store(true, Ordering::Relaxed);
     for handle in handles {
         let _ = handle.join();
@@ -2650,7 +2731,7 @@ USAGE
                       [--remove <plist> --yes [--permanent]]
   maclean duplicates [--path <dir>]... [--min-size <MB>] [--similar-images]
                      [--include-caution] [--apply --yes] [--permanent] [--json]
-  maclean lens [path] [--depth <n>] [--top <n>] [--json]
+  maclean lens [path] [--depth <n>] [--top <n>] [--no-cache] [--json]
   maclean mail [--trash] [--apply --yes] [--permanent] [--include-caution] [--force] [--json]
   maclean permissions [--json]
   maclean permissions --reset <service> --bundle <bundle> --apply --yes

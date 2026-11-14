@@ -12,5 +12,8 @@ libc = { workspace = true }
 rayon = { workspace = true }
 sha2 = { workspace = true }
 
+[build-dependencies]
+cc = { workspace = true }
+
 [dev-dependencies]
 tempfile = { workspace = true }
