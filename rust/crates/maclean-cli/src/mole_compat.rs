@@ -154,15 +154,44 @@ pub fn command_help(program: &str, command: &str) -> Option<String> {
             "  --flush-dns --yes Flush the DNS cache now",
             "  -h, --help        Show this help message",
         ],
-        "analyze" => vec![
+        "analyze" | "analyse" => vec![
             "Usage: %P% analyze [OPTIONS] [PATH]",
             "",
             "Explore disk usage. Without PATH the home folder is scanned.",
             "",
+            "Modes:",
+            "  full              Exact walk; the default. Uses the repeat cache.",
+            "  fast              Spotlight preview: approximate, labelled, and",
+            "                    falls back to full when Spotlight is unusable.",
+            "",
             "Options:",
+            "  --mode fast|full  Pick a mode (default: full, with a preview on a TTY)",
+            "  --fast, --full    Shorthands for the two modes",
             "  --depth <n>       Folder depth to show (default 3)",
             "  --top <n>         Entries per folder (default 20)",
-            "  --json            Machine-readable output",
+            "  --json            Machine-readable output (the exact result)",
+            "  --cache-dir <dir> Store/reuse the repeat-scan snapshot here",
+            "  --no-cache        Walk the tree even when a snapshot exists",
+            "  -h, --help        Show this help message",
+        ],
+        "lens" => vec![
+            "Usage: %P% lens [OPTIONS] [PATH]",
+            "",
+            "Map disk usage. Without PATH the home folder is scanned.",
+            "",
+            "Modes:",
+            "  full              Exact walk; the default. Uses the repeat cache.",
+            "  fast              Spotlight preview: approximate, labelled, and",
+            "                    falls back to full when Spotlight is unusable.",
+            "",
+            "Options:",
+            "  --mode fast|full  Pick a mode (default: full, with a preview on a TTY)",
+            "  --fast, --full    Shorthands for the two modes",
+            "  --depth <n>       Folder depth to show (default 3)",
+            "  --top <n>         Entries per folder (default 20)",
+            "  --json            Machine-readable output (the exact result)",
+            "  --cache-dir <dir> Store/reuse the repeat-scan snapshot here",
+            "  --no-cache        Walk the tree even when a snapshot exists",
             "  -h, --help        Show this help message",
         ],
         "status" => vec![
@@ -335,7 +364,7 @@ mod tests {
     #[test]
     fn per_command_help_exists_for_every_documented_command() {
         for command in [
-            "clean", "uninstall", "optimize", "analyze", "status", "history", "purge",
+            "clean", "uninstall", "optimize", "analyze", "lens", "status", "history", "purge",
             "installer", "slim", "touchid", "completion",
         ] {
             let text = command_help("mo", command).unwrap_or_else(|| panic!("missing {}", command));

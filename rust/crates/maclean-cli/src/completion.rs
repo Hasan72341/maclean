@@ -46,7 +46,8 @@ const CLEAN_OPTIONS: &str = "--dry-run -n --whitelist --include-caution --perman
 const UNINSTALL_OPTIONS: &str =
     "--list --with-data --dry-run -n --include-caution --permanent --apply --yes --force --debug --json --help -h";
 const OPTIMIZE_OPTIONS: &str = "--dry-run -n --whitelist --yes --apply --debug --json --help -h";
-const ANALYZE_OPTIONS: &str = "--depth --top --json --help -h";
+const ANALYZE_OPTIONS: &str =
+    "--mode --fast --full --depth --top --json --no-cache --cache-dir --clear-cache --verify-cache --verbose --help -h";
 const STATUS_OPTIONS: &str = "--json --help -h";
 const HISTORY_OPTIONS: &str = "--json --limit --help -h";
 const PURGE_OPTIONS: &str =
@@ -100,7 +101,7 @@ _{program}_complete() {{
         clean)              COMPREPLY=( $(compgen -W "{clean}" -- "$cur") ) ;;
         uninstall)          COMPREPLY=( $(compgen -W "{uninstall}" -- "$cur") ) ;;
         optimize|optimise)  COMPREPLY=( $(compgen -W "{optimize}" -- "$cur") ) ;;
-        analyze|analyse)    COMPREPLY=( $(compgen -W "{analyze}" -- "$cur") ) ;;
+        analyze|analyse|lens) COMPREPLY=( $(compgen -W "{analyze}" -- "$cur") ) ;;
         status)             COMPREPLY=( $(compgen -W "{status}" -- "$cur") ) ;;
         history)            COMPREPLY=( $(compgen -W "{history}" -- "$cur") ) ;;
         purge)              COMPREPLY=( $(compgen -W "{purge}" -- "$cur") ) ;;
@@ -113,8 +114,11 @@ _{program}_complete() {{
             ;;
     esac
 
-    if [[ "$prev" == "--path" || "$prev" == "--library" || "$prev" == "--yara-rules" ]]; then
+    if [[ "$prev" == "--path" || "$prev" == "--library" || "$prev" == "--yara-rules" || "$prev" == "--cache-dir" ]]; then
         COMPREPLY=( $(compgen -d -- "$cur") )
+    fi
+    if [[ "$prev" == "--mode" ]]; then
+        COMPREPLY=( $(compgen -W "fast full" -- "$cur") )
     fi
     return 0
 }}
@@ -245,6 +249,7 @@ fn fish(program: &str) -> String {
         ("uninstall", UNINSTALL_OPTIONS),
         ("optimize", OPTIMIZE_OPTIONS),
         ("analyze", ANALYZE_OPTIONS),
+        ("lens", ANALYZE_OPTIONS),
         ("status", STATUS_OPTIONS),
         ("history", HISTORY_OPTIONS),
         ("purge", PURGE_OPTIONS),
@@ -316,6 +321,8 @@ mod tests {
         assert!(script.contains("-a clean -d 'Free up disk space'"));
         assert!(script.contains("__fish_seen_subcommand_from purge"));
         assert!(script.contains("-l dry-run"));
+        assert!(script.contains("__fish_seen_subcommand_from lens"));
+        assert!(script.contains("-l mode"));
     }
 
     #[test]
