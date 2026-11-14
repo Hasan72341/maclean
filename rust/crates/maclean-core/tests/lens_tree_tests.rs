@@ -100,6 +100,45 @@ fn cancel_stops_early() {
     assert_eq!(result.root.files, 0);
 }
 
+#[test]
+fn totals_and_tree_do_not_depend_on_the_walk_order() {
+    let root = make_root();
+    for index in 0..40 {
+        write(
+            root.path(),
+            &format!("d{}/n{}/f{}.bin", index % 7, index % 3, index),
+            100 + index * 13,
+        );
+    }
+    write(root.path(), "d0/n0/large.mov", 4_000_000);
+    let first = lens_tree::scan(root.path(), &LensOptions::default(), &LensProgress::new());
+    for _ in 0..4 {
+        let again = lens_tree::scan(root.path(), &LensOptions::default(), &LensProgress::new());
+        assert_eq!(again.root.bytes, first.root.bytes);
+        assert_eq!(again.root.files, first.root.files);
+        assert_eq!(again.root.folders, first.root.folders);
+        assert_eq!(again.root.kind_bytes, first.root.kind_bytes);
+        assert_eq!(again.root.children.len(), first.root.children.len());
+        for (left, right) in again.root.children.iter().zip(first.root.children.iter()) {
+            assert_eq!(left.path, right.path);
+            assert_eq!(left.bytes, right.bytes);
+        }
+    }
+}
+
+#[test]
+fn files_at_or_above_the_threshold_are_kept_whatever_their_rank() {
+    let root = make_root();
+    // Fourteen files just over the keep threshold, so the top-file count alone
+    // would drop two of them.
+    for index in 0..14 {
+        write(root.path(), &format!("c{}.bin", index), 1_048_576 + index);
+    }
+    let tree = tree_from(&root);
+    assert_eq!(tree.children.iter().filter(|child| !child.is_aggregate).count(), 14);
+    assert!(!tree.children.iter().any(|child| child.is_aggregate));
+}
+
 fn archive_tree() -> (TempDir, lens_tree::LensResult) {
     let root = make_root();
     for (path, size) in [
