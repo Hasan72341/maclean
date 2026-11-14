@@ -1,18 +1,36 @@
-use maclean_core::artifact::{Artifact, ArtifactCleanResult, ArtifactCleaner};
+use maclean_core::artifact::{Artifact, ArtifactCleanResult, ArtifactCleaner, ArtifactBuilder};
 use maclean_core::cleaner::{CleanOptions, CleanResult, Cleaner};
 use maclean_core::date::Date;
+use maclean_core::deep_cleaner::{self, DeepCleanResult};
+use maclean_core::deep_scan::{self, DeepScanOptions};
+use maclean_core::document_versions;
+use maclean_core::duplicates::{self, DuplicateGroup, SimilarImageGroup};
 use maclean_core::json;
 use maclean_core::leftovers;
+use maclean_core::lens_archive;
+use maclean_core::lens_tree::{self, LensOptions, LensProgress};
+use maclean_core::mail_scanner;
+use maclean_core::mail_trash;
 use maclean_core::models::{JunkCategory, JunkItem, Risk, ScanReport};
+use maclean_core::performance;
+use maclean_core::permissions;
+use maclean_core::photos;
+use maclean_core::privacy;
+use maclean_core::project_artifacts;
+use maclean_core::protected_stores;
+use maclean_core::quarantine;
 use maclean_core::rule_book::RuleBook;
 use maclean_core::rules::{self, RuleOrigin};
 use maclean_core::scanner::{JunkScanner, ScanEvent, ScanOptions};
 use maclean_core::system_registry::SystemRegistry;
-use maclean_core::{app_catalog, cloud, disk_images, project_artifacts, uninstaller, updates};
+use maclean_core::universal_thinner;
+use maclean_core::{app_catalog, cloud, disk_images, uninstaller, updates};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -334,6 +352,24 @@ struct CloudPayload {
 #[derive(Serialize)]
 struct UpdatesPayload {
     updates: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PerformancePayload {
+    startup_items: Vec<performance::StartupItem>,
+    local_snapshots: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    memory: Option<performance::MemoryStats>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DuplicatesPayload {
+    similar_images: bool,
+    duplicate_groups: Vec<DuplicateGroup>,
+    similar_image_groups: Vec<SimilarImageGroup>,
+    wasted_bytes: i64,
 }
 
 struct ArtifactRun {
@@ -1042,6 +1078,1271 @@ fn updates_command(args: &ParsedArgs) -> Result<i32, CliError> {
     Ok(0)
 }
 
+fn process_running(fragment: &str) -> bool {
+    let processes = maclean_core::process_runner::run(
+        "/bin/ps",
+        &["-axo".to_string(), "comm=".to_string()],
+        std::time::Duration::from_secs(10),
+    );
+    processes.stdout.to_lowercase().contains(fragment)
+}
+
+fn privacy_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    let apply = args.has("--apply");
+    if apply && !args.has("--force") {
+        let running: Vec<&str> = [
+            "google chrome",
+            "safari",
+            "firefox",
+            "microsoft edge",
+            "brave browser",
+            "/arc.app/",
+        ]
+        .into_iter()
+        .filter(|name| process_running(name))
+        .collect();
+        if !running.is_empty() {
+            return Err(CliError::new(
+                format!(
+                    "Quit {} before cleaning privacy data, or pass --force.",
+                    running.join(", ")
+                ),
+                2,
+            ));
+        }
+    }
+
+    let home = home_directory();
+    let artifacts = privacy::scan(&home);
+    let run = run_artifacts(&artifacts, args, &home)?;
+    if args.has("--json") {
+        print_json(&artifact_payload("Privacy", &artifacts, &run))?;
+    } else {
+        print_artifact_run("Privacy", &artifacts, &run, &home);
+    }
+    Ok(if run.result.failed.is_empty() { 0 } else { 1 })
+}
+
+fn mail_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    let home = home_directory();
+    if args.has("--trash") {
+        let report = mail_trash::scan(&home, args.has("--include-junk"));
+        let apply = args.has("--apply");
+        if apply && !args.has("--yes") {
+            return Err(CliError::new("--apply requires --yes", 2));
+        }
+        if apply && !args.has("--force") && process_running("/mail.app/") {
+            return Err(CliError::new(
+                "Quit Mail before cleaning Mail Trash, or pass --force.",
+                2,
+            ));
+        }
+        let permanent = args.has("--permanent");
+        if !apply {
+            if args.has("--json") {
+                print_json(&report)?;
+            } else {
+                print_mail_trash(&report, &home);
+            }
+            return Ok(0);
+        }
+        let result = deep_cleaner::clean_mail_trash(&report, apply, permanent, &home);
+        if args.has("--json") {
+            print_json(&result)?;
+        } else {
+            print_deep_clean_result(
+                if permanent {
+                    "Deleted Mail Trash"
+                } else {
+                    "Moved Mail Trash to Trash"
+                },
+                &result,
+            );
+            println!("Mail may rebuild its index when it next opens.");
+        }
+        return Ok(if result.failed.is_empty() { 0 } else { 1 });
+    }
+
+    if args.has("--apply") && !args.has("--force") && process_running("/mail.app/") {
+        return Err(CliError::new(
+            "Quit Mail before cleaning attachments, or pass --force.",
+            2,
+        ));
+    }
+    let artifacts = mail_scanner::scan(&home);
+    let run = run_artifacts(&artifacts, args, &home)?;
+    if args.has("--json") {
+        print_json(&artifact_payload("Mail attachments", &artifacts, &run))?;
+    } else {
+        print_artifact_run("Mail attachments", &artifacts, &run, &home);
+    }
+    Ok(if run.result.failed.is_empty() { 0 } else { 1 })
+}
+
+fn performance_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    let home = home_directory();
+
+    if let Some(path) = args.values.get("--remove").and_then(|values| values.first()) {
+        if !args.has("--yes") {
+            return Err(CliError::new("--remove requires --yes", 2));
+        }
+        let source = maclean_core::safety::standardized(&rules::expand_tilde(path));
+        let url = PathBuf::from(&source);
+        let parent = url
+            .parent()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let name = url
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let Some(artifact) = ArtifactBuilder::make(
+            &source,
+            &parent,
+            "Startup item",
+            &name,
+            Risk::Caution,
+            true,
+        ) else {
+            return Err(CliError::new(format!("not found: {}", source), 2));
+        };
+
+        let result = ArtifactCleaner::new(home.clone()).clean(
+            std::slice::from_ref(&artifact),
+            true,
+            args.has("--permanent"),
+            true,
+        );
+        let run = ArtifactRun {
+            apply: true,
+            include_caution: true,
+            result,
+        };
+        if args.has("--json") {
+            print_json(&artifact_payload(
+                "Remove startup item",
+                &[artifact],
+                &run,
+            ))?;
+        } else if !run.result.failed.is_empty() {
+            for failure in &run.result.failed {
+                println!(
+                    "{} {} — {}",
+                    color("31", "failed:"),
+                    failure.path,
+                    failure.reason
+                );
+            }
+        } else {
+            println!("Removed {}.", name);
+        }
+        return Ok(if run.result.failed.is_empty() { 0 } else { 1 });
+    }
+
+    if args.has("--flush-dns") {
+        if !args.has("--yes") {
+            return Err(CliError::new("--flush-dns requires --yes", 2));
+        }
+        let output = performance::flush_dns();
+        if args.has("--json") {
+            print_json(&serde_json::json!({ "output": output }))?;
+        } else {
+            println!("{}", output);
+        }
+        return Ok(0);
+    }
+
+    let items = performance::startup_items(&home, true);
+    let snapshots = performance::local_snapshots();
+    let memory = performance::memory();
+
+    if args.has("--json") {
+        print_json(&PerformancePayload {
+            startup_items: items,
+            local_snapshots: snapshots,
+            memory,
+        })?;
+        return Ok(0);
+    }
+
+    println!(
+        "{} {}",
+        color("1;36", "Startup items"),
+        color("2", &format!("— {}", items.len()))
+    );
+    for item in &items {
+        let marker = if item.broken {
+            color("33", "!")
+        } else {
+            color("32", "●")
+        };
+        let broken = if item.broken {
+            color("33", "  broken")
+        } else {
+            String::new()
+        };
+        let root = if item.requires_root {
+            color("2", "  (root)")
+        } else {
+            String::new()
+        };
+        println!("  {} {}{}{}", marker, item.label, broken, root);
+        let detail = if item.program.is_empty() {
+            item.path.clone()
+        } else {
+            item.program.clone()
+        };
+        println!(
+            "      {}",
+            color("2", &format!("{} · {} · {}", item.kind, item.scope, detail))
+        );
+    }
+
+    println!();
+    println!(
+        "{} {}",
+        color("1;36", "Local snapshots"),
+        color("2", &format!("— {}", snapshots.len()))
+    );
+    if snapshots.is_empty() {
+        println!("  {}", color("2", "none"));
+    } else {
+        for snapshot in snapshots.iter().take(30) {
+            println!("  {}", snapshot);
+        }
+    }
+
+    if let Some(memory) = &memory {
+        println!();
+        println!("{}", color("1;36", "Memory"));
+        println!("  Total: {}", human_bytes(memory.total_bytes as i64));
+        println!("  Available: {}", human_bytes(memory.free_bytes as i64));
+        println!("  Wired: {}", human_bytes(memory.wired_bytes as i64));
+        println!("  Compressed: {}", human_bytes(memory.compressed_bytes as i64));
+    }
+    Ok(0)
+}
+
+fn artifacts_for_removing_copies(
+    path_groups: Vec<Vec<String>>,
+    roots: &[PathBuf],
+    group: &str,
+    autoselect: bool,
+) -> Vec<Artifact> {
+    let standard_roots: Vec<String> = roots
+        .iter()
+        .map(|root| maclean_core::safety::standardized(&root.to_string_lossy()))
+        .collect();
+    let mut artifacts = Vec::new();
+    for paths in path_groups {
+        if paths.len() <= 1 {
+            continue;
+        }
+        let keep = paths.first().cloned().unwrap_or_default();
+        for path in paths.into_iter().skip(1) {
+            let root = standard_roots
+                .iter()
+                .find(|root| path.starts_with(&format!("{}/", root)))
+                .cloned()
+                .or_else(|| {
+                    Path::new(&path)
+                        .parent()
+                        .map(|value| value.to_string_lossy().into_owned())
+                })
+                .unwrap_or_default();
+            let detail = if keep.is_empty() {
+                String::new()
+            } else {
+                format!("keep {}", keep)
+            };
+            if let Some(artifact) = ArtifactBuilder::make(
+                &path,
+                &root,
+                group,
+                &detail,
+                Risk::Caution,
+                autoselect,
+            ) {
+                artifacts.push(artifact);
+            }
+        }
+    }
+    artifacts
+}
+
+fn duplicates_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    let home = home_directory();
+    let similar = args.has("--similar-images");
+    let min_bytes = if args.values.contains_key("--min-size") {
+        parse_min_bytes(args)?
+    } else {
+        1024 * 1024
+    };
+
+    let directories: Vec<PathBuf> = args
+        .values
+        .get("--path")
+        .map(|paths| {
+            paths
+                .iter()
+                .map(|path| PathBuf::from(rules::expand_tilde(path)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let roots: Vec<PathBuf> = if directories.is_empty() {
+        [
+            "Downloads",
+            "Desktop",
+            "Documents",
+            "Pictures",
+            "Movies",
+        ]
+        .into_iter()
+        .map(|name| home.join(name))
+        .collect()
+    } else {
+        directories
+    };
+
+    if similar {
+        let groups = duplicates::scan_similar_images(
+            &roots,
+            10,
+            std::cmp::max(min_bytes, 16 * 1024),
+            8000,
+        );
+        if args.has("--json") {
+            print_json(&DuplicatesPayload {
+                similar_images: true,
+                duplicate_groups: Vec::new(),
+                wasted_bytes: groups.iter().map(|group| group.bytes).sum(),
+                similar_image_groups: groups,
+            })?;
+            return Ok(0);
+        }
+
+        if groups.is_empty() {
+            println!("No similar image groups found.");
+            return Ok(0);
+        }
+
+        println!(
+            "{} {}",
+            color("1;36", "Similar images"),
+            color("2", &format!("— {} groups", groups.len()))
+        );
+        for group in groups.iter().take(50) {
+            println!(
+                "  {}  {} images",
+                padded(&human_bytes(group.bytes), 10),
+                group.paths.len()
+            );
+            for path in group.paths.iter().take(6) {
+                println!("      {}", abbreviated(path, &home));
+            }
+            if group.paths.len() > 6 {
+                println!("      {}", color("2", "…"));
+            }
+        }
+
+        let artifacts = artifacts_for_removing_copies(
+            groups.iter().map(|group| group.paths.clone()).collect(),
+            &roots,
+            "Similar image",
+            false,
+        );
+        let run = run_artifacts(&artifacts, args, &home)?;
+        println!();
+        if run.apply {
+            let targets = run.result.moved_to_trash.len() + run.result.deleted.len();
+            if targets == 0 {
+                println!("Nothing selected. Pass --include-caution --apply --yes to remove similar images.");
+            } else {
+                println!("{}", color("1", &format!("Cleaned {} similar images", targets)));
+                println!(
+                    "  Reclaimed: {}",
+                    human_bytes(run.result.reclaimed_bytes() + run.result.trashed_bytes())
+                );
+            }
+        } else {
+            let bytes: i64 = run.result.planned.iter().map(|artifact| artifact.bytes).sum();
+            println!(
+                "{} {} files, {}. Nothing was changed.",
+                color("1", "Dry run:"),
+                run.result.planned.len(),
+                human_bytes(bytes)
+            );
+            println!(
+                "{}",
+                color(
+                    "2",
+                    "Similar-image deletion needs --include-caution --apply --yes. Review the groups above first."
+                )
+            );
+        }
+        return Ok(if run.result.failed.is_empty() { 0 } else { 1 });
+    }
+
+    let groups = duplicates::scan(&roots, min_bytes);
+    if args.has("--json") {
+        print_json(&DuplicatesPayload {
+            similar_images: false,
+            wasted_bytes: groups.iter().map(|group| group.wasted_bytes()).sum(),
+            duplicate_groups: groups,
+            similar_image_groups: Vec::new(),
+        })?;
+        return Ok(0);
+    }
+
+    if groups.is_empty() {
+        println!("No duplicates found.");
+        return Ok(0);
+    }
+
+    let wasted: i64 = groups.iter().map(|group| group.wasted_bytes()).sum();
+    println!(
+        "{} {}",
+        color("1;36", "Duplicates"),
+        color(
+            "2",
+            &format!("— {} groups, {} reclaimable", groups.len(), human_bytes(wasted))
+        )
+    );
+    for group in groups.iter().take(50) {
+        println!(
+            "  {}  {} copies  {}",
+            padded(&human_bytes(group.size), 10),
+            group.paths.len(),
+            color("2", &group.hash.chars().take(12).collect::<String>())
+        );
+        for path in group.paths.iter().take(6) {
+            println!("      {}", abbreviated(path, &home));
+        }
+    }
+
+    let artifacts = artifacts_for_removing_copies(
+        groups.iter().map(|group| group.paths.clone()).collect(),
+        &roots,
+        "Duplicate",
+        true,
+    );
+    let run = run_artifacts(&artifacts, args, &home)?;
+    println!();
+    if run.apply {
+        println!(
+            "{}",
+            color(
+                "1",
+                &format!(
+                    "Cleaned {} duplicate files",
+                    run.result.moved_to_trash.len() + run.result.deleted.len()
+                )
+            )
+        );
+        println!(
+            "  Reclaimed: {}",
+            human_bytes(run.result.reclaimed_bytes() + run.result.trashed_bytes())
+        );
+    } else {
+        let bytes: i64 = run.result.planned.iter().map(|artifact| artifact.bytes).sum();
+        println!(
+            "{} {} duplicate files, {}. Nothing was changed.",
+            color("1", "Dry run:"),
+            run.result.planned.len(),
+            human_bytes(bytes)
+        );
+        println!(
+            "{}",
+            color(
+                "2",
+                "Re-run with --apply --yes to move all but the first copy of each group to the Trash."
+            )
+        );
+    }
+    Ok(if run.result.failed.is_empty() { 0 } else { 1 })
+}
+
+fn render_lens(
+    node: &maclean_core::lens::LensNode,
+    top: usize,
+    remaining: i64,
+    indent: usize,
+) {
+    if remaining <= 0 {
+        return;
+    }
+    for child in node.children.iter().take(top) {
+        let prefix = "  ".repeat(indent);
+        let suffix = if child.is_directory { "/" } else { "" };
+        println!(
+            "{}{}  {}{}",
+            prefix,
+            padded(&human_bytes(child.bytes), 10),
+            child.name,
+            suffix
+        );
+        if child.is_directory && !child.children.is_empty() {
+            render_lens(child, top, remaining - 1, indent + 1);
+        }
+    }
+}
+
+fn lens_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    let home = home_directory();
+    let root = args
+        .positionals
+        .first()
+        .map(|path| PathBuf::from(rules::expand_tilde(path)))
+        .unwrap_or_else(|| home.clone());
+    let depth = args
+        .last_value("--depth")
+        .and_then(|value| value.parse::<i64>().ok())
+        .unwrap_or(3)
+        .clamp(0, 10);
+    let top = args
+        .last_value("--top")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(20)
+        .max(1);
+
+    if !root.exists() {
+        return Err(CliError::new(
+            format!("not found: {}", root.to_string_lossy()),
+            2,
+        ));
+    }
+
+    let progress = Arc::new(LensProgress::new());
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut handles = Vec::new();
+
+    if args.has("--verbose") {
+        let progress = Arc::clone(&progress);
+        let stop = Arc::clone(&stop);
+        handles.push(std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let snapshot = progress.snapshot();
+                eprint!(
+                    "\r{} files · {} folders · {}    ",
+                    snapshot.files,
+                    snapshot.folders,
+                    human_bytes(snapshot.bytes)
+                );
+                let _ = std::io::stderr().flush();
+            }
+        }));
+    }
+
+    let progress_file = args.last_value("--progress-file").map(|value| value.to_string());
+    if let Some(file) = progress_file.clone() {
+        let progress = Arc::clone(&progress);
+        let stop = Arc::clone(&stop);
+        handles.push(std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                if Path::new(&format!("{}.cancel", file)).exists() {
+                    progress.cancel();
+                }
+                let snapshot = progress.snapshot();
+                let _ = std::fs::write(
+                    &file,
+                    format!(
+                        "{}\t{}\t{}\t{}\t{}",
+                        snapshot.files,
+                        snapshot.folders,
+                        snapshot.bytes,
+                        snapshot.unreadable,
+                        snapshot.current
+                    ),
+                );
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        }));
+    }
+
+    let result = lens_tree::scan(&root, &LensOptions::default(), &progress);
+    stop.store(true, Ordering::Relaxed);
+    for handle in handles {
+        let _ = handle.join();
+    }
+
+    if let Some(archive) = args.last_value("--archive") {
+        if result.cancelled {
+            return Err(CliError::new("cancelled", 130));
+        }
+        let (data, _) = lens_archive::encode(&result, Date::now());
+        let Some(data) = data else {
+            return Err(CliError::new("could not encode the map", 1));
+        };
+        let target = PathBuf::from(archive);
+        let temporary = target.with_extension("mlens.tmp");
+        std::fs::write(&temporary, &data)
+            .map_err(|error| CliError::new(format!("could not write map: {}", error), 1))?;
+        std::fs::rename(&temporary, &target)
+            .map_err(|error| CliError::new(format!("could not write map: {}", error), 1))?;
+        if let Some(owner) = args.last_value("--owner") {
+            if let Ok(uid) = owner.parse::<u32>() {
+                let _ = chown_path(&target, uid);
+                if let Some(file) = progress_file.as_deref() {
+                    let _ = chown_path(Path::new(file), uid);
+                }
+            }
+        }
+        println!(
+            "{} files · {} · {} unreadable",
+            result.root.files,
+            human_bytes(result.root.bytes),
+            result.root.unreadable
+        );
+        return Ok(0);
+    }
+
+    if args.has("--verbose") {
+        eprintln!();
+    }
+
+    if args.has("--save") {
+        let started = Instant::now();
+        if let Some(url) = lens_archive::write(&result, Date::now(), 8) {
+            let size = std::fs::metadata(&url).map(|value| value.len()).unwrap_or(0);
+            let written = started.elapsed().as_secs_f64();
+            let read_started = Instant::now();
+            let loaded = lens_archive::read(&url);
+            let read_seconds = read_started.elapsed().as_secs_f64();
+            let same = loaded
+                .as_ref()
+                .map(|(header, loaded_result)| {
+                    loaded_result.root.bytes == result.root.bytes
+                        && loaded_result.root.files == result.root.files
+                        && header.items > 0
+                })
+                .unwrap_or(false);
+            let items = loaded
+                .as_ref()
+                .map(|(header, _)| header.items)
+                .unwrap_or(0);
+            eprintln!(
+                "saved map: {} · {} items · write {:.2} s · read {:.2} s · round-trip {}",
+                human_bytes(size as i64),
+                items,
+                written,
+                read_seconds,
+                if same { "identical" } else { "MISMATCH" }
+            );
+        }
+    }
+
+    let node = result.root.node(depth);
+    if args.has("--json") {
+        print_json(&node)?;
+        return Ok(0);
+    }
+
+    let unreadable = if result.root.unreadable > 0 {
+        format!(" · {} unreadable folders", result.root.unreadable)
+    } else {
+        String::new()
+    };
+    let summary = format!(
+        "{} files · {} folders · {:.1}s{}",
+        node.files, result.root.folders, result.duration, unreadable
+    );
+    println!(
+        "{}  {}  {}",
+        color("1;36", &human_bytes(node.bytes)),
+        abbreviated(&node.path, &home),
+        color("2", &format!("({})", summary))
+    );
+    render_lens(&node, top, depth, 1);
+    Ok(0)
+}
+
+fn chown_path(path: &Path, uid: u32) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let text = CString::new(path.as_os_str().as_bytes())?;
+    let result = unsafe { libc::chown(text.as_ptr(), uid, 20) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+fn permissions_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    if let Some(service) = args.last_value("--reset") {
+        let Some(bundle) = args.last_value("--bundle") else {
+            return Err(CliError::new("--reset requires --bundle <bundle id>", 2));
+        };
+        if service.is_empty() || bundle.is_empty() {
+            return Err(CliError::new("service and bundle must not be empty", 2));
+        }
+        let apply = args.has("--apply");
+        if apply && !args.has("--yes") {
+            return Err(CliError::new("--apply requires --yes", 2));
+        }
+        if !apply {
+            println!(
+                "Would reset {} for {}. Pass --apply --yes to do it.",
+                service, bundle
+            );
+            return Ok(0);
+        }
+        let result = permissions::reset(service, bundle);
+        if result.status != 0 {
+            return Err(CliError::new(
+                format!("tccutil failed: {}", result.stderr.trim()),
+                1,
+            ));
+        }
+        println!("Reset {} for {}.", service, bundle);
+        return Ok(0);
+    }
+
+    let home = home_directory();
+    let report = permissions::scan(&home, None);
+    if args.has("--json") {
+        print_json(&report)?;
+    } else {
+        print_permissions(&report);
+    }
+    Ok(0)
+}
+
+fn photos_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    let libraries: Vec<PathBuf> = args
+        .values
+        .get("--library")
+        .map(|values| {
+            values
+                .iter()
+                .map(|value| PathBuf::from(rules::expand_tilde(value)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let max_distance = args
+        .last_value("--max-distance")
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(10);
+    let home = home_directory();
+    let report = photos::scan(
+        &home,
+        if libraries.is_empty() {
+            None
+        } else {
+            Some(&libraries)
+        },
+        args.has("--similar"),
+        max_distance,
+    );
+
+    if args.has("--apply") {
+        if !args.has("--yes") {
+            return Err(CliError::new("--apply requires --yes", 2));
+        }
+        if !args.has("--force") && process_running("/photos.app/") {
+            return Err(CliError::new(
+                "Quit Photos before removing originals, or pass --force.",
+                2,
+            ));
+        }
+        let result = deep_cleaner::clean_photos_duplicates(
+            &report,
+            true,
+            args.has("--permanent"),
+            &home,
+        );
+        if args.has("--json") {
+            print_json(&result)?;
+        } else {
+            print_deep_clean_result("Photos duplicates", &result);
+            println!("Photos may need to repair its library; keep a backup of the library.");
+        }
+        return Ok(if result.failed.is_empty() { 0 } else { 1 });
+    }
+
+    if args.has("--json") {
+        print_json(&report)?;
+    } else {
+        print_photos(&report);
+    }
+    Ok(0)
+}
+
+fn system_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    let home = home_directory();
+    let report = protected_stores::scan(&protected_stores::ProtectedStoreScanOptions {
+        home: home.clone(),
+        ..protected_stores::ProtectedStoreScanOptions::default()
+    });
+
+    if let Some(architecture) = args.last_value("--thin") {
+        let apply = args.has("--apply");
+        if apply && !args.has("--yes") {
+            return Err(CliError::new("--apply requires --yes", 2));
+        }
+        let result = universal_thinner::thin(
+            &report,
+            architecture,
+            apply,
+            !args.has("--no-resign"),
+            &universal_thinner::default_backup_root(),
+        );
+        if args.has("--json") {
+            print_json(&result)?;
+        } else {
+            println!(
+                "{} {}",
+                color("1;36", "Universal thinning"),
+                color(
+                    "2",
+                    &format!("— {}, {} thinned", architecture, result.thinned.len())
+                )
+            );
+            if !result.planned.is_empty() {
+                println!("  Planned: {}", result.planned.len());
+            }
+            for failure in result.failed.iter().take(12) {
+                println!("  {}  {}", color("1;31", &failure.reason), failure.path);
+            }
+            if apply {
+                println!("  Backups: ~/Library/Application Support/MacLean/UniversalBackups");
+            }
+        }
+        return Ok(if result.failed.is_empty() { 0 } else { 1 });
+    }
+
+    let apply = args.has("--apply");
+    if apply {
+        if !args.has("--yes") {
+            return Err(CliError::new("--apply requires --yes", 2));
+        }
+        if !args.has("--permanent") {
+            return Err(CliError::new(
+                "protected-store cleanup requires --permanent",
+                2,
+            ));
+        }
+        if unsafe { libc::geteuid() } != 0 {
+            return Err(CliError::new(
+                "protected-store cleanup requires root; run with sudo",
+                2,
+            ));
+        }
+        let kinds: HashSet<String> = args
+            .values
+            .get("--include")
+            .map(|values| {
+                values
+                    .iter()
+                    .flat_map(|value| value.split(','))
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let selected: HashSet<String> = if kinds.is_empty() {
+            ["deleted-user", "system-cache"]
+                .iter()
+                .map(|value| value.to_string())
+                .collect()
+        } else {
+            kinds
+        };
+        let mut combined = DeepCleanResult::default();
+        if selected.contains("document-version") {
+            let document_report = document_versions::scan(&home, None, 14_400.0, 8_000);
+            let document_result = document_versions::clean(&document_report, true);
+            combined.planned.extend(document_result.planned);
+            combined.moved_to_trash.extend(document_result.moved_to_trash);
+            combined.deleted.extend(document_result.deleted);
+            combined.failed.extend(document_result.failed);
+        }
+        let mut remaining = selected.clone();
+        remaining.remove("document-version");
+        if !remaining.is_empty() {
+            let result = deep_cleaner::clean_protected_stores(
+                &report,
+                &remaining,
+                true,
+                true,
+                true,
+                &deep_cleaner::ProtectedStoreCleanOptions::default(),
+            );
+            combined.planned.extend(result.planned);
+            combined.moved_to_trash.extend(result.moved_to_trash);
+            combined.deleted.extend(result.deleted);
+            combined.failed.extend(result.failed);
+        }
+        if args.has("--json") {
+            print_json(&combined)?;
+        } else {
+            print_deep_clean_result("Protected stores", &combined);
+        }
+        return Ok(if combined.failed.is_empty() { 0 } else { 1 });
+    }
+
+    if args.has("--json") {
+        print_json(&report)?;
+    } else {
+        print_protected_stores(&report);
+    }
+    Ok(0)
+}
+
+fn deep_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    let home = home_directory();
+    let report = deep_scan::scan(
+        &home,
+        &DeepScanOptions {
+            include_permissions: !args.has("--no-permissions"),
+            include_photos: !args.has("--no-photos"),
+            include_mail_trash: !args.has("--no-mail"),
+            include_protected_stores: !args.has("--no-system"),
+            include_document_versions: !args.has("--no-document-versions"),
+            include_similar_photos: args.has("--similar"),
+        },
+    );
+    if args.has("--json") {
+        print_json(&report)?;
+        return Ok(0);
+    }
+
+    println!(
+        "{} {}",
+        color("1;36", "Deep scan"),
+        color("2", &format!("— {}", report.generated.iso8601()))
+    );
+    println!();
+    print_permissions(&report.permissions);
+    println!();
+    print_photos(&report.photos);
+    println!();
+    print_mail_trash(&report.mail_trash, &home);
+    println!();
+    print_document_versions(&report.document_versions);
+    println!();
+    print_protected_stores(&report.protected_stores);
+    Ok(0)
+}
+
+fn document_versions_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    let home = home_directory();
+    let report = document_versions::scan(&home, None, 14_400.0, 8_000);
+    if args.has("--apply") {
+        if !args.has("--yes") {
+            return Err(CliError::new("--apply requires --yes", 2));
+        }
+        let result = document_versions::clean(&report, true);
+        if args.has("--json") {
+            print_json(&result)?;
+        } else {
+            print_deep_clean_result("Document versions", &result);
+        }
+        return Ok(if result.failed.is_empty() { 0 } else { 1 });
+    }
+    if args.has("--json") {
+        print_json(&report)?;
+    } else {
+        println!(
+            "{} {}",
+            color("1;36", "Document versions"),
+            color(
+                "2",
+                &format!("— {} files, {}", report.files.len(), human_bytes(report.total_bytes))
+            )
+        );
+        for file in report.files.iter().take(25) {
+            let selected: Vec<_> = file.versions.iter().filter(|version| version.selected).collect();
+            println!(
+                "  {}  {} · {}",
+                padded(&human_bytes(file.bytes), 10),
+                file.app,
+                file.path
+            );
+            if !selected.is_empty() {
+                let bytes: i64 = selected.iter().map(|version| version.bytes).sum();
+                println!(
+                    "      {}",
+                    color(
+                        "2",
+                        &format!(
+                            "selected {} versions, {}",
+                            selected.len(),
+                            human_bytes(bytes)
+                        )
+                    )
+                );
+            }
+        }
+        if let Some(error) = &report.error {
+            println!("  {}", color("1;31", error));
+        }
+    }
+    Ok(0)
+}
+
+fn quarantine_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    let Some(path) = args.positionals.first() else {
+        return Err(CliError::new(
+            "usage: maclean quarantine <path> [--reason <text>]",
+            2,
+        ));
+    };
+    let expanded = rules::expand_tilde(path);
+    let reason = args.last_value("--reason").unwrap_or("manual quarantine");
+    let home = home_directory();
+    match quarantine::quarantine(&expanded, reason, &home, None) {
+        Ok(record) => {
+            if args.has("--json") {
+                print_json(&record)?;
+            } else {
+                println!("Quarantined {}", abbreviated(&record.original_path, &home));
+                println!("{}", color("2", &record.quarantined_path));
+            }
+            Ok(0)
+        }
+        Err(error) => Err(CliError::new(
+            format!("quarantine failed: {}", error),
+            1,
+        )),
+    }
+}
+
+fn print_deep_clean_result(title: &str, result: &DeepCleanResult) {
+    println!(
+        "{} {}",
+        color("1;36", title),
+        color("2", &format!("— {} removed", result.removed_count()))
+    );
+    if !result.planned.is_empty() {
+        println!("  Planned: {}", result.planned.len());
+    }
+    if !result.moved_to_trash.is_empty() {
+        println!("  Moved to Trash: {}", result.moved_to_trash.len());
+    }
+    if !result.deleted.is_empty() {
+        println!("  Deleted: {}", result.deleted.len());
+    }
+    for failure in result.failed.iter().take(12) {
+        println!("  {}  {}", color("1;31", &failure.reason), failure.path);
+    }
+}
+
+fn print_permissions(report: &permissions::PermissionReport) {
+    let allowed = report.grants.iter().filter(|grant| grant.allowed()).count();
+    println!(
+        "{} {}",
+        color("1;36", "Permissions"),
+        color(
+            "2",
+            &format!("— {}/{} granted", allowed, report.grants.len())
+        )
+    );
+    if let Some(error) = &report.error {
+        println!("  {}", color("1;31", error));
+        return;
+    }
+    for grant in report.grants.iter().take(40) {
+        let state = if grant.allowed() {
+            color("1;32", "allow")
+        } else {
+            color("2", "deny ")
+        };
+        let modified = grant
+            .last_modified
+            .map(|date| format!(" · {}", date.abbreviated()))
+            .unwrap_or_default();
+        println!("  {}  {}  {}{}", state, grant.service, grant.client, modified);
+    }
+    if report.grants.len() > 40 {
+        println!(
+            "  {}",
+            color("2", &format!("… {} more", report.grants.len() - 40))
+        );
+    }
+}
+
+fn print_photos(report: &photos::PhotosDuplicateReport) {
+    let originals: i64 = report.libraries.iter().map(|library| library.original_files).sum();
+    println!(
+        "{} {}",
+        color("1;36", "Photos duplicates"),
+        color(
+            "2",
+            &format!("— {} libraries, {} originals", report.libraries.len(), originals)
+        )
+    );
+    if let Some(error) = &report.error {
+        println!("  {}", color("2", error));
+    }
+    println!(
+        "  Exact: {} groups, {} reclaimable",
+        report.exact_groups.len(),
+        human_bytes(report.wasted_bytes)
+    );
+    for group in report.exact_groups.iter().take(8) {
+        if let Some(first) = group.paths.first() {
+            println!(
+                "    {} × {}  {}",
+                human_bytes(group.size),
+                group.paths.len(),
+                first
+            );
+        }
+    }
+    if !report.similar_groups.is_empty() {
+        println!(
+            "  Similar: {} groups, {}",
+            report.similar_groups.len(),
+            human_bytes(report.similar_bytes)
+        );
+    }
+    println!(
+        "  {}",
+        color(
+            "2",
+            "Report only: remove photos in Photos to keep its database consistent."
+        )
+    );
+}
+
+fn print_mail_trash(report: &mail_trash::MailTrashReport, home: &Path) {
+    println!(
+        "{} {}",
+        color("1;36", "Mail Trash"),
+        color(
+            "2",
+            &format!(
+                "— {} mailboxes, {}",
+                report.mailboxes.len(),
+                human_bytes(report.total_bytes)
+            )
+        )
+    );
+    for mailbox in report.mailboxes.iter().take(20) {
+        println!(
+            "  {}  {} · {} messages",
+            padded(&human_bytes(mailbox.bytes), 10),
+            mailbox.mailbox,
+            mailbox.message_count
+        );
+        println!("      {}", color("2", &abbreviated(&mailbox.path, home)));
+    }
+    println!(
+        "  {}",
+        color(
+            "2",
+            "Report only: delete messages in Mail to keep its index consistent."
+        )
+    );
+}
+
+fn print_protected_stores(report: &protected_stores::ProtectedStoreReport) {
+    println!(
+        "{} {}",
+        color("1;36", "Protected stores"),
+        color(
+            "2",
+            if report.is_root {
+                "— running as root"
+            } else {
+                "— report only, root required for cleanup"
+            }
+        )
+    );
+    println!(
+        "  Deleted users: {} items, {}",
+        report.deleted_users.len(),
+        human_bytes(report.deleted_users.iter().map(|item| item.bytes).sum())
+    );
+    for item in report.deleted_users.iter().take(10) {
+        println!("    {}  {}", padded(&human_bytes(item.bytes), 10), item.path);
+    }
+    println!(
+        "  Document versions: {} items, {}",
+        report.document_versions.len(),
+        human_bytes(
+            report
+                .document_versions
+                .iter()
+                .map(|item| item.bytes)
+                .sum::<i64>()
+        )
+    );
+    for item in report.document_versions.iter().take(10) {
+        println!("    {}  {}", padded(&human_bytes(item.bytes), 10), item.path);
+    }
+    println!(
+        "  System caches/logs: {} items, {}",
+        report.system_caches.len(),
+        human_bytes(report.system_caches.iter().map(|item| item.bytes).sum())
+    );
+    for item in report.system_caches.iter().take(10) {
+        println!("    {}  {}", padded(&human_bytes(item.bytes), 10), item.path);
+    }
+    println!(
+        "  Universal binaries: {} items, {} total, ~{} estimated savings",
+        report.universal_binaries.len(),
+        human_bytes(report.universal_bytes()),
+        human_bytes(report.universal_savings())
+    );
+    for item in report.universal_binaries.iter().take(10) {
+        println!(
+            "    {}  {}  {}",
+            padded(&human_bytes(item.estimated_savings), 10),
+            item.name,
+            item.archs.join(" ")
+        );
+    }
+    for error in report.errors.iter().take(5) {
+        println!("  {}", color("1;31", error));
+    }
+    println!(
+        "  {}",
+        color(
+            "2",
+            "Protected-store cleanup is not automated; universal thinning can invalidate code signatures."
+        )
+    );
+}
+
+fn print_document_versions(report: &document_versions::DocumentVersionsReport) {
+    println!(
+        "{} {}",
+        color("1;36", "Document versions"),
+        color(
+            "2",
+            &format!("— {} files, {}", report.files.len(), human_bytes(report.total_bytes))
+        )
+    );
+    for file in report.files.iter().take(20) {
+        let selected: Vec<_> = file.versions.iter().filter(|version| version.selected).collect();
+        println!(
+            "  {}  {} · {}",
+            padded(&human_bytes(file.bytes), 10),
+            file.app,
+            file.path
+        );
+        if !selected.is_empty() {
+            let bytes: i64 = selected.iter().map(|version| version.bytes).sum();
+            println!(
+                "      {}",
+                color(
+                    "2",
+                    &format!("selected {} versions, {}", selected.len(), human_bytes(bytes))
+                )
+            );
+        }
+    }
+    if let Some(error) = &report.error {
+        println!("  {}", color("1;31", error));
+    }
+}
+
 fn print_scan_report(report: &ScanReport, home: &Path) {
     if report.items.is_empty() {
         println!("Nothing to clean.");
@@ -1344,6 +2645,21 @@ USAGE
   maclean clean [--apply --yes] [--permanent] [--include-caution]
                 [--category <list>] [--min-size <MB>] [--json]
   maclean uninstall <app> [--apply --yes] [--permanent] [--include-caution] [--force] [--json]
+  maclean privacy [--apply --yes] [--permanent] [--include-caution] [--force] [--json]
+  maclean performance [--json] [--flush-dns --yes]
+                      [--remove <plist> --yes [--permanent]]
+  maclean duplicates [--path <dir>]... [--min-size <MB>] [--similar-images]
+                     [--include-caution] [--apply --yes] [--permanent] [--json]
+  maclean lens [path] [--depth <n>] [--top <n>] [--json]
+  maclean mail [--trash] [--apply --yes] [--permanent] [--include-caution] [--force] [--json]
+  maclean permissions [--json]
+  maclean permissions --reset <service> --bundle <bundle> --apply --yes
+  maclean photos [--similar] [--library <photoslibrary>]... [--apply --yes] [--permanent] [--json]
+  maclean system [--json]
+  maclean system --apply --yes --permanent [--include <kind>]... [--json]
+  maclean system --thin <arch> [--no-resign] [--apply --yes] [--json]
+  maclean deep [--no-permissions] [--no-photos] [--no-mail] [--no-system] [--no-document-versions] [--json]
+  maclean documentversions [--apply --yes] [--json]
   maclean diskimages [--min-size <MB>] [--older-than <days>]
                      [--apply --yes] [--permanent] [--include-caution] [--json]
   maclean purge [--path <dir>]... [--recent-days <n>] [--min-size <MB>]
@@ -1351,6 +2667,7 @@ USAGE
   maclean cloud [--min-size <MB>] [--json]
   maclean updates [--json]
   maclean apps  [--unused-days <n>] [--json]
+  maclean quarantine <path> [--reason <text>] [--json]
   maclean rules [--json]
   maclean help
   maclean version
@@ -1413,6 +2730,17 @@ fn run(raw: &[String]) -> Result<i32, CliError> {
         Some("rules") => rules_command(&args)?,
         Some("leftovers") => leftovers_command(&args)?,
         Some("uninstall") => uninstall_command(&args)?,
+        Some("privacy") => privacy_command(&args)?,
+        Some("performance") => performance_command(&args)?,
+        Some("duplicates") => duplicates_command(&args)?,
+        Some("lens") => lens_command(&args)?,
+        Some("mail") => mail_command(&args)?,
+        Some("permissions") => permissions_command(&args)?,
+        Some("photos") => photos_command(&args)?,
+        Some("system") => system_command(&args)?,
+        Some("deep") => deep_command(&args)?,
+        Some("documentversions") => document_versions_command(&args)?,
+        Some("quarantine") => quarantine_command(&args)?,
         Some("diskimages") => disk_images_command(&args)?,
         Some("purge") => purge_command(&args)?,
         Some("cloud") => cloud_command(&args)?,

@@ -1,10 +1,11 @@
 use crate::date::Date;
+use crate::fastwalk;
 use crate::file_sizer;
 use crate::models::{JunkCategory, JunkItem, ScanReport};
 use crate::rules::{self, JunkRule, RuleMode, RuleRoots};
+use rayon::prelude::*;
 use std::collections::HashSet;
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -179,12 +180,9 @@ impl JunkScanner {
                     entries: list.len(),
                 });
 
+                let mut filtered: Vec<(PathBuf, String)> = Vec::new();
                 for candidate in list {
-                    if is_cancelled() {
-                        break;
-                    }
                     examined += 1;
-                    let path = crate::safety::standardized(&candidate.to_string_lossy());
                     let name = candidate
                         .file_name()
                         .map(|value| value.to_string_lossy().into_owned())
@@ -192,11 +190,30 @@ impl JunkScanner {
                     if rule.is_excluded(&name) {
                         emit(ScanEvent::EntrySkipped {
                             rule_id: rule.id.clone(),
-                            path,
+                            path: crate::safety::standardized(&candidate.to_string_lossy()),
                             reason: SkipReason::Excluded,
                         });
                         continue;
                     }
+                    filtered.push((candidate, name));
+                }
+
+                for (candidate, _) in &filtered {
+                    emit(ScanEvent::Measuring {
+                        rule_id: rule.id.clone(),
+                        path: crate::safety::standardized(&candidate.to_string_lossy()),
+                    });
+                }
+                let sizes: Vec<file_sizer::SizeInfo> = filtered
+                    .par_iter()
+                    .map(|(candidate, _)| file_sizer::measure(candidate))
+                    .collect();
+
+                for ((candidate, _name), size) in filtered.into_iter().zip(sizes) {
+                    if is_cancelled() {
+                        break;
+                    }
+                    let path = crate::safety::standardized(&candidate.to_string_lossy());
                     if is_claimed(&path, &claimed) {
                         emit(ScanEvent::EntrySkipped {
                             rule_id: rule.id.clone(),
@@ -206,11 +223,6 @@ impl JunkScanner {
                         continue;
                     }
 
-                    emit(ScanEvent::Measuring {
-                        rule_id: rule.id.clone(),
-                        path: path.clone(),
-                    });
-                    let size = file_sizer::measure(&candidate);
                     if size.is_symbolic_link {
                         emit(ScanEvent::EntrySkipped {
                             rule_id: rule.id.clone(),
@@ -300,9 +312,7 @@ fn large_files(
     threshold: i64,
 ) -> Vec<PathBuf> {
     let cutoff = older_than_days.map(|days| Date::now().adding_days(-days));
-    let mut matches = Vec::new();
-    collect_large_files(root, rule, cutoff, threshold, &mut matches);
-    matches
+    collect_large_files(root, rule, cutoff, threshold)
 }
 
 fn collect_large_files(
@@ -310,44 +320,38 @@ fn collect_large_files(
     rule: &JunkRule,
     cutoff: Option<Date>,
     threshold: i64,
-    matches: &mut Vec<PathBuf>,
-) {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(_) => return,
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if rule.is_excluded(&name) {
+) -> Vec<PathBuf> {
+    let mut matches: Vec<PathBuf> = Vec::new();
+    let mut subdirs: Vec<PathBuf> = Vec::new();
+    for entry in fastwalk::read_dir(dir) {
+        if entry.name.starts_with('.') || rule.is_excluded(&entry.name) {
             continue;
         }
-        if name.starts_with('.') {
+        let path = dir.join(&entry.name);
+        if entry.is_symlink {
             continue;
         }
-        let metadata = match fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(_) => continue,
-        };
-        if metadata.file_type().is_symlink() {
-            continue;
-        }
-        if metadata.file_type().is_dir() {
-            collect_large_files(&path, rule, cutoff, threshold, matches);
+        if entry.is_dir {
+            subdirs.push(path);
             continue;
         }
         if let Some(cutoff) = cutoff {
-            if let Ok(modified) = metadata.modified() {
-                if Date::from_system_time(modified) > cutoff {
-                    continue;
-                }
+            if entry.modified.map(|modified| modified > cutoff).unwrap_or(false) {
+                continue;
             }
         }
-        let size = (metadata.blocks() as i64).saturating_mul(512);
-        if size >= threshold {
+        if entry.alloc_size >= threshold {
             matches.push(path);
         }
     }
+    let children: Vec<Vec<PathBuf>> = subdirs
+        .par_iter()
+        .map(|subdir| collect_large_files(subdir, rule, cutoff, threshold))
+        .collect();
+    for mut found in children {
+        matches.append(&mut found);
+    }
+    matches
 }
 
 fn is_claimed(path: &str, claimed: &HashSet<String>) -> bool {

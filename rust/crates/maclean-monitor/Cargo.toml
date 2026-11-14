@@ -1,0 +1,12 @@
+[package]
+name = "maclean-monitor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "maclean-monitor"
+path = "src/main.rs"
+
+[dependencies]
+maclean-core = { path = "../maclean-core" }

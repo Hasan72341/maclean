@@ -1072,7 +1072,11 @@ pub fn orphans(
             Confidence::Low
         };
         let mut sorted_items = items;
-        sorted_items.sort_by_key(|item| std::cmp::Reverse(item.bytes));
+        sorted_items.sort_by(|lhs, rhs| {
+            rhs.bytes
+                .cmp(&lhs.bytes)
+                .then_with(|| lhs.path.cmp(&rhs.path))
+        });
         groups.push(LeftoverGroup {
             display_name: display_name(&id, trashed_app.as_deref(), &sorted_items),
             app_id: id,
@@ -1088,6 +1092,7 @@ pub fn orphans(
         rhs.confidence
             .cmp(&lhs.confidence)
             .then_with(|| rhs.bytes().cmp(&lhs.bytes()))
+            .then_with(|| lhs.app_id.cmp(&rhs.app_id))
     });
     groups
 }

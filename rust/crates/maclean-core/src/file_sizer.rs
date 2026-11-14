@@ -1,8 +1,11 @@
 use crate::date::Date;
+use crate::fastwalk;
+use rayon::prelude::*;
 use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 #[derive(Clone, Debug, Default)]
 pub struct SizeInfo {
@@ -25,8 +28,60 @@ fn allocated(bytes_blocks: u64) -> i64 {
     (bytes_blocks as i64).saturating_mul(512)
 }
 
+#[derive(Default)]
+struct MeasureState {
+    seen_links: Mutex<HashSet<(u64, u64)>>,
+}
+
+fn count_file(
+    state: &MeasureState,
+    info: &fastwalk::EntryInfo,
+    bytes: &mut i64,
+    files: &mut i64,
+) {
+    *files += 1;
+    if info.link_count > 1 {
+        let mut seen = match state.seen_links.lock() {
+            Ok(seen) => seen,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if !seen.insert((info.device, info.inode)) {
+            return;
+        }
+    }
+    *bytes += info.alloc_size;
+}
+
+fn measure_dir(path: &Path, state: &MeasureState) -> (i64, i64) {
+    let entries = fastwalk::read_dir(path);
+    let mut bytes = 0i64;
+    let mut files = 0i64;
+    let mut subdirs: Vec<PathBuf> = Vec::new();
+    for entry in &entries {
+        if entry.is_symlink {
+            continue;
+        }
+        if entry.is_dir {
+            subdirs.push(path.join(&entry.name));
+            continue;
+        }
+        count_file(state, entry, &mut bytes, &mut files);
+    }
+
+    let children: Vec<(i64, i64)> = subdirs
+        .par_iter()
+        .map(|child| measure_dir(child, state))
+        .collect();
+    for (child_bytes, child_files) in children {
+        bytes += child_bytes;
+        files += child_files;
+    }
+    (bytes, files)
+}
+
 /// Measures a file or directory the way `URLResourceValues` does: the allocated
-/// size of regular files, with hard-linked data counted once.
+/// size of regular files, with hard-linked data counted once. Directories are
+/// walked with `getattrlistbulk` and their children measured in parallel.
 pub fn measure(path: &Path) -> SizeInfo {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
@@ -41,16 +96,21 @@ pub fn measure(path: &Path) -> SizeInfo {
     }
 
     let is_directory = metadata.is_dir();
+    let compressed = std::os::macos::fs::MetadataExt::st_flags(&metadata) & 0x20 != 0;
     let mut bytes = if is_directory {
         0
+    } else if compressed {
+        crate::fastwalk::single_alloc_size(path).unwrap_or_else(|| allocated(metadata.blocks()))
     } else {
         allocated(metadata.blocks())
     };
     let mut files = if is_directory { 0 } else { 1 };
 
     if is_directory {
-        let mut seen: HashSet<(u64, u64)> = HashSet::new();
-        walk_files(path, &mut seen, &mut bytes, &mut files);
+        let state = MeasureState::default();
+        let (child_bytes, child_files) = measure_dir(path, &state);
+        bytes += child_bytes;
+        files += child_files;
     }
 
     SizeInfo {
@@ -64,29 +124,37 @@ pub fn measure(path: &Path) -> SizeInfo {
     }
 }
 
-fn walk_files(dir: &Path, seen: &mut HashSet<(u64, u64)>, bytes: &mut i64, files: &mut i64) {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(_) => return,
-    };
-    for entry in entries.flatten() {
-        let child = entry.path();
-        let metadata = match fs::symlink_metadata(&child) {
-            Ok(metadata) => metadata,
-            Err(_) => continue,
-        };
-        let file_type = metadata.file_type();
-        if file_type.is_symlink() {
-            continue;
-        }
-        if file_type.is_dir() {
-            walk_files(&child, seen, bytes, files);
-            continue;
-        }
-        *files += 1;
-        if !seen.insert((metadata.dev(), metadata.ino())) {
-            continue;
-        }
-        *bytes += allocated(metadata.blocks());
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn counts_files_and_deduplicates_hard_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.bin");
+        let mut handle = fs::File::create(&first).unwrap();
+        handle.write_all(&[1u8; 65536]).unwrap();
+        drop(handle);
+        let nested = dir.path().join("nested");
+        fs::create_dir(&nested).unwrap();
+        fs::hard_link(&first, nested.join("second.bin")).unwrap();
+
+        let size = measure(dir.path());
+        assert!(size.is_directory);
+        assert_eq!(size.files, 2);
+        assert!(size.bytes >= 65536);
+        assert!(size.bytes < 65536 * 2 + 16384);
+    }
+
+    #[test]
+    fn skips_symbolic_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        fs::write(&file, b"payload").unwrap();
+        std::os::unix::fs::symlink(&file, dir.path().join("link")).unwrap();
+        let size = measure(dir.path());
+        assert_eq!(size.files, 1);
+        assert!(measure(&dir.path().join("link")).is_symbolic_link);
     }
 }

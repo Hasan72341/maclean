@@ -1,8 +1,10 @@
 use crate::artifact::{Artifact, ArtifactBuilder};
 use crate::date::Date;
+use crate::fastwalk;
 use crate::models::Risk;
 use crate::process_runner;
 use crate::safety::standardized;
+use rayon::prelude::*;
 use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -274,95 +276,197 @@ impl Default for ProjectScanOptions<'static> {
     }
 }
 
-pub fn scan(options: ProjectScanOptions<'_>) -> Vec<Artifact> {
+pub fn scan(mut options: ProjectScanOptions<'_>) -> Vec<Artifact> {
     let recent_cutoff = Date::now().adding_days(-std::cmp::max(0, options.recent_days));
-    let cancelled = || options.is_cancelled.map(|probe| probe()).unwrap_or(false);
-    let mut progress = options.progress;
-    let mut visited: HashSet<(u64, u64)> = HashSet::new();
-    let mut results: Vec<Artifact> = Vec::new();
-    let mut stack: Vec<(PathBuf, i64)> = Vec::new();
-
     let roots = options
         .roots
         .clone()
         .unwrap_or_else(|| default_roots(&options.home));
-    for root in roots.iter().rev() {
-        stack.push((PathBuf::from(standardized(&root.to_string_lossy())), 0));
-    }
-
-    while let Some((dir, depth)) = stack.pop() {
-        if cancelled() {
-            break;
-        }
-        let identity = match fs::symlink_metadata(&dir) {
-            Ok(metadata) => Some((metadata.dev(), metadata.ino())),
-            Err(_) => None,
-        };
-        let Some(identity) = identity else { continue };
-        if !visited.insert(identity) {
+    let mut roots: Vec<PathBuf> = roots
+        .iter()
+        .map(|root| PathBuf::from(standardized(&root.to_string_lossy())))
+        .collect();
+    roots.sort();
+    roots.dedup();
+    let mut unique: Vec<PathBuf> = Vec::new();
+    let mut identities: HashSet<(u64, u64)> = HashSet::new();
+    for root in roots {
+        let nested = unique.iter().any(|kept| {
+            root == *kept || root.starts_with(format!("{}/", kept.to_string_lossy()))
+        });
+        if nested {
             continue;
         }
-        if let Some(callback) = progress.as_mut() {
-            (*callback)(&dir.to_string_lossy(), results.len());
-        }
-
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(_) => continue,
-        };
-        let entry_paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
-        let siblings: HashSet<String> = entry_paths
-            .iter()
-            .filter_map(|path| path.file_name())
-            .map(|name| name.to_string_lossy().into_owned())
-            .collect();
-
-        let mut children: Vec<PathBuf> = Vec::new();
-        for entry in &entry_paths {
-            let metadata = match fs::symlink_metadata(entry) {
-                Ok(metadata) => metadata,
-                Err(_) => continue,
-            };
-            if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        if let Ok(metadata) = fs::metadata(&root) {
+            if !identities.insert((metadata.dev(), metadata.ino())) {
                 continue;
             }
-            let name = entry
-                .file_name()
-                .map(|value| value.to_string_lossy().into_owned())
-                .unwrap_or_default();
+        }
+        unique.push(root);
+    }
 
-            if is_known_name(&name) {
-                if let Some(kind) = match_kind(&name, entry, &siblings) {
+    let mut progress = options.progress.take();
+    let context = ScanContext {
+        recent_cutoff,
+        min_bytes: options.min_bytes,
+        max_depth: options.max_depth,
+        git: options.git.as_deref(),
+    };
+
+    let mut results: Vec<Artifact> = Vec::new();
+    if progress.is_some() || options.is_cancelled.is_some() {
+        let mut visited: HashSet<(u64, u64)> = HashSet::new();
+        for root in &unique {
+            scan_directory_sequential(
+                &context,
+                root,
+                0,
+                &mut results,
+                &mut visited,
+                &mut progress,
+            );
+            if options.is_cancelled.map(|probe| probe()).unwrap_or(false) {
+                break;
+            }
+        }
+    } else {
+        let collected: Vec<Vec<Artifact>> = unique
+            .par_iter()
+            .map(|root| scan_directory(&context, root, 0))
+            .collect();
+        for mut found in collected {
+            results.append(&mut found);
+        }
+    }
+
+    let mut seen_paths: HashSet<String> = HashSet::new();
+    results.retain(|artifact| seen_paths.insert(artifact.path.clone()));
+    results.sort_by(|lhs, rhs| {
+        rhs.bytes
+            .cmp(&lhs.bytes)
+            .then_with(|| lhs.path.cmp(&rhs.path))
+    });
+    results
+}
+
+struct ScanContext<'a> {
+    recent_cutoff: Date,
+    min_bytes: i64,
+    max_depth: i64,
+    git: Option<&'a str>,
+}
+
+fn scan_directory(context: &ScanContext<'_>, dir: &Path, depth: i64) -> Vec<Artifact> {
+    let entries = fastwalk::read_dir(dir);
+    let siblings: HashSet<String> = entries.iter().map(|entry| entry.name.clone()).collect();
+    let mut results: Vec<Artifact> = Vec::new();
+    let mut children: Vec<PathBuf> = Vec::new();
+
+    for entry in &entries {
+        if entry.is_symlink {
+            continue;
+        }
+        if entry.is_dir {
+            let path = dir.join(&entry.name);
+            if is_known_name(&entry.name) {
+                if let Some(kind) = match_kind(&entry.name, &path, &siblings) {
                     if let Some(artifact) = evaluate(
-                        entry,
-                        &dir,
+                        &path,
+                        dir,
                         kind,
                         &siblings,
-                        recent_cutoff,
-                        options.min_bytes,
-                        options.git.as_deref(),
+                        context.recent_cutoff,
+                        context.min_bytes,
+                        context.git,
                     ) {
                         results.push(artifact);
                     }
-                    continue; // never descend into build output
+                    continue;
                 }
             }
-
-            if name.starts_with('.') || name == "Library" || is_package(entry) {
+            if entry.name.starts_with('.')
+                || entry.name == "Library"
+                || is_package(&path)
+            {
                 continue;
             }
-            if depth < options.max_depth {
-                children.push(entry.clone());
+            if depth < context.max_depth {
+                children.push(path);
             }
-        }
-
-        for child in children.into_iter().rev() {
-            stack.push((child, depth + 1));
+            continue;
         }
     }
 
-    results.sort_by_key(|item| std::cmp::Reverse(item.bytes));
+    let collected: Vec<Vec<Artifact>> = children
+        .par_iter()
+        .map(|child| scan_directory(context, child, depth + 1))
+        .collect();
+    for mut found in collected {
+        results.append(&mut found);
+    }
     results
+}
+
+fn scan_directory_sequential(
+    context: &ScanContext<'_>,
+    dir: &Path,
+    depth: i64,
+    results: &mut Vec<Artifact>,
+    visited: &mut HashSet<(u64, u64)>,
+    progress: &mut Option<&mut ProgressCallback<'_>>,
+) {
+    if let Some(callback) = progress.as_mut() {
+        (*callback)(&dir.to_string_lossy(), results.len());
+    }
+    let identity = match fs::symlink_metadata(dir) {
+        Ok(metadata) => Some((metadata.dev(), metadata.ino())),
+        Err(_) => None,
+    };
+    if let Some(identity) = identity {
+        if !visited.insert(identity) {
+            return;
+        }
+    }
+
+    let entries = fastwalk::read_dir(dir);
+    let siblings: HashSet<String> = entries.iter().map(|entry| entry.name.clone()).collect();
+    let mut children: Vec<PathBuf> = Vec::new();
+    for entry in &entries {
+        if entry.is_symlink {
+            continue;
+        }
+        if entry.is_dir {
+            let path = dir.join(&entry.name);
+            if is_known_name(&entry.name) {
+                if let Some(kind) = match_kind(&entry.name, &path, &siblings) {
+                    if let Some(artifact) = evaluate(
+                        &path,
+                        dir,
+                        kind,
+                        &siblings,
+                        context.recent_cutoff,
+                        context.min_bytes,
+                        context.git,
+                    ) {
+                        results.push(artifact);
+                    }
+                    continue;
+                }
+            }
+            if entry.name.starts_with('.')
+                || entry.name == "Library"
+                || is_package(&path)
+            {
+                continue;
+            }
+            if depth < context.max_depth {
+                children.push(path);
+            }
+        }
+    }
+    for child in children {
+        scan_directory_sequential(context, &child, depth + 1, results, visited, progress);
+    }
 }
 
 fn match_kind(name: &str, folder: &Path, siblings: &HashSet<String>) -> Option<&'static Kind> {
