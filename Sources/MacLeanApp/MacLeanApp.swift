@@ -257,7 +257,35 @@ final class MacLeanAppDelegate: NSObject, NSApplicationDelegate {
                         window.close()
                     }
                 }
+            } else if SmokeTest.directory == nil {
+                askForFullDiskAccessIfNeeded()
             }
+        }
+    }
+
+    /// macOS never prompts for Full Disk Access by itself, so ask at launch
+    /// while it is missing, until the user grants it or opts out.
+    @MainActor
+    private func askForFullDiskAccessIfNeeded() {
+        let suppressKey = "fullDiskAccessPromptSuppressed"
+        guard !UserDefaults.standard.bool(forKey: suppressKey) else { return }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            let store = SettingsStore.shared
+            await store.checkAccess()
+            guard store.fullDiskAccessGranted != true else { return }
+            let alert = NSAlert()
+            alert.messageText = "MacLean needs Full Disk Access"
+            alert.informativeText = "Without it, scans skip Mail, Safari, Messages and other apps' data. You grant it once in System Settings; updates keep it."
+            alert.addButton(withTitle: "Open Full Disk Access")
+            alert.addButton(withTitle: "Not Now")
+            alert.showsSuppressionButton = true
+            alert.suppressionButton?.title = "Don't ask again"
+            let response = alert.runModal()
+            if alert.suppressionButton?.state == .on { UserDefaults.standard.set(true, forKey: suppressKey) }
+            guard response == .alertFirstButtonReturn else { return }
+            Navigator.shared.go(.settings, .settings(.fullDiskAccess))
+            SystemPane.privacy(.fullDiskAccess).open()
         }
     }
 
