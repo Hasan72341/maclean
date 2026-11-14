@@ -527,6 +527,7 @@ dependencies = [
 name = "maclean-core"
 version = "0.3.7"
 dependencies = [
+ "cc",
  "libc",
  "plist",
  "rayon",

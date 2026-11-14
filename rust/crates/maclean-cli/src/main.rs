@@ -22,6 +22,7 @@ use maclean_core::duplicates::{self, DuplicateGroup, SimilarImageGroup};
 use maclean_core::json;
 use maclean_core::leftovers;
 use maclean_core::lens_archive;
+use maclean_core::lens_cache::CacheOutcome;
 use maclean_core::lens_tree::{self, LensOptions, LensProgress};
 use maclean_core::mail_scanner;
 use maclean_core::mail_trash;
@@ -71,7 +72,8 @@ struct ParsedArgs {
     positionals: Vec<String>,
 }
 
-const VALUE_FLAGS: [&str; 25] = [
+const VALUE_FLAGS: [&str; 26] = [
+    "--cache-dir",
     "--category",
     "--categories",
     "--min-size",
@@ -1626,6 +1628,19 @@ fn render_lens(
 }
 
 fn lens_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    if let Some(directory) = args.last_value("--cache-dir") {
+        std::env::set_var("MACLEAN_LENS_CACHE", directory);
+    }
+    if args.has("--clear-cache") {
+        let removed = lens_archive::clear();
+        println!(
+            "Cleared {} lens snapshot(s) from {}.",
+            removed,
+            lens_archive::directory().display()
+        );
+        return Ok(0);
+    }
+
     let home = home_directory();
     let root = args
         .positionals
@@ -1701,7 +1716,128 @@ fn lens_command(args: &ParsedArgs) -> Result<i32, CliError> {
         }));
     }
 
-    let result = lens_tree::scan(&root, &LensOptions::default(), &progress);
+    use maclean_core::lens_cache::{CacheReport, EventSource};
+
+    let options = LensOptions::default();
+    let root_text = maclean_core::safety::standardized(&root.to_string_lossy());
+    let events = maclean_core::lens_fsevents::FsEvents;
+    let verify = args.has("--verify-cache");
+    let use_cache = !args.has("--no-cache") || verify;
+    let full_load = verify || args.has("--archive") || args.has("--save");
+    // Flush first so events still held by the daemon are part of the marker
+    // rather than being replayed as new after a full scan.
+    let capture = |events: &maclean_core::lens_fsevents::FsEvents| {
+        events.flush(Path::new(&root_text));
+        events.journal(Path::new(&root_text))
+    };
+
+    let mut cache_report: Option<CacheReport> = None;
+    let mut served_from_cache = false;
+    let mut snapshot_ready = false;
+    let mut result = if use_cache {
+        let (report, cached) = maclean_core::lens_cache::load(
+            &events,
+            &maclean_core::lens_cache::LoadRequest {
+                root: &root_text,
+                options: &options,
+                depth,
+                full: full_load,
+            },
+            &progress,
+            8,
+        );
+        cache_report = Some(report);
+        match cached.filter(|result| !result.cancelled) {
+            Some(cached) => {
+                served_from_cache = true;
+                snapshot_ready = true;
+                cached
+            }
+            None => {
+                // Read the marker before the walk: changes made while it runs
+                // get later ids and are replayed by the next run.
+                let journal = capture(&events);
+                let fresh = lens_tree::scan(&root, &options, &progress);
+                if let Some(journal) = journal {
+                    if !fresh.cancelled {
+                        lens_archive::write_snapshot(&fresh, Date::now(), 8, &journal, &options);
+                        snapshot_ready = true;
+                    }
+                }
+                fresh
+            }
+        }
+    } else {
+        lens_tree::scan(&root, &options, &progress)
+    };
+
+    if verify {
+        let fresh = lens_tree::scan(&root, &options, &progress);
+        if served_from_cache {
+            if let Err(reason) = maclean_core::lens_cache::same_result(&result, &fresh) {
+                // Which member of a hard-link group carries the bytes depends
+                // on walk order in every version of this scan. If a second
+                // fresh scan disagrees with the first, that race is the cause,
+                // not the cache.
+                let again = lens_tree::scan(&root, &options, &progress);
+                if maclean_core::lens_cache::same_result(&fresh, &again).is_err() {
+                    eprintln!("cache verification: totals match; per-node bytes vary with hard-link order in this tree");
+                } else {
+                    stop.store(true, Ordering::Relaxed);
+                    for handle in handles.drain(..) {
+                        let _ = handle.join();
+                    }
+                    return Err(CliError::new(
+                        format!("cache verification failed: {}", reason),
+                        1,
+                    ));
+                }
+            }
+        } else if !snapshot_ready {
+            if let Some(journal) = capture(&events) {
+                if !fresh.cancelled {
+                    lens_archive::write_snapshot(&fresh, Date::now(), 8, &journal, &options);
+                    snapshot_ready = true;
+                }
+            }
+        }
+        let state = match cache_report.as_ref() {
+            Some(report) => match report.outcome {
+                CacheOutcome::Hit => "hit, identical".to_string(),
+                CacheOutcome::Refresh => format!(
+                    "refreshed {} director{}, identical",
+                    report.rescanned,
+                    if report.rescanned == 1 { "y" } else { "ies" }
+                ),
+                CacheOutcome::Miss => format!(
+                    "miss ({})",
+                    report.reason.map(|reason| reason.text()).unwrap_or("unknown")
+                ),
+            },
+            None => "miss (volume journal unavailable)".to_string(),
+        };
+        eprintln!("cache verification: {}", state);
+        result = fresh;
+    }
+    if let Some(report) = &cache_report {
+        if !verify && report.outcome == CacheOutcome::Miss {
+            eprintln!(
+                "lens cache: full scan ({})",
+                report.reason.map(|reason| reason.text()).unwrap_or("unknown")
+            );
+        } else if !verify && report.outcome == CacheOutcome::Refresh {
+            eprintln!(
+                "lens cache: refreshed {} director{}",
+                report.rescanned,
+                if report.rescanned == 1 { "y" } else { "ies" }
+            );
+            if std::env::var_os("MACLEAN_LENS_DEBUG").is_some() {
+                for path in &report.rescanned_roots {
+                    eprintln!("lens cache:   {}", path);
+                }
+            }
+        }
+    }
     stop.store(true, Ordering::Relaxed);
     for handle in handles {
         let _ = handle.join();
@@ -1744,24 +1880,30 @@ fn lens_command(args: &ParsedArgs) -> Result<i32, CliError> {
 
     if args.has("--save") {
         let started = Instant::now();
-        if let Some(url) = lens_archive::write(&result, Date::now(), 8) {
+        let saved = if snapshot_ready {
+            Some(lens_archive::file_for(&root_text))
+        } else if let Some(journal) = capture(&events) {
+            lens_archive::write_snapshot(&result, Date::now(), 8, &journal, &options)
+        } else {
+            lens_archive::write(&result, Date::now(), 8)
+        };
+        if let Some(url) = saved {
             let size = std::fs::metadata(&url).map(|value| value.len()).unwrap_or(0);
             let written = started.elapsed().as_secs_f64();
             let read_started = Instant::now();
             let loaded = lens_archive::read(&url);
             let read_seconds = read_started.elapsed().as_secs_f64();
+            let items = lens_archive::header_at(&url)
+                .map(|header| header.items)
+                .unwrap_or(0);
             let same = loaded
                 .as_ref()
-                .map(|(header, loaded_result)| {
+                .map(|loaded_result| {
                     loaded_result.root.bytes == result.root.bytes
                         && loaded_result.root.files == result.root.files
-                        && header.items > 0
+                        && items > 0
                 })
                 .unwrap_or(false);
-            let items = loaded
-                .as_ref()
-                .map(|(header, _)| header.items)
-                .unwrap_or(0);
             eprintln!(
                 "saved map: {} · {} items · write {:.2} s · read {:.2} s · round-trip {}",
                 human_bytes(size as i64),
@@ -3920,6 +4062,7 @@ USAGE
   maclean duplicates [--path <dir>]... [--min-size <MB>] [--similar-images]
                      [--include-caution] [--apply --yes] [--permanent] [--json]
   maclean lens [path] [--depth <n>] [--top <n>] [--json]
+               [--no-cache] [--cache-dir <dir>] [--clear-cache] [--verify-cache]
   maclean mail [--trash] [--apply --yes] [--permanent] [--include-caution] [--force] [--json]
   maclean permissions [--json]
   maclean permissions --reset <service> --bundle <bundle> --apply --yes

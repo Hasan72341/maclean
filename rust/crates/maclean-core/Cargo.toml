@@ -15,5 +15,8 @@ regex = { workspace = true }
 rusqlite = { workspace = true }
 ureq = { workspace = true }
 
+[build-dependencies]
+cc = { workspace = true }
+
 [dev-dependencies]
 tempfile = { workspace = true }
