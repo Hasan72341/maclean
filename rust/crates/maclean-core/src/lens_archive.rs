@@ -1,7 +1,9 @@
 use crate::date::Date;
-use crate::lens_tree::{LensFile, LensItem, LensKind, LensResult};
+use crate::lens_cache::Journal;
+use crate::lens_tree::{LensFile, LensItem, LensKind, LensOptions, LensResult};
 use sha2::{Digest, Sha256};
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -21,11 +23,17 @@ pub struct Header {
     pub unreadable_samples: Vec<String>,
     pub largest: Vec<LensFile>,
     pub items: i64,
+    /// The limits the map was folded with. A different shape cannot be served.
+    pub options: LensOptions,
+    /// Journal point captured before the scan that produced this map.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub journal: Option<Journal>,
 }
 
 const MAGIC: [u8; 4] = [b'M', b'L', b'N', b'S'];
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 const REFERENCE_OFFSET: f64 = 978_307_200.0;
+const MAX_HEADER: usize = 64 * 1024 * 1024;
 
 pub fn directory() -> PathBuf {
     if let Ok(custom) = std::env::var("MACLEAN_LENS_CACHE") {
@@ -52,12 +60,23 @@ fn put_u32(buffer: &mut Vec<u8>, value: u32) {
     buffer.extend_from_slice(&value.to_le_bytes());
 }
 
-fn put_u64(buffer: &mut Vec<u8>, value: u64) {
+fn put_i64(buffer: &mut Vec<u8>, value: i64) {
     buffer.extend_from_slice(&value.to_le_bytes());
 }
 
-fn put_i64(buffer: &mut Vec<u8>, value: i64) {
-    buffer.extend_from_slice(&value.to_le_bytes());
+fn encode_kinds(item: &LensItem, buffer: &mut Vec<u8>) {
+    let mut mask = 0u8;
+    for index in 0..LensKind::ALL.len() {
+        if item.kind_bytes.get(index).copied().unwrap_or(0) != 0 {
+            mask |= 1 << index;
+        }
+    }
+    buffer.push(mask);
+    for index in 0..LensKind::ALL.len() {
+        if mask & (1 << index) != 0 {
+            put_i64(buffer, item.kind_bytes[index]);
+        }
+    }
 }
 
 fn encode_item(item: &LensItem, buffer: &mut Vec<u8>, count: &mut i64) {
@@ -87,20 +106,20 @@ fn encode_item(item: &LensItem, buffer: &mut Vec<u8>, count: &mut i64) {
     put_i64(buffer, item.bytes);
     put_u32(buffer, item.files.clamp(0, u32::MAX as i64) as u32);
     put_u32(buffer, item.folders.clamp(0, u32::MAX as i64) as u32);
-    let modified = item
-        .modified
-        .map(|date| date.secs as f64 + date.nanos as f64 / 1_000_000_000.0)
-        .unwrap_or(f64::NAN);
-    put_u64(buffer, modified.to_bits());
+    match item.modified {
+        Some(date) => {
+            put_i64(buffer, date.secs);
+            put_u32(buffer, date.nanos);
+        }
+        None => {
+            put_i64(buffer, i64::MIN);
+            put_u32(buffer, 0);
+        }
+    }
     put_u32(buffer, item.unreadable.clamp(0, u32::MAX as i64) as u32);
     put_u32(buffer, item.aggregate_count.min(u32::MAX as usize) as u32);
     if has_kinds {
-        for kind in LensKind::ALL {
-            put_i64(
-                buffer,
-                *item.kind_bytes.get(kind.raw_value()).unwrap_or(&0),
-            );
-        }
+        encode_kinds(item, buffer);
     }
     put_u32(buffer, item.children.len().min(u32::MAX as usize) as u32);
     for child in &item.children {
@@ -108,11 +127,14 @@ fn encode_item(item: &LensItem, buffer: &mut Vec<u8>, count: &mut i64) {
     }
 }
 
-pub fn encode(result: &LensResult, scanned: Date) -> (Option<Vec<u8>>, PathBuf) {
-    let mut body: Vec<u8> = Vec::with_capacity(1 << 20);
-    let mut count = 0i64;
-    encode_item(&result.root, &mut body, &mut count);
-    let header = Header {
+fn header_of(
+    result: &LensResult,
+    scanned: Date,
+    items: i64,
+    journal: Option<Journal>,
+    options: &LensOptions,
+) -> Header {
+    Header {
         root: result.root.path.clone(),
         scanned: scanned.secs as f64 + scanned.nanos as f64 / 1_000_000_000.0 - REFERENCE_OFFSET,
         duration: result.duration,
@@ -123,19 +145,38 @@ pub fn encode(result: &LensResult, scanned: Date) -> (Option<Vec<u8>>, PathBuf) 
         volume_available: result.volume_available,
         unreadable_samples: result.unreadable_samples.clone(),
         largest: result.largest.clone(),
-        items: count,
-    };
-    let url = file_for(&result.root.path);
-    let Ok(json) = serde_json::to_vec(&header) else {
-        return (None, url);
-    };
+        items,
+        options: options.clone(),
+        journal,
+    }
+}
+
+fn encode_with(
+    result: &LensResult,
+    scanned: Date,
+    journal: Option<Journal>,
+    options: &LensOptions,
+) -> Option<Vec<u8>> {
+    let mut body: Vec<u8> = Vec::with_capacity(1 << 20);
+    let mut count = 0i64;
+    encode_item(&result.root, &mut body, &mut count);
+    let header = header_of(result, scanned, count, journal, options);
+    let json = serde_json::to_vec(&header).ok()?;
     let mut out = Vec::with_capacity(9 + json.len() + body.len());
     out.extend_from_slice(&MAGIC);
     out.push(VERSION);
     out.extend_from_slice(&(json.len() as u32).to_le_bytes());
     out.extend_from_slice(&json);
     out.extend_from_slice(&body);
-    (Some(out), url)
+    Some(out)
+}
+
+pub fn encode(result: &LensResult, scanned: Date) -> (Option<Vec<u8>>, PathBuf) {
+    let options = LensOptions::default();
+    (
+        encode_with(result, scanned, None, &options),
+        file_for(&result.root.path),
+    )
 }
 
 pub fn store(data: &[u8], url: &Path, keep: usize) -> Option<PathBuf> {
@@ -151,6 +192,19 @@ pub fn store(data: &[u8], url: &Path, keep: usize) -> Option<PathBuf> {
 pub fn write(result: &LensResult, scanned: Date, keep: usize) -> Option<PathBuf> {
     let (data, url) = encode(result, scanned);
     store(&data?, &url, keep)
+}
+
+/// Writes a snapshot that a later run may serve, tied to the journal point
+/// captured at the start of this run.
+pub fn write_snapshot(
+    result: &LensResult,
+    scanned: Date,
+    keep: usize,
+    journal: &Journal,
+    options: &LensOptions,
+) -> Option<PathBuf> {
+    let data = encode_with(result, scanned, Some(journal.clone()), options)?;
+    store(&data, &file_for(&result.root.path), keep)
 }
 
 struct Reader<'a> {
@@ -188,16 +242,6 @@ impl Reader<'_> {
         Some(u32::from_le_bytes(bytes))
     }
 
-    fn take_u64(&mut self) -> Option<u64> {
-        if self.offset + 8 > self.data.len() {
-            return None;
-        }
-        let mut bytes = [0u8; 8];
-        bytes.copy_from_slice(&self.data[self.offset..self.offset + 8]);
-        self.offset += 8;
-        Some(u64::from_le_bytes(bytes))
-    }
-
     fn take_i64(&mut self) -> Option<i64> {
         if self.offset + 8 > self.data.len() {
             return None;
@@ -208,29 +252,68 @@ impl Reader<'_> {
         Some(i64::from_le_bytes(bytes))
     }
 
-    fn item(&mut self, path: Option<&str>, parent_path: &str) -> Option<LensItem> {
-        let flags = self.take_u8()?;
-        let kind = LensKind::from_raw(self.take_u8()? as usize);
-        let name_length = self.take_u16()? as usize;
-        if self.offset + name_length > self.data.len() {
+    fn take_name(&mut self) -> Option<String> {
+        let length = self.take_u16()? as usize;
+        if self.offset + length > self.data.len() {
             return None;
         }
-        let name = String::from_utf8_lossy(&self.data[self.offset..self.offset + name_length])
-            .into_owned();
-        self.offset += name_length;
+        let name =
+            String::from_utf8_lossy(&self.data[self.offset..self.offset + length]).into_owned();
+        self.offset += length;
+        Some(name)
+    }
+
+    fn take_kinds(&mut self) -> Option<Vec<i64>> {
+        let mask = self.take_u8()?;
+        let mut kinds = vec![0i64; LensKind::ALL.len()];
+        for (index, value) in kinds.iter_mut().enumerate() {
+            if mask & (1 << index) != 0 {
+                *value = self.take_i64()?;
+            }
+        }
+        Some(kinds)
+    }
+
+    fn skip_children(&mut self, count: u32) -> Option<()> {
+        for _ in 0..count {
+            let flags = self.take_u8()?;
+            self.take_u8()?;
+            self.take_name()?;
+            self.take_i64()?;
+            self.take_u32()?;
+            self.take_u32()?;
+            self.take_i64()?;
+            self.take_u32()?;
+            self.take_u32()?;
+            self.take_u32()?;
+            if flags & 8 != 0 {
+                self.take_kinds()?;
+            }
+            let children = self.take_u32()?;
+            self.skip_children(children)?;
+        }
+        Some(())
+    }
+
+    /// Reads one node. `remaining` is how many more levels are wanted; zero
+    /// skips the children without building them.
+    fn item(&mut self, path: Option<&str>, parent_path: &str, remaining: i64) -> Option<LensItem> {
+        let flags = self.take_u8()?;
+        let kind = LensKind::from_raw(self.take_u8()? as usize);
+        let name = self.take_name()?;
         let bytes = self.take_i64()?;
         let files = self.take_u32()? as i64;
         let folders = self.take_u32()? as i64;
-        let modified_bits = self.take_u64()?;
+        let modified_secs = self.take_i64()?;
+        let modified_nanos = self.take_u32()?;
         let unreadable = self.take_u32()? as i64;
         let aggregate_count = self.take_u32()? as usize;
-        let mut kind_bytes = Vec::new();
-        if flags & 8 != 0 {
-            for _ in LensKind::ALL {
-                kind_bytes.push(self.take_i64()?);
-            }
-        }
-        let child_count = self.take_u32()? as usize;
+        let kind_bytes = if flags & 8 != 0 {
+            self.take_kinds()?
+        } else {
+            Vec::new()
+        };
+        let child_count = self.take_u32()?;
         let is_aggregate = flags & 4 != 0;
         let own_path = match path {
             Some(path) => path.to_string(),
@@ -244,11 +327,23 @@ impl Reader<'_> {
                 }
             }
         };
-        let mut children = Vec::with_capacity(child_count);
-        for _ in 0..child_count {
-            children.push(self.item(None, &own_path)?);
+        let mut children = Vec::new();
+        if remaining <= 0 {
+            self.skip_children(child_count)?;
+        } else {
+            children.reserve(child_count as usize);
+            for _ in 0..child_count {
+                children.push(self.item(None, &own_path, remaining - 1)?);
+            }
         }
-        let modified = f64::from_bits(modified_bits);
+        let modified = if modified_secs == i64::MIN {
+            None
+        } else {
+            Some(Date {
+                secs: modified_secs,
+                nanos: modified_nanos.min(999_999_999),
+            })
+        };
         Some(LensItem {
             path: own_path,
             name,
@@ -260,16 +355,7 @@ impl Reader<'_> {
             bytes,
             files,
             folders,
-            modified: if modified.is_nan() {
-                None
-            } else {
-                let secs = modified.floor();
-                let nanos = ((modified - secs) * 1_000_000_000.0).round() as u32;
-                Some(Date {
-                    secs: secs as i64,
-                    nanos: nanos.min(999_999_999),
-                })
-            },
+            modified,
             children,
             kind_bytes,
             unreadable,
@@ -278,15 +364,24 @@ impl Reader<'_> {
 }
 
 pub fn header_at(url: &Path) -> Option<Header> {
-    let data = fs::read(url).ok()?;
-    if data.len() < 9 || data[..4] != MAGIC || data[4] != VERSION {
+    let mut file = File::open(url).ok()?;
+    let header = read_header(&mut file)?;
+    Some(header)
+}
+
+fn read_header(file: &mut File) -> Option<Header> {
+    let mut prefix = [0u8; 9];
+    file.read_exact(&mut prefix).ok()?;
+    if prefix[..4] != MAGIC || prefix[4] != VERSION {
         return None;
     }
-    let length = u32::from_le_bytes([data[5], data[6], data[7], data[8]]) as usize;
-    if data.len() < 9 + length {
+    let length = u32::from_le_bytes([prefix[5], prefix[6], prefix[7], prefix[8]]) as usize;
+    if length > MAX_HEADER {
         return None;
     }
-    serde_json::from_slice(&data[9..9 + length]).ok()
+    let mut json = vec![0u8; length];
+    file.read_exact(&mut json).ok()?;
+    serde_json::from_slice(&json).ok()
 }
 
 pub fn saved() -> Vec<(PathBuf, Header)> {
@@ -310,13 +405,16 @@ pub fn saved() -> Vec<(PathBuf, Header)> {
     out
 }
 
-pub fn read(url: &Path) -> Option<(Header, LensResult)> {
+/// Loads a map, keeping at most `depth` levels of children. Reading deeper
+/// nodes would cost memory the caller never renders; they stay on disk and are
+/// read on demand by a later deeper request.
+pub fn read_depth(url: &Path, depth: i64) -> Option<LensResult> {
     let data = fs::read(url).ok()?;
     if data.len() < 9 || data[..4] != MAGIC || data[4] != VERSION {
         return None;
     }
     let length = u32::from_le_bytes([data[5], data[6], data[7], data[8]]) as usize;
-    if data.len() < 9 + length {
+    if length > MAX_HEADER || data.len() < 9 + length {
         return None;
     }
     let header: Header = serde_json::from_slice(&data[9..9 + length]).ok()?;
@@ -324,23 +422,43 @@ pub fn read(url: &Path) -> Option<(Header, LensResult)> {
         data: &data,
         offset: 9 + length,
     };
-    let root = reader.item(Some(&header.root), "")?;
-    Some((
-        header.clone(),
-        LensResult {
-            root,
-            largest: header.largest,
-            duration: header.duration,
-            unreadable_samples: header.unreadable_samples,
-            cancelled: false,
-            volume_total: header.volume_total,
-            volume_available: header.volume_available,
-        },
-    ))
+    let root = reader.item(Some(&header.root), "", depth)?;
+    Some(LensResult {
+        root,
+        largest: header.largest,
+        duration: header.duration,
+        unreadable_samples: header.unreadable_samples,
+        cancelled: false,
+        volume_total: header.volume_total,
+        volume_available: header.volume_available,
+    })
+}
+
+pub fn read(url: &Path) -> Option<LensResult> {
+    read_depth(url, i64::MAX)
 }
 
 pub fn delete(root: &str) {
     let _ = fs::remove_file(file_for(root));
+}
+
+/// Removes every lens snapshot in the cache directory. Returns how many files
+/// were deleted.
+pub fn clear() -> usize {
+    let directory = directory();
+    let Ok(entries) = fs::read_dir(&directory) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_snapshot = path.extension().map(|value| value == "mlens").unwrap_or(false);
+        let is_marker = path.to_string_lossy().ends_with(".mlens.marker");
+        if (is_snapshot || is_marker) && fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 pub fn prune(keep: usize) {

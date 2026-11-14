@@ -390,7 +390,8 @@ impl LensProgress {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LensOptions {
     pub keep_file_bytes: i64,
     pub keep_top_files: usize,
@@ -399,6 +400,118 @@ pub struct LensOptions {
     pub largest_min_bytes: i64,
     pub largest_count: usize,
     pub cross_volumes: bool,
+}
+
+fn in_subtree(path: &str, ancestor: &str) -> bool {
+    if path == ancestor {
+        return true;
+    }
+    if ancestor == "/" {
+        return path.starts_with('/');
+    }
+    path.starts_with(&format!("{}/", ancestor))
+}
+
+/// The directories the journal says changed, reduced so a deep change covers
+/// its descendants and a change outside the root is ignored.
+#[derive(Clone, Debug, Default)]
+pub struct RefreshPlan {
+    entries: Vec<(String, bool)>,
+    full: bool,
+}
+
+impl RefreshPlan {
+    pub fn from_changes(root: &str, changes: &[crate::lens_cache::Change]) -> RefreshPlan {
+        let resolved = std::fs::canonicalize(root)
+            .ok()
+            .map(|path| path.to_string_lossy().into_owned())
+            .filter(|path| path != root);
+        let mut entries: Vec<(String, bool)> = Vec::new();
+        for change in changes {
+            let mut path = change.path.trim_end_matches('/').to_string();
+            if let Some(resolved) = &resolved {
+                if let Some(rest) = path.strip_prefix(resolved) {
+                    path = format!("{}{}", root.trim_end_matches('/'), rest);
+                }
+            }
+            if path.is_empty() || !in_subtree(&path, root) {
+                continue;
+            }
+            match entries.iter_mut().find(|(existing, _)| *existing == path) {
+                Some(existing) => existing.1 |= change.deep,
+                None => entries.push((path, change.deep)),
+            }
+        }
+        let mut kept: Vec<(String, bool)> = Vec::new();
+        for (path, deep) in entries {
+            let covered = kept.iter().any(|(ancestor, ancestor_deep)| {
+                *ancestor_deep && path != *ancestor && in_subtree(&path, ancestor)
+            });
+            if !covered {
+                kept.push((path, deep));
+            }
+        }
+        kept.sort();
+        let full = kept.iter().any(|(path, _)| path == root);
+        RefreshPlan { entries: kept, full }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.full
+    }
+
+    pub fn rescan_roots(&self) -> Vec<&str> {
+        self.entries.iter().map(|(path, _)| path.as_str()).collect()
+    }
+
+    fn declares(&self, path: &str) -> bool {
+        self.entries.iter().any(|(entry, _)| entry == path)
+    }
+
+    fn declared_deep(&self, path: &str) -> Option<bool> {
+        self.entries
+            .iter()
+            .find(|(entry, _)| entry == path)
+            .map(|(_, deep)| *deep)
+    }
+
+    fn has_descendant(&self, path: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|(entry, _)| entry != path && in_subtree(entry, path))
+    }
+
+    /// Whether `path` itself, or something below it, was reported changed.
+    pub fn touches(&self, path: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|(entry, _)| in_subtree(path, entry))
+    }
+}
+
+/// One subdirectory of a walk, with the decision about reusing the cached
+/// result or walking it again. The cached node is owned so an untouched
+/// subtree can be moved into the new map instead of cloned, which keeps a
+/// refresh from holding two copies of the tree.
+struct PendingDir {
+    path: PathBuf,
+    name: String,
+    package: bool,
+    cached: Option<LensItem>,
+    force: bool,
+    reuse: bool,
+}
+
+/// Removes the cached node for `path` so it can be moved into the new map.
+fn take_cached(children: &mut Vec<LensItem>, path: &str) -> Option<LensItem> {
+    children
+        .iter()
+        .position(|child| child.path == path && !child.is_aggregate)
+        .map(|index| children.remove(index))
 }
 
 impl Default for LensOptions {
@@ -415,6 +528,7 @@ impl Default for LensOptions {
     }
 }
 
+#[derive(Clone)]
 pub struct LensResult {
     pub root: LensItem,
     pub largest: Vec<LensFile>,
@@ -618,7 +732,25 @@ impl Context<'_> {
             .unwrap_or_default()
     }
 
-    fn walk(&self, path: &Path, name: &str, is_package: bool) -> LensItem {
+    /// Walks one directory. `cached` is this directory's node from the stored
+    /// map (if any); subtrees the journal did not report are taken from it
+    /// verbatim instead of being read again. `force` means the journal only
+    /// proved "something in this subtree changed", so nothing below may be
+    /// reused.
+    fn walk(
+        &self,
+        path: &Path,
+        name: &str,
+        is_package: bool,
+        cached: Option<LensItem>,
+        plan: Option<&RefreshPlan>,
+        force: bool,
+    ) -> LensItem {
+        let mut cached_children = if force {
+            Vec::new()
+        } else {
+            cached.map(|item| item.children).unwrap_or_default()
+        };
         let path_text = path.to_string_lossy().into_owned();
         let own_kind = LensKind::classify(name, is_package);
         let mut kind_bytes = vec![0i64; LensKind::ALL.len()];
@@ -667,7 +799,7 @@ impl Context<'_> {
         let mut file_items: Vec<LensItem> = Vec::new();
         let mut small: Vec<SmallFile> = Vec::new();
         let mut folded = Folded::default();
-        let mut subdirs: Vec<(PathBuf, String, bool, (u64, u64))> = Vec::new();
+        let mut subdirs: Vec<PendingDir> = Vec::new();
         let mut bytes = 0i64;
         let mut file_count = 0i64;
         let mut newest: Option<Date> = None;
@@ -698,12 +830,23 @@ impl Context<'_> {
                     continue;
                 }
                 let package = is_package_name(&entry.name);
-                subdirs.push((
-                    PathBuf::from(&child_path),
-                    entry.name.clone(),
+                let cached_child = take_cached(&mut cached_children, &child_path);
+                let declared = !force && plan.is_some_and(|plan| plan.declares(&child_path));
+                let below = !force && plan.is_some_and(|plan| plan.has_descendant(&child_path));
+                let child_force = force
+                    || (declared
+                        && plan
+                            .and_then(|plan| plan.declared_deep(&child_path))
+                            .unwrap_or(false));
+                let reuse = !declared && !below && cached_child.is_some();
+                subdirs.push(PendingDir {
+                    path: PathBuf::from(&child_path),
+                    name: entry.name.clone(),
                     package,
-                    (entry.device, entry.inode),
-                ));
+                    cached: cached_child,
+                    force: child_force,
+                    reuse,
+                });
                 continue;
             }
             let mut size = entry.alloc_size;
@@ -765,20 +908,25 @@ impl Context<'_> {
         // a wide directory's entry list out of every child's stack frame.
         drop(entries);
 
+        let resolve = |pending: PendingDir| -> LensItem {
+            if pending.reuse {
+                if let Some(item) = pending.cached {
+                    return item;
+                }
+            }
+            self.walk(
+                &pending.path,
+                &pending.name,
+                pending.package,
+                pending.cached,
+                plan,
+                pending.force,
+            )
+        };
         let dir_items: Vec<LensItem> = if subdirs.len() > 1 {
-            subdirs
-                .par_iter()
-                .map(|(child_url, child_name, package, _)| {
-                    self.walk(child_url, child_name, *package)
-                })
-                .collect()
+            subdirs.into_par_iter().map(resolve).collect()
         } else {
-            subdirs
-                .iter()
-                .map(|(child_url, child_name, package, _)| {
-                    self.walk(child_url, child_name, *package)
-                })
-                .collect()
+            subdirs.into_iter().map(resolve).collect()
         };
 
         let mut files = file_count;
@@ -982,7 +1130,84 @@ pub fn scan(root: &Path, options: &LensOptions, progress: &LensProgress) -> Lens
         largest: Mutex::new(Vec::new()),
         unreadable: Mutex::new(Vec::new()),
     };
-    let item = context.walk(&root_url, &root_name, is_package_name(&root_name));
+    let item = context.walk(
+        &root_url,
+        &root_name,
+        is_package_name(&root_name),
+        None,
+        None,
+        false,
+    );
+    let (volume_total, volume_available) = volume_capacity(&root_url);
+    LensResult {
+        root: item,
+        largest: context.largest_files(),
+        duration: started.elapsed().as_secs_f64(),
+        unreadable_samples: context.unreadable_samples(),
+        cancelled: progress.is_cancelled(),
+        volume_total,
+        volume_available,
+    }
+}
+
+/// Re-walks the directories the journal reported and keeps every other
+/// subtree from `cached`, so the result equals a fresh scan without reading
+/// the whole tree.
+pub fn refresh(
+    root: &Path,
+    options: &LensOptions,
+    progress: &LensProgress,
+    cached: LensResult,
+    plan: &RefreshPlan,
+) -> LensResult {
+    let started = Instant::now();
+    let root_path = crate::safety::standardized(&root.to_string_lossy());
+    let root_url = PathBuf::from(&root_path);
+    let root_name = if root_path == "/" {
+        "Macintosh HD".to_string()
+    } else {
+        root_url
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_else(|| root_path.clone())
+    };
+    let device = std::fs::symlink_metadata(&root_url)
+        .map(|metadata| {
+            use std::os::unix::fs::MetadataExt;
+            metadata.dev()
+        })
+        .unwrap_or(0);
+    let seeded_largest: Vec<LensFile> = cached
+        .largest
+        .iter()
+        .filter(|file| !plan.touches(&file.path))
+        .filter(|file| std::fs::symlink_metadata(&file.path).is_ok())
+        .cloned()
+        .collect();
+    let seeded_unreadable: Vec<String> = cached
+        .unreadable_samples
+        .iter()
+        .filter(|path| !plan.touches(path) && Path::new(path).exists())
+        .cloned()
+        .collect();
+    let context = Context {
+        options,
+        progress,
+        root_path: root_path.clone(),
+        root_device: device,
+        visited: Mutex::new(HashSet::new()),
+        hard_links: Mutex::new(HashSet::new()),
+        largest: Mutex::new(seeded_largest),
+        unreadable: Mutex::new(seeded_unreadable),
+    };
+    let item = context.walk(
+        &root_url,
+        &root_name,
+        is_package_name(&root_name),
+        Some(cached.root),
+        Some(plan),
+        false,
+    );
     let (volume_total, volume_available) = volume_capacity(&root_url);
     LensResult {
         root: item,

@@ -155,6 +155,106 @@ fn archive_tree() -> (TempDir, lens_tree::LensResult) {
     (root, result)
 }
 
+fn refresh_with(cached: &lens_tree::LensResult, root: &Path, paths: &[&str]) -> lens_tree::LensResult {
+    let changes: Vec<maclean_core::lens_cache::Change> = paths
+        .iter()
+        .map(|path| maclean_core::lens_cache::Change {
+            path: path.to_string(),
+            deep: false,
+        })
+        .collect();
+    let plan = lens_tree::RefreshPlan::from_changes(&cached.root.path, &changes);
+    lens_tree::refresh(
+        root,
+        &LensOptions::default(),
+        &LensProgress::new(),
+        cached.clone(),
+        &plan,
+    )
+}
+
+#[test]
+fn refresh_matches_a_fresh_scan_after_every_kind_of_mutation() {
+    let root = make_root();
+    write(root.path(), "a/big.bin", 2_000_000);
+    write(root.path(), "a/b/small.txt", 5);
+    write(root.path(), "a/b/c/deep.txt", 900_000);
+    write(root.path(), "keep/x.txt", 400_000);
+    let mut cached = lens_tree::scan(root.path(), &LensOptions::default(), &LensProgress::new());
+    let root_text = cached.root.path.clone();
+
+    type Mutation<'a> = (&'a str, Box<dyn Fn() + 'a>, Vec<String>);
+    let steps: Vec<Mutation> = vec![
+        (
+            "create a file",
+            Box::new(|| write(root.path(), "a/new.bin", 300_000)),
+            vec![format!("{}/a/new.bin", root_text)],
+        ),
+        (
+            "append in place",
+            Box::new(|| {
+                use std::io::Write;
+                let mut file = fs::OpenOptions::new()
+                    .append(true)
+                    .open(root.path().join("a/big.bin"))
+                    .unwrap();
+                file.write_all(&[9u8; 500_000]).unwrap();
+            }),
+            vec![format!("{}/a/big.bin", root_text)],
+        ),
+        (
+            "delete a file",
+            Box::new(|| fs::remove_file(root.path().join("a/b/small.txt")).unwrap()),
+            vec![format!("{}/a/b/small.txt", root_text)],
+        ),
+        (
+            "rename a directory",
+            Box::new(|| {
+                fs::rename(root.path().join("keep"), root.path().join("renamed")).unwrap()
+            }),
+            vec![
+                format!("{}/keep", root_text),
+                format!("{}/renamed", root_text),
+            ],
+        ),
+        (
+            "move a directory in from outside",
+            Box::new(|| {
+                let outside = tempfile::tempdir().unwrap();
+                write(outside.path(), "inner/data.bin", 1_500_000);
+                fs::rename(outside.path().join("inner"), root.path().join("incoming")).unwrap();
+            }),
+            vec![format!("{}/incoming", root_text)],
+        ),
+        (
+            "change a file deep in the tree",
+            Box::new(|| write(root.path(), "a/b/c/deep.txt", 1_200_000)),
+            vec![format!("{}/a/b/c/deep.txt", root_text)],
+        ),
+        (
+            "replace a file by atomic rename",
+            Box::new(|| {
+                write(root.path(), "a/replacement.tmp", 2_500_000);
+                fs::rename(
+                    root.path().join("a/replacement.tmp"),
+                    root.path().join("a/big.bin"),
+                )
+                .unwrap();
+            }),
+            vec![format!("{}/a/big.bin", root_text)],
+        ),
+    ];
+
+    for (name, mutate, paths) in steps {
+        mutate();
+        let patched = refresh_with(&cached, root.path(), &paths.iter().map(|p| p.as_str()).collect::<Vec<_>>());
+        let fresh = lens_tree::scan(root.path(), &LensOptions::default(), &LensProgress::new());
+        maclean_core::lens_cache::same_result(&patched, &fresh)
+            .unwrap_or_else(|reason| panic!("{}: {}", name, reason));
+        cached = patched;
+    }
+}
+
 #[test]
 fn archive_round_trip_preserves_tree() {
     let (root, result) = archive_tree();
@@ -162,7 +262,8 @@ fn archive_round_trip_preserves_tree() {
     let data = data.expect("encoded");
     let file = root.path().join("map.mlens");
     fs::write(&file, data).unwrap();
-    let (header, loaded) = lens_archive::read(&file).expect("read");
+    let header = lens_archive::header_at(&file).expect("header");
+    let loaded = lens_archive::read(&file).expect("read");
     let back = &loaded.root;
     assert_eq!(back.path, result.root.path);
     assert_eq!(back.bytes, result.root.bytes);

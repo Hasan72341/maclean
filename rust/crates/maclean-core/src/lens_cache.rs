@@ -1,134 +1,257 @@
 //! Repeat-scan support for `maclean lens`.
 //!
-//! A scan stores the map it produced together with the volume's FSEvents
-//! history point it was taken at. On the next run the cache is reused only
-//! when the event source can prove that nothing on the volume changed since
-//! that point; anything else falls back to a full scan. That keeps the fast
-//! path exactly equal to a fresh scan by construction, which the hidden
-//! verify mode checks by running both.
+//! A scan stores the map it produced together with a point in the volume's
+//! FSEvents journal captured *before* the scan started. On the next run the
+//! journal is replayed from that point: no events means the stored map is
+//! served as-is, reported paths are rescanned and patched in, and a dropped or
+//! reset journal means a full scan. Because every uncertain case falls back to
+//! the walk, the cached answer stays exactly equal to a fresh one, which the
+//! hidden verify mode checks.
 
+use crate::date::Date;
 use crate::lens_archive;
-use crate::lens_tree::LensResult;
-use std::fs;
-use std::path::{Path, PathBuf};
+use crate::lens_tree::{LensOptions, LensProgress, LensResult, RefreshPlan};
+use std::path::Path;
+use std::time::Instant;
 
-/// Where a cached map came from. Written next to the archive so a stale or
-/// foreign map is never served.
+/// Identity of the FSEvents journal that covers a path. The UUID changes when
+/// the journal is discarded, so an event id from an old journal is never
+/// replayed against the new one.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct Marker {
-    pub root: String,
+pub struct Journal {
     pub device: u64,
-    pub volume_uuid: String,
-    /// Last FSEvents id on the volume before this scan started.
+    pub uuid: String,
+    /// Most recently generated event id, captured before the scan started.
     pub event_id: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    pub path: String,
+    /// The journal only proves that something inside this subtree changed.
+    pub deep: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    pub full: bool,
+    pub paths: Vec<Change>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryError {
+    Unavailable,
+    Dropped,
+    Timeout,
 }
 
 /// What the cache needs from the platform.
 pub trait EventSource {
-    /// Stable identity of the volume holding `path`, if it can be read.
-    fn volume_uuid(&self, path: &Path) -> Option<String>;
+    /// Lets the daemon hand over events it is still holding, so a marker taken
+    /// afterwards covers them.
+    fn flush(&self, path: &Path) {
+        let _ = path;
+    }
 
-    /// Last event id recorded on the volume before now. `None` means the
-    /// journal is unavailable or empty, which forces a full scan.
-    fn current_event_id(&self, path: &Path) -> Option<u64>;
+    /// Journal identity and the current event id for `path`, read before a
+    /// scan. `None` means no trustworthy journal, which forces a full scan.
+    fn journal(&self, path: &Path) -> Option<Journal>;
 
-    /// Paths that changed after `since`, or `None` when the history needed to
-    /// answer is no longer available.
-    fn changes_since(&self, path: &Path, since: u64) -> Option<Vec<String>>;
+    /// Paths that changed after `since`, with enough detail to decide whether
+    /// the whole subtree has to be walked again.
+    fn changes_since(&self, path: &Path, since: u64) -> Result<Changes, HistoryError>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CacheOutcome {
     /// The stored map was still valid and was served.
     Hit,
+    /// The stored map was patched with the reported changes and rewritten.
+    Refresh,
     /// No usable map: scan the tree.
     Miss,
 }
 
-/// Decides whether the stored map for `root` can be served.
-///
-/// Every uncertain case returns `Miss`, so the caller scans and the answer
-/// stays exact.
-pub fn lookup(
-    source: &dyn EventSource,
-    root: &str,
-    device: u64,
-) -> (CacheOutcome, Option<LensResult>) {
-    let marker_path = marker_path(root);
-    let archive = lens_archive::file_for(root);
-    let Ok(text) = fs::read_to_string(&marker_path) else {
-        return (CacheOutcome::Miss, None);
-    };
-    let Ok(marker) = serde_json::from_str::<Marker>(&text) else {
-        return (CacheOutcome::Miss, None);
-    };
-    if marker.root != root || marker.device != device || marker.event_id == 0 {
-        return (CacheOutcome::Miss, None);
-    }
-    let Some(uuid) = source.volume_uuid(Path::new(root)) else {
-        return (CacheOutcome::Miss, None);
-    };
-    if uuid != marker.volume_uuid {
-        return (CacheOutcome::Miss, None);
-    }
-    match source.changes_since(Path::new(root), marker.event_id) {
-        Some(changes) if changes.is_empty() => {
-            let Some((_, result)) = lens_archive::read(&archive) else {
-                return (CacheOutcome::Miss, None);
-            };
-            (CacheOutcome::Hit, Some(result))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MissReason {
+    NoSnapshot,
+    Corrupt,
+    ShapeChanged,
+    JournalUnavailable,
+    VolumeChanged,
+    MarkerMissing,
+    HistoryUnavailable,
+    HistoryDropped,
+    HistoryTimeout,
+    RootChanged,
+}
+
+impl MissReason {
+    pub fn text(self) -> &'static str {
+        match self {
+            MissReason::NoSnapshot => "no snapshot",
+            MissReason::Corrupt => "snapshot unreadable",
+            MissReason::ShapeChanged => "snapshot was taken with different limits",
+            MissReason::JournalUnavailable => "volume journal unavailable",
+            MissReason::VolumeChanged => "volume journal changed",
+            MissReason::MarkerMissing => "snapshot has no journal marker",
+            MissReason::HistoryUnavailable => "journal history unavailable",
+            MissReason::HistoryDropped => "journal dropped events",
+            MissReason::HistoryTimeout => "journal replay timed out",
+            MissReason::RootChanged => "scan root changed",
         }
-        _ => (CacheOutcome::Miss, None),
     }
 }
 
-/// Records the history point for a map that was just written.
-pub fn remember(source: &dyn EventSource, root: &str, device: u64) {
-    let Some(uuid) = source.volume_uuid(Path::new(root)) else {
-        return;
-    };
-    let Some(event_id) = source.current_event_id(Path::new(root)) else {
-        return;
-    };
-    if event_id == 0 {
-        return;
-    }
-    let marker = Marker {
-        root: root.to_string(),
-        device,
-        volume_uuid: uuid,
-        event_id,
-    };
-    let Ok(json) = serde_json::to_vec(&marker) else {
-        return;
-    };
-    let path = marker_path(root);
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let temporary = path.with_extension("tmp");
-    if fs::write(&temporary, json).is_ok() {
-        let _ = fs::rename(&temporary, &path);
+#[derive(Clone, Debug)]
+pub struct CacheReport {
+    pub outcome: CacheOutcome,
+    pub reason: Option<MissReason>,
+    /// Directories walked again after a journal replay.
+    pub rescanned: usize,
+    /// The paths those rescans were rooted at, for diagnostics.
+    pub rescanned_roots: Vec<String>,
+    /// Journal point to store with a rewritten snapshot. Captured after the
+    /// replay, so events the replay already accounted for are not replayed
+    /// again next time.
+    pub journal: Option<Journal>,
+    pub elapsed: f64,
+}
+
+impl CacheReport {
+    fn miss(reason: MissReason, started: Instant) -> CacheReport {
+        CacheReport {
+            outcome: CacheOutcome::Miss,
+            reason: Some(reason),
+            rescanned: 0,
+            rescanned_roots: Vec::new(),
+            journal: None,
+            elapsed: started.elapsed().as_secs_f64(),
+        }
     }
 }
 
-pub fn forget(root: &str) {
-    let _ = fs::remove_file(marker_path(root));
+pub struct LoadRequest<'a> {
+    pub root: &'a str,
+    pub options: &'a LensOptions,
+    /// Depth the caller will render. A hit reads only this many levels.
+    pub depth: i64,
+    /// Verify mode compares the whole map, so it needs every level.
+    pub full: bool,
 }
 
-fn marker_path(root: &str) -> PathBuf {
-    let archive = lens_archive::file_for(root);
-    archive.with_extension("mlens.marker")
-}
-
-/// Compares two scans: totals, file counts, folder counts, then every node's
-/// path, kind, child count and bytes, in order. Any difference is reported.
+/// Serves the stored map for `request.root`, patching in journal changes.
 ///
-/// Note that which member of a hard-link group carries the bytes depends on
-/// walk order in every version of this scan, so two scans of an unchanged tree
-/// can differ here. The verify mode re-scans to tell that apart from a cache
-/// that actually served the wrong tree.
+/// `journal` must have been captured before the scan that follows, so changes
+/// made during the run are replayed by the next one. Every uncertain case
+/// returns `Miss`, and the caller walks the tree.
+pub fn load(
+    source: &dyn EventSource,
+    request: &LoadRequest,
+    progress: &LensProgress,
+    keep: usize,
+) -> (CacheReport, Option<LensResult>) {
+    let started = Instant::now();
+    let url = lens_archive::file_for(request.root);
+    let Some(header) = lens_archive::header_at(&url) else {
+        return (CacheReport::miss(MissReason::NoSnapshot, started), None);
+    };
+    if header.root != request.root {
+        return (CacheReport::miss(MissReason::Corrupt, started), None);
+    }
+    if header.options != *request.options {
+        return (CacheReport::miss(MissReason::ShapeChanged, started), None);
+    }
+    let Some(marker) = header.journal.clone() else {
+        return (CacheReport::miss(MissReason::MarkerMissing, started), None);
+    };
+    source.flush(Path::new(request.root));
+    let Some(journal) = source.journal(Path::new(request.root)) else {
+        return (CacheReport::miss(MissReason::JournalUnavailable, started), None);
+    };
+    if marker.event_id == 0 || journal.event_id == 0 {
+        return (CacheReport::miss(MissReason::MarkerMissing, started), None);
+    }
+    if marker.uuid != journal.uuid || marker.device != journal.device {
+        return (CacheReport::miss(MissReason::VolumeChanged, started), None);
+    }
+
+    let changes = match source.changes_since(Path::new(request.root), marker.event_id) {
+        Ok(changes) => changes,
+        Err(HistoryError::Unavailable) => {
+            return (CacheReport::miss(MissReason::HistoryUnavailable, started), None)
+        }
+        Err(HistoryError::Dropped) => {
+            return (CacheReport::miss(MissReason::HistoryDropped, started), None)
+        }
+        Err(HistoryError::Timeout) => {
+            return (CacheReport::miss(MissReason::HistoryTimeout, started), None)
+        }
+    };
+    if changes.full {
+        return (CacheReport::miss(MissReason::RootChanged, started), None);
+    }
+    // The replay above flushed the journal, so an id read now covers every
+    // change the snapshot has just accounted for.
+    let refreshed_journal = source.journal(Path::new(request.root));
+    let plan = RefreshPlan::from_changes(request.root, &changes.paths);
+    if plan.is_full() {
+        return (CacheReport::miss(MissReason::RootChanged, started), None);
+    }
+
+    if plan.is_empty() {
+        let depth = if request.full { i64::MAX } else { request.depth };
+        let Some(mut result) = lens_archive::read_depth(&url, depth) else {
+            return (CacheReport::miss(MissReason::Corrupt, started), None);
+        };
+        // The summary line reports how long this run took, not the scan that
+        // first filled the cache.
+        result.duration = started.elapsed().as_secs_f64();
+        return (
+            CacheReport {
+                outcome: CacheOutcome::Hit,
+                reason: None,
+                rescanned: 0,
+                rescanned_roots: Vec::new(),
+                journal: None,
+                elapsed: started.elapsed().as_secs_f64(),
+            },
+            Some(result),
+        );
+    }
+
+    let Some(cached) = lens_archive::read(&url) else {
+        return (CacheReport::miss(MissReason::Corrupt, started), None);
+    };
+    let rescanned_roots: Vec<String> = plan
+        .rescan_roots()
+        .into_iter()
+        .map(|path| path.to_string())
+        .collect();
+    let rescanned = rescanned_roots.len();
+    let result =
+        crate::lens_tree::refresh(Path::new(request.root), request.options, progress, cached, &plan);
+    // The new marker was read after the replay and before this refresh, so
+    // changes made while the walk runs get a later id and are replayed next
+    // time, while the events just applied are not.
+    let stored_journal = refreshed_journal.clone().unwrap_or_else(|| journal.clone());
+    lens_archive::write_snapshot(&result, Date::now(), keep, &stored_journal, request.options);
+    (
+        CacheReport {
+            outcome: CacheOutcome::Refresh,
+            reason: None,
+            rescanned,
+            rescanned_roots,
+            journal: Some(stored_journal),
+            elapsed: started.elapsed().as_secs_f64(),
+        },
+        Some(result),
+    )
+}
+
+/// Compares the whole map: totals, every node's path, kind, flags, bytes,
+/// counts, timestamps and kind totals, then the largest-file list.
 pub fn same_result(left: &LensResult, right: &LensResult) -> Result<(), String> {
     if left.root.bytes != right.root.bytes {
         return Err(format!(
@@ -167,15 +290,33 @@ pub fn same_result(left: &LensResult, right: &LensResult) -> Result<(), String> 
     Ok(())
 }
 
-fn compare_items(left: &crate::lens_tree::LensItem, right: &crate::lens_tree::LensItem) -> Result<(), String> {
+fn compare_items(
+    left: &crate::lens_tree::LensItem,
+    right: &crate::lens_tree::LensItem,
+) -> Result<(), String> {
     if left.path != right.path {
         return Err(format!("path differs: {} vs {}", left.path, right.path));
     }
-    if left.bytes != right.bytes || left.files != right.files || left.is_directory != right.is_directory {
+    if left.bytes != right.bytes
+        || left.files != right.files
+        || left.folders != right.folders
+        || left.is_directory != right.is_directory
+        || left.is_package != right.is_package
+        || left.kind != right.kind
+    {
         return Err(format!(
             "node differs: {} ({} B / {} files) vs ({} B / {} files)",
             left.path, left.bytes, left.files, right.bytes, right.files
         ));
+    }
+    if left.modified != right.modified {
+        return Err(format!("modified time differs at {}", left.path));
+    }
+    if left.kind_bytes != right.kind_bytes {
+        return Err(format!("kind totals differ at {}", left.path));
+    }
+    if left.unreadable != right.unreadable {
+        return Err(format!("unreadable count differs at {}", left.path));
     }
     if left.is_aggregate != right.is_aggregate || left.aggregate_count != right.aggregate_count {
         return Err(format!("aggregate differs at {}", left.path));
@@ -199,47 +340,46 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    /// `changes` is `None` when the journal cannot answer for the asked id.
     struct Fake {
-        uuid: Option<String>,
-        event_id: Option<u64>,
-        changes: Option<Vec<String>>,
+        journal: Option<Journal>,
+        changes: Result<Changes, HistoryError>,
     }
 
     impl Fake {
-        fn new(uuid: &str, event_id: u64, changes: Vec<String>) -> Fake {
+        fn quiet(event_id: u64) -> Fake {
             Fake {
-                uuid: Some(uuid.to_string()),
-                event_id: Some(event_id),
-                changes: Some(changes),
+                journal: Some(Journal {
+                    device: 1,
+                    uuid: "vol-1".to_string(),
+                    event_id,
+                }),
+                changes: Ok(Changes::default()),
             }
         }
-        fn unavailable() -> Fake {
+
+        fn with(changes: Changes) -> Fake {
             Fake {
-                uuid: None,
-                event_id: None,
-                changes: None,
+                journal: Some(Journal {
+                    device: 1,
+                    uuid: "vol-1".to_string(),
+                    event_id: 10,
+                }),
+                changes: Ok(changes),
             }
         }
     }
 
     impl EventSource for Fake {
-        fn volume_uuid(&self, _path: &Path) -> Option<String> {
-            self.uuid.clone()
+        fn journal(&self, _path: &Path) -> Option<Journal> {
+            self.journal.clone()
         }
-        fn current_event_id(&self, _path: &Path) -> Option<u64> {
-            self.event_id
-        }
-        fn changes_since(&self, _path: &Path, since: u64) -> Option<Vec<String>> {
+
+        fn changes_since(&self, _path: &Path, since: u64) -> Result<Changes, HistoryError> {
             if since == 0 {
-                return None;
+                return Err(HistoryError::Unavailable);
             }
             self.changes.clone()
         }
-    }
-
-    struct CacheDir {
-        _guard: tempfile::TempDir,
     }
 
     // `MACLEAN_LENS_CACHE` is process-wide, so these tests take a lock instead
@@ -247,7 +387,9 @@ mod tests {
     static CACHE_ENV: Mutex<()> = Mutex::new(());
 
     fn with_cache<T>(body: impl FnOnce(&Path) -> T) -> T {
-        let _guard = CACHE_ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = CACHE_ENV
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let previous = std::env::var("MACLEAN_LENS_CACHE").ok();
         std::env::set_var("MACLEAN_LENS_CACHE", dir.path());
@@ -256,7 +398,6 @@ mod tests {
             Some(value) => std::env::set_var("MACLEAN_LENS_CACHE", value),
             None => std::env::remove_var("MACLEAN_LENS_CACHE"),
         }
-        drop(CacheDir { _guard: dir });
         value
     }
 
@@ -264,7 +405,42 @@ mod tests {
         std::fs::create_dir_all(dir.join("a/b")).unwrap();
         std::fs::write(dir.join("a/big.bin"), vec![7u8; 200_000]).unwrap();
         std::fs::write(dir.join("a/b/small.txt"), b"hello").unwrap();
-        crate::lens_tree::scan(dir, &Default::default(), &crate::lens_tree::LensProgress::new())
+        crate::lens_tree::scan(
+            dir,
+            &Default::default(),
+            &crate::lens_tree::LensProgress::new(),
+        )
+    }
+
+    fn store(result: &LensResult) {
+        let journal = Journal {
+            device: 1,
+            uuid: "vol-1".to_string(),
+            event_id: 5,
+        };
+        lens_archive::write_snapshot(
+            result,
+            crate::date::Date::now(),
+            8,
+            &journal,
+            &LensOptions::default(),
+        )
+        .unwrap();
+    }
+
+    fn load_plain(source: &dyn EventSource, root: &str) -> (CacheReport, Option<LensResult>) {
+        let options = LensOptions::default();
+        load(
+            source,
+            &LoadRequest {
+                root,
+                options: &options,
+                depth: 3,
+                full: false,
+            },
+            &LensProgress::new(),
+            8,
+        )
     }
 
     #[test]
@@ -273,16 +449,23 @@ mod tests {
             let tree = tempfile::tempdir().unwrap();
             let root = tree.path().to_string_lossy().into_owned();
             let result = scanned_tree(tree.path());
-            lens_archive::write(&result, crate::date::Date::now(), 8).unwrap();
-            remember(&Fake::new("vol-1", 500, vec![]), &root, 0);
+            store(&result);
 
-            let (outcome, cached) = lookup(&Fake::new("vol-1", 600, vec![]), &root, 0);
-            assert_eq!(outcome, CacheOutcome::Hit);
+            let (report, cached) = load_plain(&Fake::quiet(10), &root);
+            assert_eq!(report.outcome, CacheOutcome::Hit);
             let cached = cached.expect("cached map");
             same_result(&result, &cached).unwrap();
 
-            let (changed, _) = lookup(&Fake::new("vol-1", 600, vec!["a".into()]), &root, 0);
-            assert_eq!(changed, CacheOutcome::Miss);
+            let changed = Fake::with(Changes {
+                full: false,
+                paths: vec![Change {
+                    path: format!("{}/a/b/small.txt", root),
+                    deep: false,
+                }],
+            });
+            let (report, _) = load_plain(&changed, &root);
+            assert_eq!(report.outcome, CacheOutcome::Refresh);
+            assert_eq!(report.rescanned, 1);
         });
     }
 
@@ -291,41 +474,50 @@ mod tests {
         with_cache(|_| {
             let tree = tempfile::tempdir().unwrap();
             let root = tree.path().to_string_lossy().into_owned();
-            let result = scanned_tree(tree.path());
-            lens_archive::write(&result, crate::date::Date::now(), 8).unwrap();
-            remember(&Fake::new("vol-1", 500, vec![]), &root, 0);
-
-            let (outcome, _) = lookup(&Fake::unavailable(), &root, 0);
-            assert_eq!(outcome, CacheOutcome::Miss);
+            store(&scanned_tree(tree.path()));
+            let mut fake = Fake::quiet(10);
+            fake.changes = Err(HistoryError::Timeout);
+            let (report, _) = load_plain(&fake, &root);
+            assert_eq!(report.outcome, CacheOutcome::Miss);
+            assert_eq!(report.reason, Some(MissReason::HistoryTimeout));
         });
     }
 
     #[test]
-    fn falls_back_on_volume_change_and_device_change() {
+    fn falls_back_on_volume_change_and_missing_marker() {
         with_cache(|_| {
             let tree = tempfile::tempdir().unwrap();
             let root = tree.path().to_string_lossy().into_owned();
-            let result = scanned_tree(tree.path());
-            lens_archive::write(&result, crate::date::Date::now(), 8).unwrap();
-            remember(&Fake::new("vol-1", 500, vec![]), &root, 0);
+            store(&scanned_tree(tree.path()));
 
-            let (other_uuid, _) = lookup(&Fake::new("vol-2", 600, vec![]), &root, 0);
-            assert_eq!(other_uuid, CacheOutcome::Miss);
-            let (other_device, _) = lookup(&Fake::new("vol-1", 600, vec![]), &root, 99);
-            assert_eq!(other_device, CacheOutcome::Miss);
+            let mut fake = Fake::quiet(10);
+            fake.journal = Some(Journal {
+                device: 1,
+                uuid: "vol-2".to_string(),
+                event_id: 10,
+            });
+            let (report, _) = load_plain(&fake, &root);
+            assert_eq!(report.reason, Some(MissReason::VolumeChanged));
+
+            let mut fake = Fake::quiet(10);
+            fake.journal = None;
+            let (report, _) = load_plain(&fake, &root);
+            assert_eq!(report.reason, Some(MissReason::JournalUnavailable));
         });
     }
 
     #[test]
-    fn zero_event_id_is_never_trusted() {
+    fn root_change_forces_a_full_scan() {
         with_cache(|_| {
             let tree = tempfile::tempdir().unwrap();
             let root = tree.path().to_string_lossy().into_owned();
-            let result = scanned_tree(tree.path());
-            lens_archive::write(&result, crate::date::Date::now(), 8).unwrap();
-            remember(&Fake::new("vol-1", 0, vec![]), &root, 0);
-            let (outcome, _) = lookup(&Fake::new("vol-1", 600, vec![]), &root, 0);
-            assert_eq!(outcome, CacheOutcome::Miss);
+            store(&scanned_tree(tree.path()));
+            let fake = Fake::with(Changes {
+                full: true,
+                paths: Vec::new(),
+            });
+            let (report, _) = load_plain(&fake, &root);
+            assert_eq!(report.reason, Some(MissReason::RootChanged));
         });
     }
 
@@ -334,10 +526,10 @@ mod tests {
         with_cache(|_| {
             let tree = tempfile::tempdir().unwrap();
             let left = scanned_tree(tree.path());
-            let right = scanned_tree(tree.path());
+            let right = left.clone();
             same_result(&left, &right).unwrap();
 
-            let mut altered = scanned_tree(tree.path());
+            let mut altered = left.clone();
             altered.root.bytes += 1;
             assert!(same_result(&left, &altered).is_err());
         });
