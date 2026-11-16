@@ -135,12 +135,11 @@ enum MenuBarIcon {
 struct MenuBarLabel: View {
     @Environment(\.openWindow) private var openWindow
     @ObservedObject var updater = Updater.shared
-    @ObservedObject var monitor = SystemMonitor.shared
+    @ObservedObject var readout = MenuBarReadout.shared
     @ObservedObject var settings = MenuBarSettings.shared
     @ObservedObject var protection = ProtectionStore.shared.monitor
 
     var body: some View {
-        let s = monitor.latest
         HStack(spacing: 3) {
             if let alerts = protection.status?.alertCount, alerts > 0 {
                 Image(systemName: "exclamationmark.shield.fill")
@@ -150,9 +149,8 @@ struct MenuBarLabel: View {
             }
             switch settings.labelStyle {
             case .icon: EmptyView()
-            case .cpu: Text("\(Int((s.cpu.total * 100).rounded()))%").monospacedDigit()
-            case .memory: Text("\(Int((s.memory.usedFraction * 100).rounded()))%").monospacedDigit()
-            case .free: Text(Format.bytes(s.disk.availableImportant > 0 ? s.disk.availableImportant : s.disk.available))
+            case .cpu, .memory: Text(MenuBarReadout.text(settings.labelStyle, readout.snapshot)).monospacedDigit()
+            case .free: Text(MenuBarReadout.text(.free, readout.snapshot))
             }
             if updater.updateAvailable { Image(systemName: "arrow.down.circle.fill") }
         }

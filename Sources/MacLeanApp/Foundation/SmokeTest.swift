@@ -165,6 +165,10 @@ enum SmokeTest {
         started = true
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let env = ProcessInfo.processInfo.environment
+        if let seconds = idleSeconds {
+            runIdle(seconds: seconds, directory: directory)
+            return
+        }
         let dwell = Double(env["MACLEAN_SMOKE_DWELL"] ?? "") ?? 2
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: smokeSize.width, height: smokeSize.height),
@@ -176,6 +180,9 @@ enum SmokeTest {
         window.orderFrontRegardless()
         var log = ""
         Task { @MainActor in
+            // The capture window is never the app in front, and may not be on
+            // screen at all; the screens are still captured live.
+            LiveVisibility.shared.forced = .window
             SystemMonitor.shared.start()
             // MACLEAN_SMOKE_WARMUP=seconds lets live graphs fill before the first capture.
             let warmup = Double(env["MACLEAN_SMOKE_WARMUP"] ?? "") ?? 2
@@ -641,5 +648,150 @@ enum SmokeTest {
               let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: url)
+    }
+
+    // MARK: - Idle measurement
+
+    /// `MACLEAN_SMOKE_IDLE=<a,b,c>`: instead of the screenshot tour, leave the
+    /// app's own main window on one screen and record what the process costs
+    /// while nothing happens, for N seconds in each state. One row per state
+    /// goes to `idle.csv` (CPU of the app and its children as a share of one
+    /// core, memory footprint, and what `LiveVisibility` made of the state).
+    ///
+    /// - `MACLEAN_SMOKE_STATES` lists the states (default `visible,hidden,closed`):
+    ///   `visible` (MacLean in front), `background` (on screen behind another
+    ///   app), `label` (window closed, only the menu bar number), `hidden`
+    ///   (Cmd-H) and `closed`. The first three are pinned, because the harness
+    ///   window opens behind whatever else is on screen; `hidden` and `closed`
+    ///   are left to what the windows really report.
+    /// - `MACLEAN_SMOKE_SECTION` picks the screen (default: dashboard).
+    /// - `MACLEAN_SMOKE_WARMUP` seconds are left out of the measurement.
+    static var idleSeconds: [Double]? {
+        guard let raw = ProcessInfo.processInfo.environment["MACLEAN_SMOKE_IDLE"] else { return nil }
+        let values = raw.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        return values.isEmpty ? nil : values
+    }
+
+    private static func runIdle(seconds: [Double], directory: URL) {
+        let env = ProcessInfo.processInfo.environment
+        let section = AppSection(rawValue: env["MACLEAN_SMOKE_SECTION"] ?? "") ?? .dashboard
+        let warmup = Double(env["MACLEAN_SMOKE_WARMUP"] ?? "") ?? 6
+        let states = (env["MACLEAN_SMOKE_STATES"] ?? "visible,hidden,closed").split(separator: ",").map(String.init)
+        let url = directory.appendingPathComponent("idle.csv")
+        let windowsURL = directory.appendingPathComponent("idle-windows.txt")
+        Task { @MainActor in
+            SystemMonitor.shared.start()
+            Navigator.shared.go(section)
+            Navigator.shared.popToRoot()
+            // The harness window opens behind whatever is on screen, so the
+            // "visible" state is pinned rather than left to what covers it.
+            let visibility = LiveVisibility.shared
+            if states.first == "visible" { visibility.forced = .window }
+            let window = NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true }
+            // MACLEAN_SMOKE_SIZE=WxH resizes the window first, e.g. tall enough
+            // to show a whole screen; MACLEAN_SMOKE_SHOT=1 saves a picture of it.
+            let size = (env["MACLEAN_SMOKE_SIZE"] ?? "").split(separator: "x").compactMap { Double($0) }
+            if size.count == 2 { window?.setContentSize(NSSize(width: size[0], height: size[1])) }
+            try? await Task.sleep(nanoseconds: UInt64(warmup * 1_000_000_000))
+            if env["MACLEAN_SMOKE_SHOT"] != nil, let window {
+                snapshot(window, to: directory.appendingPathComponent("idle-\(section.rawValue).png"))
+                // And the end of the screen, which a lazy stack builds only once it is scrolled to.
+                if let scroll = scrollViews(in: window.contentView).max(by: { $0.frame.height < $1.frame.height }),
+                   let document = scroll.documentView {
+                    let bottom = max(0, document.frame.height - scroll.contentView.bounds.height)
+                    scroll.contentView.scroll(to: NSPoint(x: 0, y: document.isFlipped ? bottom : 0))
+                    scroll.reflectScrolledClipView(scroll.contentView)
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    snapshot(window, to: directory.appendingPathComponent("idle-\(section.rawValue)-end.png"))
+                }
+            }
+            var rows = "state,seconds,cpu_percent,self_cpu_s,child_cpu_s,footprint_mb,demand,observed\n"
+            var windowLog = ""
+            for (index, duration) in seconds.enumerated() {
+                let state = states[min(index, states.count - 1)]
+                switch state {
+                case "hidden":
+                    visibility.forced = nil
+                    NSApp.hide(nil)
+                case "closed":
+                    visibility.forced = nil
+                    NSApp.unhide(nil)
+                    window?.close()
+                case "label":
+                    // Only the number in the menu bar is showing.
+                    NSApp.unhide(nil)
+                    window?.close()
+                    visibility.forced = .menuBar
+                case "background":
+                    // On screen while another app is in front.
+                    visibility.forced = .backgroundWindow
+                default:
+                    visibility.forced = .window
+                }
+                // Let the state change land before the clock starts.
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                let before = ProcessCost.read()
+                try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
+                let after = ProcessCost.read()
+                let own = after.selfCPU - before.selfCPU
+                let children = after.childCPU - before.childCPU
+                rows += String(
+                    format: "%@,%.0f,%.2f,%.3f,%.3f,%.0f,%@,%@\n",
+                    state, duration, duration > 0 ? (own + children) / duration * 100 : 0, own, children,
+                    Double(after.footprint) / 1_048_576,
+                    String(describing: visibility.demand), String(describing: visibility.observed())
+                )
+                try? rows.write(to: url, atomically: true, encoding: .utf8)
+                windowLog += "== \(state): app hidden \(NSApp.isHidden)\n"
+                for item in NSApp.windows {
+                    let s = LiveVisibility.state(of: item)
+                    windowLog += "  \(item.className) id=\(item.identifier?.rawValue ?? "-") level=\(item.level.rawValue) "
+                        + "visible=\(s.isVisible) onScreen=\(s.isOnScreen) mini=\(s.isMiniaturized) menuBarItem=\(s.isMenuBarItem) "
+                        + "frame=\(Int(item.frame.width))x\(Int(item.frame.height))\n"
+                }
+                try? windowLog.write(to: windowsURL, atomically: true, encoding: .utf8)
+            }
+            NSApp.terminate(nil)
+        }
+    }
+}
+
+extension SmokeTest {
+    fileprivate static func scrollViews(in view: NSView?) -> [NSScrollView] {
+        guard let view else { return [] }
+        if let scroll = view as? NSScrollView { return [scroll] }
+        return view.subviews.flatMap { scrollViews(in: $0) }
+    }
+}
+
+/// CPU time this process and the children it has reaped have used so far, and
+/// its memory footprint (the figure Activity Monitor shows).
+enum ProcessCost {
+    struct Reading {
+        var selfCPU: Double = 0
+        var childCPU: Double = 0
+        var footprint: Int64 = 0
+    }
+
+    static func read() -> Reading {
+        var reading = Reading()
+        var own = rusage()
+        if getrusage(RUSAGE_SELF, &own) == 0 { reading.selfCPU = seconds(own) }
+        var children = rusage()
+        if getrusage(RUSAGE_CHILDREN, &children) == 0 { reading.childCPU = seconds(children) }
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.stride / MemoryLayout<natural_t>.stride)
+        let status = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        if status == KERN_SUCCESS { reading.footprint = Int64(info.phys_footprint) }
+        return reading
+    }
+
+    private static func seconds(_ usage: rusage) -> Double {
+        Double(usage.ru_utime.tv_sec) + Double(usage.ru_utime.tv_usec) / 1_000_000
+            + Double(usage.ru_stime.tv_sec) + Double(usage.ru_stime.tv_usec) / 1_000_000
     }
 }

@@ -5,7 +5,9 @@ import SwiftUI
 struct RootShell: View {
     var smoke = false
     @StateObject private var nav = Navigator.shared
-    @StateObject private var monitor = SystemMonitor.shared
+    // Handed to the views below, deliberately not observed here: a sample
+    // must not make the whole window re-evaluate once a second.
+    private let monitor = SystemMonitor.shared
     @StateObject private var activity = ActivityLog.shared
     @StateObject private var toasts = ToastCenter.shared
     @ObservedObject private var updater = Updater.shared
@@ -89,7 +91,6 @@ struct RootShell: View {
 private struct ShellSidebar: View {
     var collapsed = false
     @EnvironmentObject private var nav: Navigator
-    @EnvironmentObject private var monitor: SystemMonitor
     @Environment(\.sidebarWidth) private var width
     @Environment(\.windowWidth) private var windowWidth
     @ObservedObject private var sidebar = SidebarState.shared
@@ -207,14 +208,9 @@ private struct ShellSidebar: View {
             }
             .scrollIndicators(.hidden)
 
-            VStack(alignment: .leading, spacing: 8) {
-                Hairline()
-                MiniMeter(label: "CPU", value: monitor.latest.cpu.total, tint: Theme.accent)
-                MiniMeter(label: "RAM", value: monitor.latest.memory.usedFraction, tint: Theme.info)
-                MiniMeter(label: "DISK", value: monitor.latest.disk.usedFraction, tint: Theme.warning)
-            }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 18)
+            SidebarMeters()
+                .padding(.horizontal, 20)
+                .padding(.bottom, 18)
         }
         .frame(width: width)
         .background(Theme.canvas)
@@ -259,6 +255,21 @@ private struct ShellSidebarRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+    }
+}
+
+/// The three live meters at the foot of the sidebar. Their own view, so a
+/// sample re-evaluates these three bars and not every row above them.
+private struct SidebarMeters: View {
+    @EnvironmentObject private var monitor: SystemMonitor
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Hairline()
+            MiniMeter(label: "CPU", value: monitor.latest.cpu.total, tint: Theme.accent)
+            MiniMeter(label: "RAM", value: monitor.latest.memory.usedFraction, tint: Theme.info)
+            MiniMeter(label: "DISK", value: monitor.latest.disk.usedFraction, tint: Theme.warning)
+        }
     }
 }
 

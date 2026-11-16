@@ -1,3 +1,4 @@
+import Combine
 import Darwin
 import Foundation
 import IOKit
@@ -138,6 +139,7 @@ actor MetricsSampler {
     private var previousDisk: (read: Int64, write: Int64, date: Date)?
     private var tick = 0
     private var cachedBattery: BatterySample?
+    private var capacity: (total: Int64, available: Int64, important: Int64, free: Int64, readAt: TimeInterval)?
 
     func sample() -> MetricsSnapshot {
         var snapshot = MetricsSnapshot()
@@ -252,13 +254,31 @@ actor MetricsSampler {
 
     private func sampleDisk() -> DiskSample {
         var result = DiskSample()
-        let root = URL(fileURLWithPath: "/")
-        if let values = try? root.resourceValues(forKeys: [
-            .volumeTotalCapacityKey, .volumeAvailableCapacityKey, .volumeAvailableCapacityForImportantUsageKey,
-        ]) {
-            result.total = Int64(values.volumeTotalCapacity ?? 0)
-            result.availableImportant = values.volumeAvailableCapacityForImportantUsage ?? 0
-            result.available = max(Int64(values.volumeAvailableCapacity ?? 0), result.availableImportant)
+        // "Available for important usage" makes the system work out purgeable
+        // space, which takes about 25 ms. Purgeable space moves slowly, so ask
+        // twice a minute and follow the free-block count in between.
+        let uptime = ProcessInfo.processInfo.systemUptime
+        let free = Self.freeBytes()
+        if capacity == nil || uptime - (capacity?.readAt ?? 0) >= Self.capacityRefreshSeconds {
+            let root = URL(fileURLWithPath: "/")
+            if let values = try? root.resourceValues(forKeys: [
+                .volumeTotalCapacityKey, .volumeAvailableCapacityKey, .volumeAvailableCapacityForImportantUsageKey,
+            ]) {
+                let important = values.volumeAvailableCapacityForImportantUsage ?? 0
+                capacity = (
+                    total: Int64(values.volumeTotalCapacity ?? 0),
+                    available: max(Int64(values.volumeAvailableCapacity ?? 0), important),
+                    important: important,
+                    free: free,
+                    readAt: uptime
+                )
+            }
+        }
+        if let capacity {
+            let moved = free > 0 && capacity.free > 0 ? free - capacity.free : 0
+            result.total = capacity.total
+            result.availableImportant = capacity.important > 0 ? max(0, capacity.important + moved) : 0
+            result.available = min(capacity.total, max(0, capacity.available + moved))
         }
         let io = Self.diskIOTotals()
         result.totalRead = io.read
@@ -273,6 +293,15 @@ actor MetricsSampler {
         }
         previousDisk = (io.read, io.write, now)
         return result
+    }
+
+    static let capacityRefreshSeconds: TimeInterval = 30
+
+    /// Free bytes on the boot volume straight from the file system (microseconds).
+    private static func freeBytes() -> Int64 {
+        var stats = statfs()
+        guard statfs("/", &stats) == 0 else { return 0 }
+        return Int64(stats.f_bavail) * Int64(stats.f_bsize)
     }
 
     private static func diskIOTotals() -> (read: Int64, write: Int64) {
@@ -410,49 +439,144 @@ actor MetricsSampler {
 
 // MARK: - Published monitor
 
-/// Shared real-time system monitor. Samples once per second and keeps a
-/// rolling history (120 samples = 2 minutes) for graphs.
+/// Shared real-time system monitor. Samples once per interval and keeps a
+/// rolling history (120 samples) for graphs.
+///
+/// The live values are deliberately not `@Published`. SwiftUI updates a
+/// window's views even when the window is hidden or covered, so publishing
+/// every second regardless used to cost most of a CPU core around the clock.
+/// Instead one change notice is sent per sample, and how often depends on who
+/// is looking (`LiveVisibility`):
+///
+/// - MacLean in front: every sample.
+/// - A window on screen behind another app: every `backgroundRefreshSeconds`.
+///   Sampling carries on at the full rate, so the graphs stay complete.
+/// - Only the number in the menu bar: one sample per refresh of that number.
+/// - Nothing showing: no work at all.
 @MainActor
 final class SystemMonitor: ObservableObject {
     static let shared = SystemMonitor()
     static let historyLength = 120
+    /// How often the views are refreshed while another app is in front.
+    static let backgroundRefreshSeconds: TimeInterval = 3
+    /// How often a view that only needs the busiest process gets a new list.
+    static let processSummarySeconds: TimeInterval = 15
+    /// The graphs start afresh once no window has been on screen for longer
+    /// than this, so they never show old readings joined to new ones.
+    static let historyGapSeconds: TimeInterval = 10
 
-    @Published private(set) var latest = MetricsSnapshot()
-    @Published private(set) var cpuHistory: [Double] = []
-    @Published private(set) var cpuUserHistory: [Double] = []
-    @Published private(set) var cpuSystemHistory: [Double] = []
-    @Published private(set) var coreHistory: [[Double]] = []
-    @Published private(set) var memoryHistory: [Double] = []
-    @Published private(set) var memoryBytesHistory: [Double] = []
-    @Published private(set) var swapHistory: [Double] = []
-    @Published private(set) var compressedHistory: [Double] = []
-    @Published private(set) var netRxHistory: [Double] = []
-    @Published private(set) var netTxHistory: [Double] = []
-    @Published private(set) var diskReadHistory: [Double] = []
-    @Published private(set) var diskWriteHistory: [Double] = []
-    @Published private(set) var loadHistory: [Double] = []
-    @Published private(set) var healthHistory: [Double] = []
-    @Published private(set) var processes: [ProcessSample] = []
+    private(set) var latest = MetricsSnapshot()
+    private(set) var cpuHistory: [Double] = []
+    private(set) var cpuUserHistory: [Double] = []
+    private(set) var cpuSystemHistory: [Double] = []
+    private(set) var coreHistory: [[Double]] = []
+    private(set) var memoryHistory: [Double] = []
+    private(set) var memoryBytesHistory: [Double] = []
+    private(set) var swapHistory: [Double] = []
+    private(set) var compressedHistory: [Double] = []
+    private(set) var netRxHistory: [Double] = []
+    private(set) var netTxHistory: [Double] = []
+    private(set) var diskReadHistory: [Double] = []
+    private(set) var diskWriteHistory: [Double] = []
+    private(set) var loadHistory: [Double] = []
+    private(set) var healthHistory: [Double] = []
     @Published var intervalSeconds: Double = 1
+
+    /// Every sample taken while a window is on screen, sent on the main actor.
+    let snapshotUpdates = PassthroughSubject<MetricsSnapshot, Never>()
+    /// Every new process list.
+    let processUpdates = PassthroughSubject<[ProcessSample], Never>()
+    /// The histories were emptied after a spell with no window on screen.
+    let historyCleared = PassthroughSubject<Void, Never>()
+    /// Changes that were held back should be shown now.
+    let presentHeldChanges = PassthroughSubject<Void, Never>()
+
+    /// Whether the values being taken in right now are shown straight away.
+    /// Stores fed from `snapshotUpdates` and `processUpdates` follow it.
+    private(set) var presenting = false
+
+    /// Listing every process means running `ps` (the only way to see other
+    /// users' processes without root), by far the most expensive thing the
+    /// monitor does. So the list is refreshed only while something reads it:
+    /// a view on screen reads it again after every update, which asks for the
+    /// next one. Refreshed every third sample.
+    var processes: [ProcessSample] {
+        processListWanted = true
+        return processStore
+    }
+
+    /// The same list for a view that shows only the busiest process or two.
+    /// Asks for a refresh every `processSummarySeconds` instead.
+    var processSummary: [ProcessSample] {
+        processSummaryWanted = true
+        return processStore
+    }
+
+    /// The list as it stands, without asking for it to be kept fresh.
+    var cachedProcesses: [ProcessSample] { processStore }
+
+    /// For a consumer that is handed the list through `processUpdates`.
+    func wantProcessList() {
+        processListWanted = true
+    }
+
+    private var processStore: [ProcessSample] = []
+    private var processListWanted = false
+    private var processSummaryWanted = false
+    private var processesRefreshedAt: TimeInterval = -.infinity
+    private var samplesSinceProcesses = 3
 
     private let sampler = MetricsSampler()
     private var task: Task<Void, Never>?
-    private var processTick = 0
+    private var demandWatch: AnyCancellable?
+    private var lastDemand = LiveDemand.none
+    private var unseenChanges = false
+    private var presentedAt: TimeInterval = -.infinity
+    private var historyAt: TimeInterval?
+    private var wake: CheckedContinuation<Void, Never>?
+    private var pauseID = 0
+    private var skipNextPause = false
 
     func start() {
         guard task == nil else { return }
+        let visibility = LiveVisibility.shared
+        visibility.start()
+        if demandWatch == nil {
+            lastDemand = visibility.demand
+            demandWatch = visibility.demandChanges.dropFirst().sink { [weak self] demand in
+                MainActor.assumeIsolated { self?.demandChanged(demand) }
+            }
+        }
+        // A pause the user asked for does not empty the graphs.
+        historyAt = nil
+        skipNextPause = false
         task = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                let snapshot = await self.sampler.sample()
-                self.ingest(snapshot)
-                if self.processTick % 3 == 0 {
-                    let list = await Task.detached(priority: .utility) { MetricsSampler.processes() }.value
-                    self.processes = list
+                visibility.refresh()
+                let demand = visibility.demand
+                if demand == .none {
+                    // Nothing on screen shows a live number: no work at all
+                    // until something does.
+                    await self.pause(nil)
+                    continue
                 }
-                self.processTick += 1
-                let nanos = UInt64(max(0.25, self.intervalSeconds) * 1_000_000_000)
-                try? await Task.sleep(nanoseconds: nanos)
+                let snapshot = await self.sampler.sample()
+                if demand.showsWindow {
+                    Self.withoutAnimation { self.ingest(snapshot) }
+                    if self.processRefreshDue() {
+                        let list = await Task.detached(priority: .utility) { MetricsSampler.processes() }.value
+                        Self.withoutAnimation { self.ingest(processes: list, present: self.presenting) }
+                    }
+                    await self.pause(max(0.25, self.intervalSeconds))
+                } else {
+                    // Only the menu bar number is showing: one sample per
+                    // refresh of that number, and nothing for the graphs.
+                    self.latest = snapshot
+                    self.unseenChanges = true
+                    MenuBarReadout.shared.offer(snapshot)
+                    await self.pause(max(MenuBarReadout.shared.refreshSeconds, self.intervalSeconds))
+                }
             }
         }
     }
@@ -460,13 +584,133 @@ final class SystemMonitor: ObservableObject {
     func stop() {
         task?.cancel()
         task = nil
+        resume()
     }
 
     func refreshProcesses() async {
-        processes = await Task.detached(priority: .userInitiated) { MetricsSampler.processes() }.value
+        let list = await Task.detached(priority: .userInitiated) { MetricsSampler.processes() }.value
+        ingest(processes: list, present: LiveVisibility.shared.demand.showsWindow)
+    }
+
+    /// A value that changes every sample must not animate: an eased roll on a
+    /// dozen numbers once a second keeps the window animating most of the
+    /// time, which costs more CPU than everything else the app does. Changes
+    /// that do not come from a sample still animate as their views ask.
+    private static func withoutAnimation(_ body: () -> Void) {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction, body)
+    }
+
+    // MARK: Pacing
+
+    /// Waits for `seconds` (for ever when nil), or until `resume()`.
+    private func pause(_ seconds: TimeInterval?) async {
+        if Task.isCancelled { return }
+        if skipNextPause {
+            skipNextPause = false
+            return
+        }
+        pauseID &+= 1
+        let id = pauseID
+        let timer = seconds.map { seconds in
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                // A timer that outlived its own wait must not cut the next one short.
+                guard let self, self.pauseID == id else { return }
+                self.endPause()
+            }
+        }
+        await withCheckedContinuation { wake = $0 }
+        timer?.cancel()
+    }
+
+    private func endPause() {
+        wake?.resume()
+        wake = nil
+    }
+
+    /// Ends the current wait. If the loop is busy sampling rather than
+    /// waiting, its next wait is skipped instead, so a change of pace is never
+    /// sat out.
+    private func resume() {
+        if wake != nil {
+            endPause()
+        } else {
+            skipNextPause = true
+        }
+    }
+
+    private func demandChanged(_ demand: LiveDemand) {
+        let before = lastDemand
+        lastDemand = demand
+        // Back in front, or back on screen: show what was held back.
+        if demand == .window || (demand.showsWindow && !before.showsWindow) {
+            presentedAt = ProcessInfo.processInfo.systemUptime
+            if unseenChanges {
+                unseenChanges = false
+                objectWillChange.send()
+            }
+            presentHeldChanges.send()
+        }
+        // A different pace: do not sit out the rest of the old wait. Moving
+        // between front and background keeps the pace, so it takes no sample.
+        if demand.showsWindow != before.showsWindow || !demand.showsWindow { resume() }
+    }
+
+    /// Tells the views about a change now, or holds it for the next refresh.
+    private func announce(present: Bool) {
+        presenting = present
+        if present {
+            unseenChanges = false
+            objectWillChange.send()
+        } else {
+            unseenChanges = true
+        }
+    }
+
+    private func sampleIsPresented(at now: TimeInterval) -> Bool {
+        switch LiveVisibility.shared.demand {
+        case .window:
+            return true
+        case .backgroundWindow:
+            // Half a tenth of slack: samples never land exactly on the second.
+            return now - presentedAt >= max(Self.backgroundRefreshSeconds, intervalSeconds) - 0.05
+        case .menuBar, .none:
+            return false
+        }
+    }
+
+    private func processRefreshDue() -> Bool {
+        guard LiveVisibility.shared.demand.showsWindow else { return false }
+        if processListWanted { return samplesSinceProcesses >= 3 }
+        if processSummaryWanted {
+            return ProcessInfo.processInfo.systemUptime - processesRefreshedAt >= Self.processSummarySeconds
+        }
+        return false
+    }
+
+    // MARK: Taking values in
+
+    private func ingest(processes list: [ProcessSample], present: Bool) {
+        announce(present: present)
+        processStore = list
+        processesRefreshedAt = ProcessInfo.processInfo.systemUptime
+        samplesSinceProcesses = 0
+        // Whoever still shows the list reads it again after this update.
+        processListWanted = false
+        processSummaryWanted = false
+        processUpdates.send(list)
     }
 
     private func ingest(_ s: MetricsSnapshot) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let present = sampleIsPresented(at: now)
+        if present { presentedAt = now }
+        announce(present: present)
+        if let historyAt, now - historyAt > max(Self.historyGapSeconds, 4 * intervalSeconds) { clearHistory() }
+        historyAt = now
+        samplesSinceProcesses += 1
         latest = s
         push(&cpuHistory, s.cpu.total)
         push(&cpuUserHistory, s.cpu.user)
@@ -487,6 +731,26 @@ final class SystemMonitor: ObservableObject {
         push(&diskWriteHistory, s.disk.writePerSec)
         push(&loadHistory, s.loadAverage.first ?? 0)
         push(&healthHistory, Double(s.healthScore))
+        snapshotUpdates.send(s)
+        MenuBarReadout.shared.offer(s)
+    }
+
+    private func clearHistory() {
+        cpuHistory = []
+        cpuUserHistory = []
+        cpuSystemHistory = []
+        coreHistory = []
+        memoryHistory = []
+        memoryBytesHistory = []
+        swapHistory = []
+        compressedHistory = []
+        netRxHistory = []
+        netTxHistory = []
+        diskReadHistory = []
+        diskWriteHistory = []
+        loadHistory = []
+        healthHistory = []
+        historyCleared.send()
     }
 
     private func push(_ array: inout [Double], _ value: Double) {

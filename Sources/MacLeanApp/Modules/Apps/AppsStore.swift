@@ -39,7 +39,13 @@ final class AppsStore: ObservableObject {
     @Published private(set) var updateHistory: [String] = []
     @Published private(set) var updatesState: LoadState = .idle
 
-    @Published private(set) var running: [AppsRunning] = []
+    /// Running apps with their live CPU and memory. Reading it asks the
+    /// monitor to keep the process list fresh, which it only does on request.
+    var running: [AppsRunning] {
+        SystemMonitor.shared.wantProcessList()
+        return runningList
+    }
+    @Published private var runningList: [AppsRunning] = []
     @Published private(set) var runningMemoryHistory: [Double] = []
     @Published private(set) var runningCPUHistory: [Double] = []
     @Published private(set) var runningCountHistory: [Double] = []
@@ -62,10 +68,9 @@ final class AppsStore: ObservableObject {
             }
             .store(in: &cancellables)
         SystemMonitor.shared.start()
-        SystemMonitor.shared.$processes
-            .receive(on: RunLoop.main)
+        SystemMonitor.shared.processUpdates
             .sink { [weak self] list in
-                Task { @MainActor in self?.ingest(list) }
+                MainActor.assumeIsolated { self?.ingest(list) }
             }
             .store(in: &cancellables)
         let center = NSWorkspace.shared.notificationCenter
@@ -73,7 +78,7 @@ final class AppsStore: ObservableObject {
             center.publisher(for: name)
                 .receive(on: RunLoop.main)
                 .sink { [weak self] _ in
-                    Task { @MainActor in self?.ingest(SystemMonitor.shared.processes) }
+                    Task { @MainActor in self?.ingest(SystemMonitor.shared.cachedProcesses) }
                 }
                 .store(in: &cancellables)
         }
@@ -334,7 +339,7 @@ final class AppsStore: ObservableObject {
                 cpu: sample?.cpu ?? 0
             )
         }.sorted { $0.memory > $1.memory }
-        running = list
+        runningList = list
         let regular = list.filter(\.isRegular)
         push(&runningMemoryHistory, Double(regular.reduce(0) { $0 + $1.memory }))
         push(&runningCPUHistory, regular.reduce(0) { $0 + $1.cpu })

@@ -5,6 +5,7 @@ struct MonitorDashboardScreen: View {
     @ObservedObject private var monitor = SystemMonitor.shared
     @ObservedObject private var store = MonitorStore.shared
     @ObservedObject private var log = ActivityLog.shared
+    @Environment(\.isCompactWidth) private var compact
 
     var body: some View {
         let s = monitor.latest
@@ -26,31 +27,16 @@ struct MonitorDashboardScreen: View {
                     height: 150
                 )
             }
-            HStack(alignment: .top, spacing: 16) {
-                Card("Network · live") {
-                    LiveChart(
-                        series: [
-                            .init(values: monitor.netRxHistory, color: Theme.success, label: "Down"),
-                            .init(values: monitor.netTxHistory, color: Theme.accent, label: "Up", fill: false),
-                        ],
-                        format: { Format.rate($0) },
-                        height: 90
-                    )
-                }
-                Card("Disk I/O · live") {
-                    LiveChart(
-                        series: [
-                            .init(values: monitor.diskReadHistory, color: Theme.info, label: "Read"),
-                            .init(values: monitor.diskWriteHistory, color: Theme.warning, label: "Write", fill: false),
-                        ],
-                        format: { Format.rate($0) },
-                        height: 90
-                    )
-                }
+            // What follows is usually scrolled out of view. A lazy stack builds
+            // and updates a section only while it is on screen, and the live
+            // ones are views of their own so that their numbers (and the
+            // process list behind "Top CPU") are not even read until then.
+            LazyVStack(alignment: .leading, spacing: compact ? 14 : 20) {
+                DashboardFlowCharts()
+                quickActions
+                DashboardExplore()
+                recentActivity
             }
-            quickActions
-            explore(s)
-            recentActivity
         }
     }
 
@@ -161,36 +147,6 @@ struct MonitorDashboardScreen: View {
         }
     }
 
-    private func explore(_ s: MetricsSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(title: "Monitor", detail: "every metric, drill down")
-            TileGrid(minWidth: 260) {
-                NavRow(icon: "flame", title: "Top CPU", subtitle: topName(byCPU: true), value: topValue(byCPU: true), route: .monitor(.topCPU))
-                NavRow(icon: "memorychip", title: "Top Memory", subtitle: topName(byCPU: false), value: topValue(byCPU: false), tint: Theme.info, route: .monitor(.topMemory))
-                NavRow(icon: "square.grid.3x3", title: "CPU Cores", subtitle: "per-core live load", value: "\(s.cpu.cores.count)", route: .monitor(.cores))
-                NavRow(icon: "chart.line.uptrend.xyaxis", title: "Load Average", subtitle: "1 / 5 / 15 minutes", value: MonitorFmt.load(s.loadAverage.first ?? 0), route: .monitor(.loadAverage))
-                NavRow(icon: "gauge.with.needle", title: "Memory Pressure", subtitle: "swap and compression", value: s.memory.pressureTitle, tint: Theme.info, route: .monitor(.memoryPressure))
-                NavRow(icon: "person.2", title: "Processes by User", subtitle: "grouped totals", route: .monitor(.processUsers))
-                NavRow(icon: "externaldrive", title: "Volumes", subtitle: "mounted disks", tint: Theme.warning, route: .monitor(.volumes))
-                NavRow(icon: "moon.zzz", title: "Sleep Blockers", subtitle: "power assertions", tint: Theme.muted, route: .monitor(.powerAssertions))
-                NavRow(icon: "desktopcomputer", title: "System Info", subtitle: "model, chip, macOS", tint: Theme.muted, route: .monitor(.systemInfo))
-                NavRow(icon: "slider.horizontal.3", title: "Sampling", subtitle: "interval, pause, peaks", value: "\(String(format: "%g", monitor.intervalSeconds))s", tint: Theme.muted, route: .monitor(.samplingSettings))
-            }
-        }
-    }
-
-    private func topName(byCPU: Bool) -> String {
-        let list = monitor.processes
-        let top = byCPU ? list.max { $0.cpu < $1.cpu } : list.max { $0.memory < $1.memory }
-        return top.map { "\($0.name) (pid \($0.pid))" } ?? "sampling…"
-    }
-
-    private func topValue(byCPU: Bool) -> String? {
-        let list = monitor.processes
-        if byCPU { return list.max { $0.cpu < $1.cpu }.map { MonitorFmt.psCPU($0.cpu) } }
-        return list.max { $0.memory < $1.memory }.map { Format.bytes($0.memory) }
-    }
-
     private var recentActivity: some View {
         Card("Recent activity", trailing: "\(Format.count(log.entries.count)) entries · \(Format.bytes(log.totalFreed)) freed") {
             VStack(alignment: .leading, spacing: 6) {
@@ -227,5 +183,71 @@ struct MonitorActivityRow: View {
             Text(Format.bytes(entry.bytes)).font(Type.mono(11, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
         }
         .padding(.vertical, 3)
+    }
+}
+
+/// Network and disk graphs of the dashboard.
+private struct DashboardFlowCharts: View {
+    @ObservedObject private var monitor = SystemMonitor.shared
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 16) {
+            Card("Network · live") {
+                LiveChart(
+                    series: [
+                        .init(values: monitor.netRxHistory, color: Theme.success, label: "Down"),
+                        .init(values: monitor.netTxHistory, color: Theme.accent, label: "Up", fill: false),
+                    ],
+                    format: { Format.rate($0) },
+                    height: 90
+                )
+            }
+            Card("Disk I/O · live") {
+                LiveChart(
+                    series: [
+                        .init(values: monitor.diskReadHistory, color: Theme.info, label: "Read"),
+                        .init(values: monitor.diskWriteHistory, color: Theme.warning, label: "Write", fill: false),
+                    ],
+                    format: { Format.rate($0) },
+                    height: 90
+                )
+            }
+        }
+    }
+}
+
+/// The "Monitor" drill-down rows of the dashboard.
+private struct DashboardExplore: View {
+    @ObservedObject private var monitor = SystemMonitor.shared
+
+    var body: some View {
+        let s = monitor.latest
+        VStack(alignment: .leading, spacing: 8) {
+            SectionHeader(title: "Monitor", detail: "every metric, drill down")
+            TileGrid(minWidth: 260) {
+                NavRow(icon: "flame", title: "Top CPU", subtitle: topName(byCPU: true), value: topValue(byCPU: true), route: .monitor(.topCPU))
+                NavRow(icon: "memorychip", title: "Top Memory", subtitle: topName(byCPU: false), value: topValue(byCPU: false), tint: Theme.info, route: .monitor(.topMemory))
+                NavRow(icon: "square.grid.3x3", title: "CPU Cores", subtitle: "per-core live load", value: "\(s.cpu.cores.count)", route: .monitor(.cores))
+                NavRow(icon: "chart.line.uptrend.xyaxis", title: "Load Average", subtitle: "1 / 5 / 15 minutes", value: MonitorFmt.load(s.loadAverage.first ?? 0), route: .monitor(.loadAverage))
+                NavRow(icon: "gauge.with.needle", title: "Memory Pressure", subtitle: "swap and compression", value: s.memory.pressureTitle, tint: Theme.info, route: .monitor(.memoryPressure))
+                NavRow(icon: "person.2", title: "Processes by User", subtitle: "grouped totals", route: .monitor(.processUsers))
+                NavRow(icon: "externaldrive", title: "Volumes", subtitle: "mounted disks", tint: Theme.warning, route: .monitor(.volumes))
+                NavRow(icon: "moon.zzz", title: "Sleep Blockers", subtitle: "power assertions", tint: Theme.muted, route: .monitor(.powerAssertions))
+                NavRow(icon: "desktopcomputer", title: "System Info", subtitle: "model, chip, macOS", tint: Theme.muted, route: .monitor(.systemInfo))
+                NavRow(icon: "slider.horizontal.3", title: "Sampling", subtitle: "interval, pause, peaks", value: "\(String(format: "%g", monitor.intervalSeconds))s", tint: Theme.muted, route: .monitor(.samplingSettings))
+            }
+        }
+    }
+
+    private func topName(byCPU: Bool) -> String {
+        let list = monitor.processSummary
+        let top = byCPU ? list.max { $0.cpu < $1.cpu } : list.max { $0.memory < $1.memory }
+        return top.map { "\($0.name) (pid \($0.pid))" } ?? "sampling…"
+    }
+
+    private func topValue(byCPU: Bool) -> String? {
+        let list = monitor.processSummary
+        if byCPU { return list.max { $0.cpu < $1.cpu }.map { MonitorFmt.psCPU($0.cpu) } }
+        return list.max { $0.memory < $1.memory }.map { Format.bytes($0.memory) }
     }
 }

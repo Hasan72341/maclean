@@ -388,7 +388,7 @@ struct PerformanceProcessDetailScreen: View {
             let result = await engine { PerformanceShell.processInfo(pid: id) }
             info = result
         }
-        .onReceive(monitor.$processes) { list in
+        .onReceive(monitor.processUpdates) { list in
             guard let p = list.first(where: { $0.pid == pid }) else { return }
             cpuHistory.append(p.cpu)
             memHistory.append(Double(p.memory))

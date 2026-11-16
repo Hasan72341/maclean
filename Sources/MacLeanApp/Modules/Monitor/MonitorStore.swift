@@ -415,22 +415,24 @@ final class MonitorStore: ObservableObject {
     static let shared = MonitorStore()
     static let historyLength = 120
 
-    @Published private(set) var processCPU: [Int32: [Double]] = [:]
-    @Published private(set) var processMemory: [Int32: [Double]] = [:]
-    @Published private(set) var interfaceRx: [String: [Double]] = [:]
-    @Published private(set) var interfaceTx: [String: [Double]] = [:]
-    @Published private(set) var batteryHistory: [Double] = []
-    @Published private(set) var batteryTempHistory: [Double] = []
-    @Published private(set) var thermalHistory: [Double] = []
-    @Published private(set) var load5History: [Double] = []
-    @Published private(set) var load15History: [Double] = []
-    @Published private(set) var processCountHistory: [Double] = []
-    @Published private(set) var peakCPU: Double = 0
-    @Published private(set) var peakMemory: Int64 = 0
-    @Published private(set) var peakRx: Double = 0
-    @Published private(set) var peakTx: Double = 0
+    // Fed by every sample. Not `@Published`: one change notice goes out per
+    // sample, and only while a window is on screen (see `SystemMonitor`).
+    private(set) var processCPU: [Int32: [Double]] = [:]
+    private(set) var processMemory: [Int32: [Double]] = [:]
+    private(set) var interfaceRx: [String: [Double]] = [:]
+    private(set) var interfaceTx: [String: [Double]] = [:]
+    private(set) var batteryHistory: [Double] = []
+    private(set) var batteryTempHistory: [Double] = []
+    private(set) var thermalHistory: [Double] = []
+    private(set) var load5History: [Double] = []
+    private(set) var load15History: [Double] = []
+    private(set) var processCountHistory: [Double] = []
+    private(set) var peakCPU: Double = 0
+    private(set) var peakMemory: Int64 = 0
+    private(set) var peakRx: Double = 0
+    private(set) var peakTx: Double = 0
+    private(set) var sampleCount = 0
     @Published private(set) var startedAt = Date()
-    @Published private(set) var sampleCount = 0
     @Published var paused = false
 
     @Published private(set) var systemInfo: MonitorSystemInfo?
@@ -458,27 +460,66 @@ final class MonitorStore: ObservableObject {
 
     private var cancellables: Set<AnyCancellable> = []
     private var lastInterfaceBytes: [String: (rx: Int64, tx: Int64, date: Date)] = [:]
+    private var unseenChanges = false
 
     private init() {
+        // The monitor sends on the main actor, inside its no-animation
+        // transaction; taking the values in place keeps them inside it.
         let monitor = SystemMonitor.shared
-        monitor.$processes
-            .receive(on: DispatchQueue.main)
+        monitor.processUpdates
             .sink { [weak self] list in
                 MainActor.assumeIsolated { self?.ingest(processes: list) }
             }
             .store(in: &cancellables)
-        monitor.$latest
-            .receive(on: DispatchQueue.main)
+        monitor.snapshotUpdates
             .sink { [weak self] snapshot in
                 MainActor.assumeIsolated { self?.ingest(snapshot: snapshot) }
+            }
+            .store(in: &cancellables)
+        monitor.historyCleared
+            .sink { [weak self] in
+                MainActor.assumeIsolated { self?.clearHistory() }
+            }
+            .store(in: &cancellables)
+        monitor.presentHeldChanges
+            .sink { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.unseenChanges else { return }
+                    self.unseenChanges = false
+                    self.objectWillChange.send()
+                }
             }
             .store(in: &cancellables)
     }
 
     // MARK: Live ingestion
 
+    /// Tells the views about a change when the monitor is showing this sample,
+    /// or holds it until the monitor says to show what was held back.
+    private func noteChange() {
+        if SystemMonitor.shared.presenting {
+            unseenChanges = false
+            objectWillChange.send()
+        } else {
+            unseenChanges = true
+        }
+    }
+
+    private func clearHistory() {
+        interfaceRx = [:]
+        interfaceTx = [:]
+        lastInterfaceBytes = [:]
+        batteryHistory = []
+        batteryTempHistory = []
+        thermalHistory = []
+        load5History = []
+        load15History = []
+        processCountHistory = []
+    }
+
     private func ingest(processes list: [ProcessSample]) {
         guard !list.isEmpty else { return }
+        noteChange()
         var cpu = processCPU
         var memory = processMemory
         let alive = Set(list.map(\.pid))
@@ -496,6 +537,7 @@ final class MonitorStore: ObservableObject {
 
     private func ingest(snapshot s: MetricsSnapshot) {
         guard s.processCount > 0 else { return }
+        noteChange()
         sampleCount += 1
         peakCPU = max(peakCPU, s.cpu.total)
         peakMemory = max(peakMemory, s.memory.used)
@@ -535,6 +577,7 @@ final class MonitorStore: ObservableObject {
     }
 
     func resetPeaks() {
+        objectWillChange.send()
         peakCPU = 0
         peakMemory = 0
         peakRx = 0
