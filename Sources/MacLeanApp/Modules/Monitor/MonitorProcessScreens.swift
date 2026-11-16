@@ -264,6 +264,9 @@ struct MonitorProcessDetailScreen: View {
     @ObservedObject private var monitor = SystemMonitor.shared
     @ObservedObject private var store = MonitorStore.shared
     @State private var permissionDenied = false
+    /// The app's icon, fetched once: asking for it is slow, and the screen is
+    /// evaluated again with every sample.
+    @State private var icon: NSImage?
 
     var body: some View {
         let sample = monitor.processes.first { $0.pid == pid }
@@ -275,7 +278,7 @@ struct MonitorProcessDetailScreen: View {
         let alive = sample != nil || (details?.alive ?? true)
         ScreenScaffold(name, subtitle: alive ? "pid \(pid)\(details?.path.map { " · \($0)" } ?? "")" : "pid \(pid) · no longer running") {
             HStack(spacing: 14) {
-                if let icon = app?.icon {
+                if let icon {
                     Image(nsImage: icon).resizable().frame(width: 48, height: 48)
                 } else {
                     Image(systemName: "gearshape.2").font(.system(size: 30)).foregroundStyle(Theme.muted).frame(width: 48, height: 48)
@@ -337,6 +340,7 @@ struct MonitorProcessDetailScreen: View {
             }
         }
         .task(id: pid) {
+            icon = NSRunningApplication(processIdentifier: pid)?.icon
             while !Task.isCancelled {
                 await store.refreshDetails(pid)
                 await store.loadParents()

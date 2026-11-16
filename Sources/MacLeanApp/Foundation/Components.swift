@@ -226,6 +226,11 @@ struct TileGrid<Content: View>: View {
 
 // MARK: - Numbers
 
+/// A labelled number, with an optional line of detail and a small graph.
+///
+/// The number changes without an animation. It used to roll, which on a live
+/// screen meant a third of every second spent animating every tile at the
+/// display's full frame rate: most of what such a screen cost.
 struct StatTile: View {
     let label: String
     let value: String
@@ -254,7 +259,6 @@ struct StatTile: View {
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
-                    .contentTransition(.numericText())
                 if let unit {
                     Text(unit).font(Type.text(11)).foregroundStyle(Theme.muted)
                 }
@@ -271,7 +275,6 @@ struct StatTile: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 10).fill(Theme.canvas))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line, lineWidth: 1))
-        .animation(.easeOut(duration: 0.3), value: value)
     }
 }
 
@@ -415,14 +418,12 @@ struct RingGauge: View {
                     .font(.system(size: size * 0.2, weight: .semibold, design: .rounded))
                     .foregroundStyle(Theme.ink)
                     .monospacedDigit()
-                    .contentTransition(.numericText())
                 if let caption {
                     Text(caption.uppercased()).font(Type.mono(9)).tracking(0.8).foregroundStyle(Theme.muted)
                 }
             }
         }
         .frame(width: size, height: size)
-        .animation(.easeOut(duration: 0.5), value: value)
     }
 }
 
