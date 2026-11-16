@@ -647,6 +647,23 @@ enum SmokeTest {
         guard let view = window.contentView,
               let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: rep)
+        // What a view caches leaves out its Metal layers, so each live surface
+        // is drawn again off screen and laid over the picture where it sits.
+        if view.bounds.width > 0, let context = NSGraphicsContext(bitmapImageRep: rep)?.cgContext {
+            // The context may already be scaled to the picture's pixels.
+            let scale = CGFloat(rep.pixelsWide) / view.bounds.width / max(0.01, abs(context.ctm.a))
+            func pixels(_ rect: CGRect) -> CGRect {
+                let y = view.isFlipped ? view.bounds.height - rect.maxY : rect.minY
+                return CGRect(x: rect.minX * scale, y: y * scale, width: rect.width * scale, height: rect.height * scale)
+            }
+            for surface in LiveHub.shared.all where surface.window === window && !surface.visibleRect.isEmpty {
+                guard let image = surface.snapshot() else { continue }
+                context.saveGState()
+                context.clip(to: pixels(surface.convert(surface.visibleRect, to: view)))
+                context.draw(image, in: pixels(surface.convert(surface.bounds, to: view)))
+                context.restoreGState()
+            }
+        }
         try? rep.representation(using: .png, properties: [:])?.write(to: url)
     }
 
@@ -659,12 +676,15 @@ enum SmokeTest {
     /// core, memory footprint, and what `LiveVisibility` made of the state).
     ///
     /// - `MACLEAN_SMOKE_STATES` lists the states (default `visible,hidden,closed`):
-    ///   `visible` (MacLean in front), `background` (on screen behind another
+    ///   `visible` (MacLean in front), `resize` (in front, the window resized
+    ///   thirty times a second), `background` (on screen behind another
     ///   app), `label` (window closed, only the menu bar number), `hidden`
     ///   (Cmd-H) and `closed`. The first three are pinned, because the harness
     ///   window opens behind whatever else is on screen; `hidden` and `closed`
     ///   are left to what the windows really report.
-    /// - `MACLEAN_SMOKE_SECTION` picks the screen (default: dashboard).
+    /// - `MACLEAN_SMOKE_SECTION` picks the screen (default: dashboard);
+    ///   `MACLEAN_SMOKE_SCREEN=process` then opens the detail screen of a
+    ///   process (this one).
     /// - `MACLEAN_SMOKE_WARMUP` seconds are left out of the measurement.
     static var idleSeconds: [Double]? {
         guard let raw = ProcessInfo.processInfo.environment["MACLEAN_SMOKE_IDLE"] else { return nil }
@@ -683,6 +703,13 @@ enum SmokeTest {
             SystemMonitor.shared.start()
             Navigator.shared.go(section)
             Navigator.shared.popToRoot()
+            if env["MACLEAN_SMOKE_SCREEN"] == "process" {
+                Navigator.shared.push(.monitor(.processDetail(Int(getpid()))))
+            }
+            // The copy is a real app with a real menu bar item: if someone
+            // clicks around in it, the numbers are for some other screen.
+            let screen = { "\(Navigator.shared.section.rawValue)\(Navigator.shared.path.map { "/\($0)" }.joined())".replacingOccurrences(of: ",", with: ";") }
+            let expected = screen()
             // The harness window opens behind whatever is on screen, so the
             // "visible" state is pinned rather than left to what covers it.
             let visibility = LiveVisibility.shared
@@ -705,7 +732,7 @@ enum SmokeTest {
                     snapshot(window, to: directory.appendingPathComponent("idle-\(section.rawValue)-end.png"))
                 }
             }
-            var rows = "state,seconds,cpu_percent,self_cpu_s,child_cpu_s,footprint_mb,demand,observed\n"
+            var rows = "state,seconds,cpu_percent,self_cpu_s,child_cpu_s,footprint_mb,demand,observed,live,frames,screen\n"
             var windowLog = ""
             for (index, duration) in seconds.enumerated() {
                 let state = states[min(index, states.count - 1)]
@@ -731,18 +758,40 @@ enum SmokeTest {
                 // Let the state change land before the clock starts.
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 let before = ProcessCost.read()
-                try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
+                let framesBefore = LiveHub.shared.counts
+                var resizes = 0
+                if state == "resize", let window {
+                    // What dragging the window's edge does: a new size, and
+                    // with it a new layout and a new frame, every 33 ms. A
+                    // stall shows as far fewer steps than the time allows.
+                    let base = window.frame
+                    let deadline = Date().addingTimeInterval(duration)
+                    while Date() < deadline {
+                        let swing = CGFloat(abs((resizes % 40) - 20)) * 8
+                        window.setFrame(NSRect(x: base.minX, y: base.minY, width: base.width - swing, height: base.height - swing / 2), display: true)
+                        resizes += 1
+                        try? await Task.sleep(nanoseconds: 33_000_000)
+                    }
+                    window.setFrame(base, display: true)
+                } else {
+                    try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
+                }
                 let after = ProcessCost.read()
+                let frames = LiveHub.shared.counts
                 let own = after.selfCPU - before.selfCPU
                 let children = after.childCPU - before.childCPU
                 rows += String(
-                    format: "%@,%.0f,%.2f,%.3f,%.3f,%.0f,%@,%@\n",
+                    format: "%@,%.0f,%.2f,%.3f,%.3f,%.0f,%@,%@,%@,%d,%@\n",
                     state, duration, duration > 0 ? (own + children) / duration * 100 : 0, own, children,
                     Double(after.footprint) / 1_048_576,
-                    String(describing: visibility.demand), String(describing: visibility.observed())
+                    String(describing: visibility.demand), String(describing: visibility.observed()),
+                    LiveRendering.shared.usesMetal ? "metal" : "swiftui", frames.frames - framesBefore.frames,
+                    screen() == expected ? "as-set" : "CHANGED-BY-SOMEONE:\(screen())"
                 )
                 try? rows.write(to: url, atomically: true, encoding: .utf8)
-                windowLog += "== \(state): app hidden \(NSApp.isHidden)\n"
+                windowLog += "== \(state): app hidden \(NSApp.isHidden); live surfaces \(LiveHub.shared.all.count), "
+                    + "frames \(frames.frames - framesBefore.frames), refused \(frames.refused - framesBefore.refused)"
+                    + (state == "resize" ? ", resized \(resizes) times in \(Int(duration)) s" : "") + "\n"
                 for item in NSApp.windows {
                     let s = LiveVisibility.state(of: item)
                     windowLog += "  \(item.className) id=\(item.identifier?.rawValue ?? "-") level=\(item.level.rawValue) "

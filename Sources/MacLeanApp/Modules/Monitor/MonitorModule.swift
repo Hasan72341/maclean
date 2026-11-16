@@ -225,11 +225,12 @@ struct MonitorCopyCommand: View {
 }
 
 struct MonitorPauseButton: View {
-    @ObservedObject private var store = MonitorStore.shared
+    // Not the store itself, which announces a change with every sample.
+    @ObservedObject private var shape = LiveShape.shared
 
     var body: some View {
-        Button(store.paused ? "Resume" : "Pause") { store.setPaused(!store.paused) }
+        Button(shape.paused ? "Resume" : "Pause") { MonitorStore.shared.setPaused(!shape.paused) }
             .buttonStyle(EditorialButtonStyle(kind: .secondary))
-            .help(store.paused ? "Resume live sampling" : "Pause live sampling")
+            .help(shape.paused ? "Resume live sampling" : "Pause live sampling")
     }
 }

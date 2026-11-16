@@ -258,25 +258,25 @@ private struct ShellSidebarRow: View {
     }
 }
 
-/// The three live meters at the foot of the sidebar. Their own view, so a
-/// sample re-evaluates these three bars and not every row above them.
+/// The three live meters at the foot of the sidebar: SwiftUI draws the labels
+/// and tracks, the surface's Metal layer the bars and percentages.
 private struct SidebarMeters: View {
-    @EnvironmentObject private var monitor: SystemMonitor
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Hairline()
-            MiniMeter(label: "CPU", value: monitor.latest.cpu.total, tint: Theme.accent)
-            MiniMeter(label: "RAM", value: monitor.latest.memory.usedFraction, tint: Theme.info)
-            MiniMeter(label: "DISK", value: monitor.latest.disk.usedFraction, tint: Theme.warning)
+        LiveSurface {
+            VStack(alignment: .leading, spacing: 8) {
+                Hairline()
+                MiniMeter(label: "CPU", tint: Theme.accent) { $0.s.cpu.total }
+                MiniMeter(label: "RAM", tint: Theme.info) { $0.s.memory.usedFraction }
+                MiniMeter(label: "DISK", tint: Theme.warning) { $0.s.disk.usedFraction }
+            }
         }
     }
 }
 
 private struct MiniMeter: View {
     let label: String
-    let value: Double
     let tint: Color
+    let value: LiveValue<Double>
 
     var body: some View {
         HStack(spacing: 8) {
@@ -284,75 +284,33 @@ private struct MiniMeter: View {
                 .font(Type.mono(9, weight: .semibold))
                 .foregroundStyle(Theme.faint)
                 .frame(width: 32, alignment: .leading)
-            GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Theme.line)
-                    Capsule().fill(tint)
-                        .frame(width: max(2, proxy.size.width * min(1, max(0, value))))
-                }
+            Capsule().fill(Theme.line)
+                .frame(height: 5)
+                .overlay { LiveSlot(content: .meter(tint: tint, value: value)) }
+            LiveText(.mono(9), color: { _ in Theme.muted }, width: .fixed(34), align: .trailing, label: label) { [value] in
+                String(format: "%3.0f%%", value($0) * 100)
             }
-            .frame(height: 5)
-            Text(String(format: "%3.0f%%", value * 100))
-                .font(Type.mono(9))
-                .foregroundStyle(Theme.muted)
-                .frame(width: 34, alignment: .trailing)
         }
-        .animation(.easeOut(duration: 0.4), value: value)
     }
 }
 
-/// Bottom strip with live numbers on every screen.
+/// Bottom strip with live numbers on every screen. One slot: which readings
+/// fit is decided when a frame is drawn, since it depends on their widths.
 private struct LiveStatusStrip: View {
-    @EnvironmentObject private var monitor: SystemMonitor
     @EnvironmentObject private var activity: ActivityLog
 
     var body: some View {
-        // Drops the least important readings first as the window narrows.
-        ViewThatFits(in: .horizontal) {
-            strip(level: 3)
-            strip(level: 2)
-            strip(level: 1)
-            strip(level: 0)
+        LiveSurface {
+            LiveSlot(content: .strip(LiveStripSpec(
+                last: activity.entries.first.map { "LAST: \($0.title) · \(Format.bytes($0.bytes))" },
+                freedLong: "FREED TOTAL \(Format.bytes(activity.totalFreed))",
+                freedShort: "FREED \(Format.bytes(activity.totalFreed))"
+            )))
         }
         .padding(.horizontal, 20)
         .frame(height: 28 * max(1, Type.scale))
         .background(Theme.canvas)
         .overlay(alignment: .top) { Hairline() }
-    }
-
-    private func strip(level: Int) -> some View {
-        let s = monitor.latest
-        return HStack(spacing: 18) {
-            stat("CPU", String(format: "%.0f%%", s.cpu.total * 100))
-            stat("MEM", level >= 2 ? "\(Format.bytes(s.memory.used)) / \(Format.bytes(s.memory.total))" : Format.bytes(s.memory.used))
-            stat("FREE", Format.bytes(s.disk.available))
-            if level >= 1 {
-                stat("↓", Format.rate(s.network.rxPerSec))
-                stat("↑", Format.rate(s.network.txPerSec))
-            }
-            if level >= 2, let battery = s.battery {
-                stat("BAT", "\(battery.percent)%\(battery.isCharging ? " ⚡︎" : "")")
-            }
-            Spacer(minLength: 12)
-            if level >= 3, let last = activity.entries.first {
-                Text("LAST: \(last.title) · \(Format.bytes(last.bytes))")
-                    .font(Type.mono(9))
-                    .foregroundStyle(Theme.faint)
-                    .lineLimit(1)
-            }
-            Text(level >= 1 ? "FREED TOTAL \(Format.bytes(activity.totalFreed))" : "FREED \(Format.bytes(activity.totalFreed))")
-                .font(Type.mono(9, weight: .semibold))
-                .foregroundStyle(Theme.success)
-                .fixedSize()
-        }
-    }
-
-    private func stat(_ label: String, _ value: String) -> some View {
-        HStack(spacing: 5) {
-            Text(label).font(Type.mono(9, weight: .semibold)).foregroundStyle(Theme.faint)
-            Text(value).font(Type.mono(10)).foregroundStyle(Theme.ink).monospacedDigit()
-        }
-        .fixedSize()
     }
 }
 

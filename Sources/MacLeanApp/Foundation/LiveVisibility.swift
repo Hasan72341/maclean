@@ -97,7 +97,10 @@ final class LiveVisibility {
     /// Looks at the windows again. Cheap; the sampling loop also calls it, so
     /// a missed notice corrects itself within one sample.
     func refresh() {
-        let next = forced ?? observed()
+        // Looked at even when the answer is pinned: it also counts the menu
+        // bar copies, which set the pace of the number shown there.
+        let seen = observed()
+        let next = forced ?? seen
         if next != demandChanges.value { demandChanges.send(next) }
     }
 

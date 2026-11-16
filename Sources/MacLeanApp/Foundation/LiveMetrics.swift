@@ -455,10 +455,13 @@ actor MetricsSampler {
 /// - Nothing showing: no work at all.
 @MainActor
 final class SystemMonitor: ObservableObject {
-    static let shared = SystemMonitor()
-    static let historyLength = 120
+    static let shared = SystemMonitor(savedInterval: UserDefaults.standard.double(forKey: intervalKey))
+    nonisolated static let historyLength = 120
     /// How often the views are refreshed while another app is in front.
     static let backgroundRefreshSeconds: TimeInterval = 3
+    /// How often a view that shows the process list gets a new one (sooner
+    /// at sampling intervals under a second, never more than once a sample).
+    nonisolated static let processListSeconds: TimeInterval = 3
     /// How often a view that only needs the busiest process gets a new list.
     static let processSummarySeconds: TimeInterval = 15
     /// The graphs start afresh once no window has been on screen for longer
@@ -480,7 +483,20 @@ final class SystemMonitor: ObservableObject {
     private(set) var diskWriteHistory: [Double] = []
     private(set) var loadHistory: [Double] = []
     private(set) var healthHistory: [Double] = []
-    @Published var intervalSeconds: Double = 1
+    /// Two seconds unless the user picks otherwise (Settings › Monitoring):
+    /// half the work of one second, and still quick enough to watch.
+    nonisolated static let defaultIntervalSeconds: Double = 2
+    /// Where the user's choice is kept.
+    nonisolated static let intervalKey = "maclean.monitorInterval"
+
+    @Published var intervalSeconds: Double = SystemMonitor.defaultIntervalSeconds
+
+    /// Starts at the interval the user chose, if any (zero or nil means no
+    /// choice). It used to be applied only once something opened the
+    /// settings, so a launch could run at the default for a while.
+    init(savedInterval: Double? = nil) {
+        if let savedInterval, savedInterval > 0 { intervalSeconds = savedInterval }
+    }
 
     /// Every sample taken while a window is on screen, sent on the main actor.
     let snapshotUpdates = PassthroughSubject<MetricsSnapshot, Never>()
@@ -499,7 +515,7 @@ final class SystemMonitor: ObservableObject {
     /// users' processes without root), by far the most expensive thing the
     /// monitor does. So the list is refreshed only while something reads it:
     /// a view on screen reads it again after every update, which asks for the
-    /// next one. Refreshed every third sample.
+    /// next one. Refreshed about every `processListSeconds`.
     var processes: [ProcessSample] {
         processListWanted = true
         return processStore
@@ -524,7 +540,6 @@ final class SystemMonitor: ObservableObject {
     private var processListWanted = false
     private var processSummaryWanted = false
     private var processesRefreshedAt: TimeInterval = -.infinity
-    private var samplesSinceProcesses = 3
 
     private let sampler = MetricsSampler()
     private var task: Task<Void, Never>?
@@ -683,11 +698,20 @@ final class SystemMonitor: ObservableObject {
 
     private func processRefreshDue() -> Bool {
         guard LiveVisibility.shared.demand.showsWindow else { return false }
-        if processListWanted { return samplesSinceProcesses >= 3 }
-        if processSummaryWanted {
-            return ProcessInfo.processInfo.systemUptime - processesRefreshedAt >= Self.processSummarySeconds
-        }
+        let since = ProcessInfo.processInfo.systemUptime - processesRefreshedAt
+        if processListWanted { return Self.processListDue(after: since, interval: intervalSeconds) }
+        if processSummaryWanted { return since >= Self.processSummarySeconds }
         return false
+    }
+
+    /// Whether a process list fetched `since` seconds ago is due again.
+    /// Every third sample at a second or less, as it always was; at slower
+    /// sampling, the first sample three seconds on, so that halving the
+    /// sampling rate does not halve how fresh the process screens are.
+    nonisolated static func processListDue(after since: TimeInterval, interval: Double) -> Bool {
+        let period = min(3 * interval, max(processListSeconds, interval))
+        // A quarter of a sample of slack: samples never land exactly on time.
+        return since >= period - 0.25 * min(1, interval)
     }
 
     // MARK: Taking values in
@@ -696,7 +720,6 @@ final class SystemMonitor: ObservableObject {
         announce(present: present)
         processStore = list
         processesRefreshedAt = ProcessInfo.processInfo.systemUptime
-        samplesSinceProcesses = 0
         // Whoever still shows the list reads it again after this update.
         processListWanted = false
         processSummaryWanted = false
@@ -710,7 +733,6 @@ final class SystemMonitor: ObservableObject {
         announce(present: present)
         if let historyAt, now - historyAt > max(Self.historyGapSeconds, 4 * intervalSeconds) { clearHistory() }
         historyAt = now
-        samplesSinceProcesses += 1
         latest = s
         push(&cpuHistory, s.cpu.total)
         push(&cpuUserHistory, s.cpu.user)

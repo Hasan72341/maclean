@@ -85,7 +85,7 @@ final class SettingsStore: ObservableObject {
 
     static let appearanceKey = "maclean.appearance"
     static let permanentKey = "maclean.permanentDelete"
-    static let intervalKey = "maclean.monitorInterval"
+    static let intervalKey = SystemMonitor.intervalKey
     static let linkPath = "/usr/local/bin/maclean"
 
     @Published var appearance: SettingsAppearance = .system
@@ -116,8 +116,7 @@ final class SettingsStore: ObservableObject {
         let defaults = UserDefaults.standard
         appearance = SettingsAppearance(rawValue: defaults.string(forKey: Self.appearanceKey) ?? "") ?? .system
         permanentDelete = defaults.bool(forKey: Self.permanentKey)
-        let interval = defaults.double(forKey: Self.intervalKey)
-        if interval > 0 { SystemMonitor.shared.intervalSeconds = interval }
+        // The monitor reads its own interval when it is created.
     }
 
     static var appSupport: URL {

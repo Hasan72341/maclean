@@ -525,6 +525,10 @@ struct NavRow: View {
     let title: String
     var subtitle: String? = nil
     var value: String? = nil
+    /// A value that changes with every sample, drawn by the enclosing `LiveSurface`.
+    var liveValue: LiveValue<String>? = nil
+    /// A string as wide as the live value gets.
+    var liveSample = "00.00"
     var tint: Color = Theme.accent
     var route: Route? = nil
     var action: (() -> Void)? = nil
@@ -550,6 +554,9 @@ struct NavRow: View {
                 Spacer(minLength: 8)
                 if let value {
                     Text(value).font(Type.mono(12, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
+                }
+                if let liveValue {
+                    LiveText(.mono(12, weight: .semibold), width: .like(liveSample), align: .trailing, label: title, text: liveValue)
                 }
                 Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.faint)
             }

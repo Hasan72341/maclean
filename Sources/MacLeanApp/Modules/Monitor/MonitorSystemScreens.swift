@@ -327,7 +327,7 @@ struct MonitorSamplingScreen: View {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 10) {
                         ForEach([0.5, 1.0, 2.0, 5.0], id: \.self) { value in
-                            Button(String(format: "%g s", value)) { monitor.intervalSeconds = value }
+                            Button(String(format: "%g s", value)) { SettingsStore.shared.setInterval(value) }
                                 .buttonStyle(EditorialButtonStyle(kind: monitor.intervalSeconds == value ? .primary : .secondary))
                         }
                     }

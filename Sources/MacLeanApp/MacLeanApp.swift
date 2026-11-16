@@ -139,9 +139,17 @@ struct ProtectionPayload: Decodable {
 
 enum Format {
     static func bytes(_ value: Int64) -> String {
+        // One formatter per thread: making one costs far more than using it,
+        // and the live views format a dozen sizes with every sample.
+        let key = "maclean.byteFormatter"
+        let storage = Thread.current.threadDictionary
+        if let formatter = storage[key] as? ByteCountFormatter {
+            return formatter.string(fromByteCount: value)
+        }
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
         formatter.allowsNonnumericFormatting = false
+        storage[key] = formatter
         return formatter.string(fromByteCount: value)
     }
 

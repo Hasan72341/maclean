@@ -5,11 +5,17 @@
 #   scripts/bench-idle.sh                         dashboard, 30 s per state
 #   scripts/bench-idle.sh 20                      20 s per state
 #   SECTION=settings scripts/bench-idle.sh        another screen
+#   SCREEN=process scripts/bench-idle.sh          a process's detail screen
 #   STATES=visible,hidden scripts/bench-idle.sh   chosen states
 #   LABEL=icon scripts/bench-idle.sh              menu bar item without a number
+#   LIVE=swiftui scripts/bench-idle.sh            live parts drawn by SwiftUI, not Metal
+#   SHOT=/some/dir scripts/bench-idle.sh          also save pictures of the screen there
+#   SIZE=1240x1400 scripts/bench-idle.sh          window size for the run
+#   INTERVAL=1 scripts/bench-idle.sh              sampling interval in seconds
 #
-# States: visible (MacLean in front), background (on screen behind another
-# app), label (window closed, only the menu bar number), hidden (Cmd-H), closed.
+# States: visible (MacLean in front), resize (in front, the window resized
+# thirty times a second), background (on screen behind another app), label
+# (window closed, only the menu bar number), hidden (Cmd-H), closed.
 #
 # It runs a private copy of the release build under its own bundle identifier,
 # opened in the background, so the installed MacLean and its settings are left
@@ -64,12 +70,25 @@ ARGS=(
   --env "MACLEAN_SMOKE_SECTION=$SECTION"
   --env "MACLEAN_SMOKE_WARMUP=$WARMUP"
 )
-if [[ -n "${LABEL:-}" ]]; then ARGS+=(--args -menubar.label "$LABEL"); fi
+if [[ -n "${LIVE:-}" ]]; then ARGS+=(--env "MACLEAN_LIVE=$LIVE"); fi
+if [[ -n "${SCREEN:-}" ]]; then ARGS+=(--env "MACLEAN_SMOKE_SCREEN=$SCREEN"); fi
+if [[ -n "${SIZE:-}" ]]; then ARGS+=(--env "MACLEAN_SMOKE_SIZE=$SIZE"); fi
+if [[ -n "${SHOT:-}" ]]; then ARGS+=(--env "MACLEAN_SMOKE_SHOT=1"); fi
+# Settings for the copy, passed as launch arguments so nothing is stored.
+DEFAULTS=()
+if [[ -n "${LABEL:-}" ]]; then DEFAULTS+=(-menubar.label "$LABEL"); fi
+if [[ -n "${INTERVAL:-}" ]]; then DEFAULTS+=(-maclean.monitorInterval "$INTERVAL"); fi
+if [[ ${#DEFAULTS[@]} -gt 0 ]]; then ARGS+=(--args "${DEFAULTS[@]}"); fi
 
 echo "Measuring $SECTION: $STATES, ${SECONDS_EACH}s each (about $(( COUNT * (SECONDS_EACH + 2) + WARMUP + 3 ))s)…"
 open -g -n -W "$APP" "${ARGS[@]}"
+if [[ -n "${SHOT:-}" ]]; then
+  mkdir -p "$SHOT"
+  cp "$WORK"/out/*.png "$SHOT"/ 2>/dev/null || true
+fi
 if [[ -f "$WORK/out/idle.csv" ]]; then
   column -s, -t "$WORK/out/idle.csv"
+  if [[ -n "${SHOW_WINDOWS:-}" ]]; then cat "$WORK/out/idle-windows.txt"; fi
 else
   echo "no result: the app quit before it finished" >&2
   exit 1

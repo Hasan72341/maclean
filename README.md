@@ -139,7 +139,7 @@ sections. Every section keeps its own back stack (Back button, breadcrumbs,
 ⌘[ / Esc), and every screen calls MacLeanCore directly:
 
 - **Dashboard** — live CPU/per-core/memory/swap/disk I/O/network/battery graphs
-  (1 s sampling), health score, processes with quit/force quit, volumes, system info
+  (2 s sampling by default, drawn by Metal), health score, processes with quit/force quit, volumes, system info
 - **Cleanup** — Smart Scan with per-category progress and a live verbose scan
   console (every rule, folder, skipped entry and finding, with per-rule timings),
   category → rule → item drill-down, selective cleaning, Trash bins, editable rules,
