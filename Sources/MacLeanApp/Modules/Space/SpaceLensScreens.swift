@@ -798,7 +798,13 @@ struct SpaceLensSmallScreen: View {
             return
         }
         state = .loading("Measuring…")
-        items = await engine { LensScanner.foldedItems(of: folder) }
+        do {
+            items = try await RustBackend.foldedItems(of: folder)
+        } catch {
+            items = []
+            state = .failed(error.localizedDescription)
+            return
+        }
         selection.formIntersection(items.map(\.path))
         state = .loaded(Date())
     }

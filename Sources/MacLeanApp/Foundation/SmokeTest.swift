@@ -594,7 +594,7 @@ enum SmokeTest {
             nav.push(.space(.lensSmall(small.path)))
             await wait(1.2)
             shot("lens-small-items")
-            let folded = LensScanner.foldedItems(of: small)
+            let folded = (try? await RustBackend.foldedItems(of: small)) ?? []
             check(folded.count == countBefore, "smaller-items screen lists \(folded.count)/\(countBefore) grouped items")
             let victims = Array(folded.filter { !$0.isDirectory }.prefix(5))
             let summary = await store.remove(victims, title: "Smoke test: smaller items")

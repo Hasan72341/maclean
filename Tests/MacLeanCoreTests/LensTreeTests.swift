@@ -117,6 +117,83 @@ struct LensArchiveTests {
         #expect(LensArchive.header(at: file)?.items == loaded.header.items)
     }
 
+    @Test func readsMapsSavedByEarlierVersions() throws {
+        // Version 1, as the app wrote maps before it used the engine's
+        // format: every date a number, every kind's bytes written out.
+        var body = [UInt8]()
+        func put<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { body.append(contentsOf: $0) } }
+        func item(flags: UInt8, kind: UInt8, name: String, bytes: Int64, modified: Double, kinds: [Int64]?, children: UInt32) {
+            body.append(flags); body.append(kind)
+            put(UInt16(name.utf8.count)); body.append(contentsOf: Array(name.utf8))
+            put(bytes); put(UInt32(1)); put(UInt32(0)); put(modified.bitPattern); put(UInt32(0)); put(UInt32(0))
+            for value in kinds ?? [] { put(value) }
+            put(children)
+        }
+        item(flags: 1 | 8, kind: 7, name: "old", bytes: 5_000, modified: .nan, kinds: [0, 5_000, 0, 0, 0, 0, 0, 0], children: 1)
+        item(flags: 0, kind: 1, name: "clip.mov", bytes: 5_000, modified: 1_700_000_000.5, kinds: nil, children: 0)
+        let header = #"{"root":"/tmp/old","scanned":700000000,"duration":1.5,"bytes":5000,"files":1,"folders":0,"unreadableSamples":[],"largest":[{"path":"/tmp/old/clip.mov","bytes":5000,"modified":721692800,"kind":1}],"items":2}"#
+        var data = Data("MLNS".utf8)
+        data.append(1)
+        withUnsafeBytes(of: UInt32(header.utf8.count).littleEndian) { data.append(contentsOf: $0) }
+        data.append(Data(header.utf8))
+        data.append(contentsOf: body)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("lens-v1-\(UUID().uuidString).mlens")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try data.write(to: file)
+
+        let loaded = try #require(LensArchive.read(file))
+        #expect(loaded.header.scanned == Date(timeIntervalSinceReferenceDate: 700_000_000))
+        #expect(loaded.header.options == nil && loaded.header.journal == nil)
+        #expect(loaded.header.largest.first?.modified == Date(timeIntervalSinceReferenceDate: 721_692_800))
+        #expect(loaded.result.root.kindBytes == [0, 5_000, 0, 0, 0, 0, 0, 0])
+        #expect(loaded.result.root.modified == nil)
+        let clip = try #require(loaded.result.root.find("/tmp/old/clip.mov"))
+        #expect(clip.kind == .video && clip.bytes == 5_000)
+        #expect(clip.modified == Date(timeIntervalSince1970: 1_700_000_000.5))
+        #expect(LensArchive.header(at: file)?.items == 2)
+    }
+
+    @Test func aSavedMapKeepsWhatTheEngineContinuesFrom() throws {
+        let (root, result) = try tree()
+        defer { try? FileManager.default.removeItem(at: root) }
+        // The header of a map the engine stored: the limits it folded with,
+        // the journal point of its scan, and dates as text.
+        let stored = """
+        {"root":"\(result.root.path)","scanned":700000000.25,"duration":0.5,"bytes":1,"files":1,"folders":1,"unreadableSamples":[],
+         "largest":[{"path":"\(result.root.path)/a/movie.mov","bytes":2000000,"modified":"2023-11-14T22:13:20Z","kind":1}],"items":1,
+         "options":{"keepFileBytes":1048576,"keepTopFiles":12,"keepFolderBytes":1048576,"keepTopFolders":24,"largestMinBytes":52428800,"largestCount":300,"crossVolumes":false},
+         "journal":{"device":16777234,"uuid":"0A1B2C3D-0000-4000-8000-00000000ABCD","eventId":18446744073709551000}}
+        """
+        let source = try JSONDecoder().decode(LensArchive.Header.self, from: Data(stored.utf8))
+        #expect(source.largest.first?.modified == Date(timeIntervalSince1970: 1_700_000_000))
+        #expect(source.journal?.eventId == 18_446_744_073_709_551_000)
+
+        let file = root.appendingPathComponent("map.mlens")
+        try #require(LensArchive.encode(result, source: source).0).write(to: file)
+        let back = try #require(LensArchive.read(file)).header
+        #expect(back.options == source.options && back.options?.keepTopFolders == 24)
+        #expect(back.journal == source.journal)
+        #expect(back.files == result.root.files, "the totals are the tree's, not the old header's")
+
+        // Another folder's journal point says nothing about this tree.
+        let other = try JSONDecoder().decode(LensArchive.Header.self, from: Data(stored.replacingOccurrences(of: "\"root\":\"\(result.root.path)\"", with: "\"root\":\"/elsewhere\"").utf8))
+        try #require(LensArchive.encode(result, source: other).0).write(to: file)
+        #expect(LensArchive.header(at: file)?.journal == nil)
+    }
+
+    @Test func datesAndKindsSurviveTheRoundTrip() throws {
+        let (root, result) = try tree()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("map.mlens")
+        try #require(LensArchive.encode(result).0).write(to: file)
+        let back = try #require(LensArchive.read(file)).result
+        func pairs(_ item: LensItem) -> [String] {
+            ["\(item.path)|\(item.kindBytes)|\(item.modified.map { Int($0.timeIntervalSince1970 * 1_000) } ?? -1)"] + item.children.flatMap(pairs)
+        }
+        #expect(pairs(back.root) == pairs(result.root))
+        #expect(back.largest.map(\.path) == result.largest.map(\.path))
+    }
+
     @Test func foldedItemsListAndShrink() throws {
         let (root, result) = try tree()
         defer { try? FileManager.default.removeItem(at: root) }

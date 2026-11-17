@@ -1060,7 +1060,12 @@ impl Context<'_> {
                             && plan
                                 .and_then(|plan| plan.declared_deep(&child_path))
                                 .unwrap_or(false));
-                    let reuse = !declared && !below && cached_child.is_some();
+                    // A subtree with a folder that could not be read is walked
+                    // again down to that folder: access may have been granted
+                    // since (Full Disk Access is), and the journal never says.
+                    let reuse = !declared
+                        && !below
+                        && cached_child.as_ref().is_some_and(|child| child.unreadable == 0);
                     let rank = self.subdir_priority(&child_path, &entry_name, cached_child.as_ref());
                     subdirs.push(PendingDir {
                         path: child_path,
@@ -1711,6 +1716,38 @@ mod tests {
         assert_eq!(progress.unreadable, 2);
         assert_eq!(result.unreadable_samples.len(), 2);
         assert_eq!(result.root.files, 1);
+    }
+
+    #[test]
+    fn a_stored_map_is_not_trusted_where_a_folder_could_not_be_read() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        write(root.path(), "open/a/file.bin", 4_000);
+        write(root.path(), "open/b/file.bin", 5_000);
+        write(root.path(), "guarded/inner/secret.bin", 3_000_000);
+        write(root.path(), "guarded/beside.bin", 1_000);
+        let inner = root.path().join("guarded/inner");
+        fs::set_permissions(&inner, fs::Permissions::from_mode(0o000)).unwrap();
+        let (first, _) = scan_at(root.path(), Width::fixed(2));
+        fs::set_permissions(&inner, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(first.root.unreadable, 1);
+        assert_eq!(first.root.files, 3);
+
+        // Nothing is reported changed: access was granted, no file was touched.
+        let plan = RefreshPlan::from_changes(&first.root.path, &[]);
+        let progress = LensProgress::new();
+        let again = refresh(root.path(), &LensOptions::default(), &progress, first, &plan);
+        assert_eq!(again.root.unreadable, 0);
+        assert_eq!(again.root.files, 4);
+        assert!(again.root.bytes >= 3_000_000);
+        // Read again: the root, the folder above the one that was closed, and
+        // that one. The rest came from the stored map.
+        assert_eq!(progress.snapshot().folders, 3);
+        let (fresh, _) = scan_at(root.path(), Width::fixed(1));
+        assert_same(&fresh.root, &again.root);
     }
 
     #[test]

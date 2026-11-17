@@ -235,8 +235,86 @@ impl Drop for ProgressThreads {
     }
 }
 
+/// Writes the map of what a folder's "smaller items" entry stands for: every
+/// entry of `folder` that the map does not show by name, each measured.
+///
+/// The names it does show come on standard input as a JSON array. The answer
+/// is an archive like a scan's, the folder at its root and the items as its
+/// children, so the app reads both the same way.
+fn folded_command(args: &ParsedArgs, folder: &str) -> Result<i32, CliError> {
+    use std::io::Read;
+    let Some(archive) = args.last_value("--archive") else {
+        return Err(CliError::new("--folded-of needs --archive <file>", 2));
+    };
+    let mut input = String::new();
+    io::stdin()
+        .read_to_string(&mut input)
+        .map_err(|error| CliError::new(format!("could not read the kept names: {}", error), 2))?;
+    let kept: Vec<String> = if input.trim().is_empty() {
+        Vec::new()
+    } else {
+        serde_json::from_str(&input)
+            .map_err(|error| CliError::new(format!("invalid kept names: {}", error), 2))?
+    };
+    let path = maclean_core::safety::standardized(folder);
+    if !Path::new(&path).is_dir() {
+        return Err(CliError::new(format!("not a folder: {}", path), 2));
+    }
+    let item = |path: String, name: String, children: Vec<LensItem>| LensItem {
+        path,
+        name,
+        is_directory: true,
+        is_package: false,
+        is_aggregate: false,
+        aggregate_count: 0,
+        kind: lens_tree::LensKind::Other,
+        bytes: 0,
+        files: 0,
+        folders: 0,
+        modified: None,
+        children,
+        kind_bytes: vec![0; lens_tree::LensKind::ALL.len()],
+        unreadable: 0,
+    };
+    let name = Path::new(&path)
+        .file_name()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.clone());
+    let shown = kept
+        .into_iter()
+        .map(|name| item(format!("{}/{}", path.trim_end_matches('/'), name), name, Vec::new()))
+        .collect();
+    let mut root = item(path, name, shown);
+    let items = lens_tree::folded_items(&root);
+    root.bytes = items.iter().map(|item| item.bytes).sum();
+    root.files = items.iter().map(|item| item.files).sum();
+    root.folders = items.iter().filter(|item| item.is_directory).count() as i64;
+    let count = items.len();
+    root.children = items;
+    let result = LensResult {
+        root,
+        largest: Vec::new(),
+        duration: 0.0,
+        unreadable_samples: Vec::new(),
+        cancelled: false,
+        volume_total: None,
+        volume_available: None,
+    };
+    let (data, _) = lens_archive::encode(&result, Date::now());
+    let Some(data) = data else {
+        return Err(CliError::new("could not encode the items", 1));
+    };
+    std::fs::write(archive, &data)
+        .map_err(|error| CliError::new(format!("could not write the items: {}", error), 1))?;
+    println!("{} items · {}", count, human_bytes(result.root.bytes));
+    Ok(0)
+}
+
 pub fn lens_command(args: &ParsedArgs) -> Result<i32, CliError> {
     let command_started = Instant::now();
+    if let Some(folder) = args.last_value("--folded-of") {
+        return folded_command(args, folder);
+    }
     if let Some(directory) = args.last_value("--cache-dir") {
         std::env::set_var("MACLEAN_LENS_CACHE", directory);
     }
@@ -867,14 +945,22 @@ fn finish_exact(
         if run.result.cancelled {
             return Err(CliError::new("cancelled", 130));
         }
-        let (data, _) = lens_archive::encode(&run.result, Date::now());
-        let Some(data) = data else {
-            return Err(CliError::new("could not encode the map", 1));
-        };
         let target = PathBuf::from(archive);
         let temporary = target.with_extension("mlens.tmp");
-        std::fs::write(&temporary, &data)
-            .map_err(|error| CliError::new(format!("could not write map: {}", error), 1))?;
+        // A scan that left its map in the store hands over that same map. It
+        // carries the journal point the next scan starts from, so whoever
+        // edits the map and stores it again does not end that.
+        let stored = lens_archive::file_for(root_text);
+        let copied = run.snapshot_ready
+            && lens_archive::header_at(&stored).is_some_and(|header| header.root == root_text)
+            && std::fs::copy(&stored, &temporary).is_ok();
+        if !copied {
+            let Some(data) = lens_archive::encode_shaped(&run.result, Date::now(), options) else {
+                return Err(CliError::new("could not encode the map", 1));
+            };
+            std::fs::write(&temporary, &data)
+                .map_err(|error| CliError::new(format!("could not write map: {}", error), 1))?;
+        }
         std::fs::rename(&temporary, &target)
             .map_err(|error| CliError::new(format!("could not write map: {}", error), 1))?;
         if let Some(owner) = args.last_value("--owner") {

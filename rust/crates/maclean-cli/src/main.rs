@@ -68,7 +68,7 @@ struct ParsedArgs {
     positionals: Vec<String>,
 }
 
-const VALUE_FLAGS: [&str; 28] = [
+const VALUE_FLAGS: [&str; 29] = [
     "--cache-dir",
     "--category",
     "--mode",
@@ -97,6 +97,7 @@ const VALUE_FLAGS: [&str; 28] = [
     "--progress-file",
     "--owner",
     "--recent-days",
+    "--folded-of",
 ];
 
 impl ParsedArgs {

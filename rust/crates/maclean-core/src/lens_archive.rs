@@ -179,6 +179,12 @@ pub fn encode(result: &LensResult, scanned: Date) -> (Option<Vec<u8>>, PathBuf) 
     )
 }
 
+/// A map folded with `options`, with no journal point: one that can be read
+/// and shown, and that a later scan replaces instead of bringing up to date.
+pub fn encode_shaped(result: &LensResult, scanned: Date, options: &LensOptions) -> Option<Vec<u8>> {
+    encode_with(result, scanned, None, options)
+}
+
 pub fn store(data: &[u8], url: &Path, keep: usize) -> Option<PathBuf> {
     let directory = directory();
     fs::create_dir_all(&directory).ok()?;

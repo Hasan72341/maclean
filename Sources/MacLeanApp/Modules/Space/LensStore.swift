@@ -73,7 +73,11 @@ final class LensStore: ObservableObject {
         var fromDisk = false
         /// Scanned by the CLI as root after the administrator password prompt.
         var elevated = false
-        var adminCancelFile: String?
+        /// The file whose appearance stops the engine's scan.
+        var cancelFile: String?
+        /// What the map was read with. Saving the map writes its journal
+        /// point back, which the engine's next scan starts from.
+        var header: LensArchive.Header?
         var note: String?
         var scanned: Date?
         var bytesHistory: [Double] = []
@@ -145,8 +149,8 @@ final class LensStore: ObservableObject {
             openSaved(header.root)
             return
         }
-        if root == "/", !Self.adminDisabled, let cli = CLI.locate(), getuid() != 0 {
-            scanAsAdmin(root, cli: cli.path)
+        if root == "/", !Self.adminDisabled, getuid() != 0 {
+            runScan(root, elevated: true)
             return
         }
         startScan(root)
@@ -156,111 +160,116 @@ final class LensStore: ObservableObject {
     nonisolated static var adminDisabled: Bool { ProcessInfo.processInfo.environment["MACLEAN_LENS_NO_ADMIN"] != nil }
 
     private func startScan(_ root: String, note: String? = nil) {
+        runScan(root, elevated: false, note: note)
+    }
+
+    /// Scans `root` with the engine binary, which walks the folder and writes
+    /// the map to a file this app then loads; its counters are polled from a
+    /// second file while it runs.
+    ///
+    /// `elevated` runs it as root after macOS has asked for the administrator
+    /// password, so that system folders are measured too.
+    private func runScan(_ root: String, elevated: Bool, note: String? = nil) {
         let session = Session(root: root)
+        session.elevated = elevated
         session.note = note
-        session.state = .loading("Scanning \(SpacePaths.display(root))…")
+        session.state = .loading(elevated ? "Waiting for administrator password…" : "Scanning \(SpacePaths.display(root))…")
         sessions[root] = session
         revision += 1
 
-        let progress = session.progress
-        let url = URL(fileURLWithPath: root)
+        let binary: URL
+        do {
+            binary = try RustBackend.binaryPath()
+        } catch {
+            session.finished = Date()
+            session.state = .failed(error.localizedDescription)
+            revision += 1
+            return
+        }
+        let work = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/MacLean/LensScan")
+        try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let files = RustBackend.LensFiles(directory: work)
+        session.cancelFile = files.cancel
+        let arguments = RustBackend.lensScanArguments(root: root, files: files, elevated: elevated)
+
         Task {
             // Live counters twice a second while the engine walks the tree.
             var lastFiles = 0
             while session.state.isLoading {
-                let snap = progress.snapshot
-                session.live = snap
-                session.rateHistory.append(Double(snap.files - lastFiles) * 2)
-                session.bytesHistory.append(Double(snap.bytes))
-                if session.rateHistory.count > 120 { session.rateHistory.removeFirst() }
-                if session.bytesHistory.count > 120 { session.bytesHistory.removeFirst() }
-                lastFiles = snap.files
-                revision += 1
-                try? await Task.sleep(nanoseconds: 500_000_000)
-            }
-        }
-        Task {
-            let result = await engine(priority: .userInitiated) { LensScanner.scan(root: url, progress: progress) }
-            session.live = progress.snapshot
-            session.finished = Date()
-            if result.cancelled {
-                session.state = .failed("Scan cancelled")
-                sessions[root] = nil
-            } else if !FileManager.default.isReadableFile(atPath: root) {
-                session.state = .failed("MacLean cannot read this folder. Grant Full Disk Access in System Settings › Privacy & Security.")
-            } else {
-                session.result = result
-                session.scanned = Date()
-                session.state = .loaded(Date())
-                save(root)
-            }
-            revision += 1
-        }
-    }
-
-    /// Scans as root: macOS asks for the administrator password, then the
-    /// bundled CLI walks the disk (system folders included) and writes the map
-    /// to a file this app loads. Progress is polled from a file the CLI updates.
-    private func scanAsAdmin(_ root: String, cli: String) {
-        let session = Session(root: root)
-        session.elevated = true
-        session.state = .loading("Waiting for administrator password…")
-        sessions[root] = session
-        revision += 1
-
-        let work = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/MacLean/LensAdmin")
-        try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
-        let token = UUID().uuidString.prefix(8)
-        let archive = work.appendingPathComponent("scan-\(token).mlens").path
-        let progressFile = work.appendingPathComponent("scan-\(token).progress").path
-        session.adminCancelFile = progressFile + ".cancel"
-        func q(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-        let command = "\(q(cli)) lens \(q(root)) --archive \(q(archive)) --progress-file \(q(progressFile)) --owner \(getuid()) 2>&1"
-        let escaped = command.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        // MACLEAN_LENS_ADMIN_DRYRUN runs the same pipeline without elevation (tests).
-        let elevate = ProcessInfo.processInfo.environment["MACLEAN_LENS_ADMIN_DRYRUN"] == nil
-        let script = elevate ? "do shell script \"\(escaped)\" with administrator privileges with prompt \"MacLean needs your password to measure system folders in a full-disk scan.\"" : "do shell script \"\(escaped)\""
-
-        Task {
-            var lastFiles = 0
-            while session.state.isLoading {
-                if let text = try? String(contentsOfFile: progressFile, encoding: .utf8) {
-                    let parts = text.split(separator: "\t", maxSplits: 4, omittingEmptySubsequences: false).map(String.init)
-                    if parts.count == 5, let files = Int(parts[0]), let folders = Int(parts[1]), let bytes = Int64(parts[2]), let unreadable = Int(parts[3]) {
-                        session.live = LensProgress.Snapshot(files: files, folders: folders, bytes: bytes, unreadable: unreadable, current: parts[4])
-                        session.state = .loading("Scanning as administrator…")
-                        session.rateHistory.append(Double(files - lastFiles) * 2)
-                        session.bytesHistory.append(Double(bytes))
-                        if session.rateHistory.count > 120 { session.rateHistory.removeFirst() }
-                        if session.bytesHistory.count > 120 { session.bytesHistory.removeFirst() }
-                        lastFiles = files
-                    }
+                if let text = try? String(contentsOfFile: files.progress, encoding: .utf8), let snap = RustBackend.lensProgress(text) {
+                    session.live = snap
+                    if elevated { session.state = .loading("Scanning as administrator…") }
+                    session.rateHistory.append(Double(snap.files - lastFiles) * 2)
+                    session.bytesHistory.append(Double(snap.bytes))
+                    if session.rateHistory.count > 120 { session.rateHistory.removeFirst() }
+                    if session.bytesHistory.count > 120 { session.bytesHistory.removeFirst() }
+                    lastFiles = snap.files
                 }
                 revision += 1
                 try? await Task.sleep(nanoseconds: 500_000_000)
             }
         }
         Task {
-            let run = await engine(priority: .userInitiated) { ProcessRunner.run("/usr/bin/osascript", ["-e", script], timeout: 3_600) }
-            let started = FileManager.default.fileExists(atPath: progressFile)
-            let loaded = run.status == 0 ? await engine(priority: .userInitiated) { LensArchive.read(URL(fileURLWithPath: archive)) } : nil
-            for path in [archive, progressFile, progressFile + ".cancel"] { try? FileManager.default.removeItem(atPath: path) }
+            var output = ""
+            var succeeded = false
+            if elevated {
+                func q(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+                let command = ([binary.path] + arguments).map(q).joined(separator: " ") + " 2>&1"
+                let escaped = command.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+                // MACLEAN_LENS_ADMIN_DRYRUN runs the same pipeline without elevation (tests).
+                let elevate = ProcessInfo.processInfo.environment["MACLEAN_LENS_ADMIN_DRYRUN"] == nil
+                let script = elevate ? "do shell script \"\(escaped)\" with administrator privileges with prompt \"MacLean needs your password to measure system folders in a full-disk scan.\"" : "do shell script \"\(escaped)\""
+                let run = await engine(priority: .userInitiated) { ProcessRunner.run("/usr/bin/osascript", ["-e", script], timeout: 3_600) }
+                succeeded = run.status == 0
+                output = run.stdout + run.stderr
+            } else {
+                do {
+                    _ = try await RustBackend.data(arguments, timeout: 3_600, binary: binary)
+                    succeeded = true
+                } catch {
+                    output = error.localizedDescription
+                }
+            }
+            let started = FileManager.default.fileExists(atPath: files.progress)
+            let loaded = succeeded ? await engine(priority: .userInitiated) { LensArchive.read(URL(fileURLWithPath: files.archive)) } : nil
+            files.remove()
             session.finished = Date()
-            if let loaded {
+            if let loaded, !session.progress.isCancelled {
+                guard FileManager.default.isReadableFile(atPath: root) else {
+                    session.state = .failed("MacLean cannot read this folder. Grant Full Disk Access in System Settings › Privacy & Security.")
+                    revision += 1
+                    return
+                }
+                let tree = loaded.result.root
                 session.result = loaded.result
+                session.header = loaded.header
                 session.scanned = Date()
-                session.live = LensProgress.Snapshot(files: loaded.result.root.files, folders: loaded.result.root.folders, bytes: loaded.result.root.bytes, unreadable: loaded.result.root.unreadable, current: "")
+                session.live = LensProgress.Snapshot(files: tree.files, folders: tree.folders, bytes: tree.bytes, unreadable: tree.unreadable, current: "")
                 session.state = .loaded(Date())
                 revision += 1
                 save(root)
                 return
             }
-            let output = (run.stdout + run.stderr)
+            if session.progress.isCancelled {
+                // The user pressed Cancel during the scan.
+                if elevated {
+                    sessions[root] = nil
+                } else {
+                    session.state = .failed("Scan cancelled")
+                    sessions[root] = nil
+                }
+                revision += 1
+                return
+            }
+            guard elevated else {
+                let reason = output.trimmingCharacters(in: .whitespacesAndNewlines)
+                session.state = .failed(reason.isEmpty ? "The scan did not finish." : String(reason.prefix(200)))
+                revision += 1
+                return
+            }
             sessions[root] = nil
             revision += 1
-            if session.progress.isCancelled {
-                return // the user pressed Cancel during the scan
-            } else if !started {
+            if !started {
                 // Password prompt dismissed: scan what this user can read.
                 startScan(root, note: "Scanned without administrator rights — system folders that need them are not measured.")
             } else {
@@ -282,6 +291,7 @@ final class LensStore: ObservableObject {
             session.finished = Date()
             if let loaded {
                 session.result = loaded.result
+                session.header = loaded.header
                 session.scanned = loaded.header.scanned
                 session.state = .loaded(loaded.header.scanned)
             } else {
@@ -302,7 +312,7 @@ final class LensStore: ObservableObject {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             pendingSaves.remove(root)
             guard let session = sessions[root], let result = session.result else { return }
-            let (data, url) = LensArchive.encode(result, scanned: session.scanned ?? Date())
+            let (data, url) = LensArchive.encode(result, scanned: session.scanned ?? Date(), source: session.header)
             guard let data else { return }
             _ = await engine { LensArchive.store(data, to: url) }
             await refreshSaved()
@@ -312,7 +322,7 @@ final class LensStore: ObservableObject {
     func cancel(_ path: String) {
         let session = sessions[Self.normalize(path)]
         session?.progress.cancel()
-        if let file = session?.adminCancelFile { FileManager.default.createFile(atPath: file, contents: Data()) }
+        if let file = session?.cancelFile { FileManager.default.createFile(atPath: file, contents: Data()) }
     }
 
     /// Drops a map from memory but keeps it on disk (used by tests and to free memory).

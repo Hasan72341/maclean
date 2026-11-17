@@ -15,29 +15,10 @@ struct CLIError: LocalizedError {
 }
 
 enum CLI {
+    /// The engine's command-line tool: the Rust binary the app ships with,
+    /// the same one every scan and removal in the app runs.
     static func locate() -> URL? {
-        let fileManager = FileManager.default
-        var candidates: [URL] = []
-
-        if let executable = Bundle.main.executableURL {
-            let directory = executable.deletingLastPathComponent()
-            candidates.append(directory.appendingPathComponent("maclean"))
-            candidates.append(directory.appendingPathComponent("maclean-cli"))
-        }
-        if let resources = Bundle.main.resourceURL {
-            candidates.append(resources.appendingPathComponent("maclean"))
-            candidates.append(resources.appendingPathComponent("bin/maclean"))
-        }
-        if let path = ProcessInfo.processInfo.environment["PATH"] {
-            for directory in path.split(separator: ":") {
-                candidates.append(URL(fileURLWithPath: String(directory)).appendingPathComponent("maclean"))
-            }
-        }
-        let working = URL(fileURLWithPath: fileManager.currentDirectoryPath)
-        candidates.append(working.appendingPathComponent(".build/release/maclean"))
-        candidates.append(working.appendingPathComponent(".build/debug/maclean"))
-
-        return candidates.first { fileManager.isExecutableFile(atPath: $0.path) }
+        try? RustBackend.binaryPath()
     }
 
     static func run(_ arguments: [String], timeout: TimeInterval = 900) async throws -> CLIOutput {

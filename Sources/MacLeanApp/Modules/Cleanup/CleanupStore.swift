@@ -624,7 +624,7 @@ final class CleanupStore: ObservableObject {
     func runAdmin(apply: Bool) async {
         guard !adminRunning else { return }
         guard let cli = CLI.locate() else {
-            adminOutput = "The maclean command-line tool was not found next to the app or in PATH. Build it with `swift build -c release`."
+            adminOutput = "The maclean engine binary was not found inside the app. Build it with `scripts/build-rust.sh`."
             adminStatus = 127
             return
         }
