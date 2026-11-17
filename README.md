@@ -78,6 +78,18 @@ MacLean never offers the administrator retry or the commands for paths it refuse
 on purpose: macOS system files, protected folders such as `~/Documents`,
 keychains, and symbolic links.
 
+## Getting around
+
+- **Search (⌘K)** finds any screen or tool by name, by its initials or by what
+  it is for ("dns", "fda", "uninstall"), wherever it lives, and opens it. Before
+  anything is typed it lists the screens you were on last.
+- **The sidebar** lists the main pages of the section you are in, one click
+  apart; ⌘1–⌘8 jump to the sections.
+- **Back and Forward** (⌘[ and ⌘], a mouse's side buttons, or a three-finger
+  swipe where that is switched on) return to wherever you were, in this section
+  or another. The trail above a screen's title goes up within the section, as do
+  Esc and ⌘↑.
+
 ## Screen sizes and interface size
 
 The window fits any screen, down to 760×520. The sidebar collapses to icons when
@@ -135,8 +147,10 @@ Or run from source with `swift run maclean scan`.
 ## SwiftUI app
 
 A native frontend lives in `Sources/MacLeanApp` with ~200 screens across eight
-sections. Every section keeps its own back stack (Back button, breadcrumbs,
-⌘[ / Esc), and every screen calls MacLeanCore directly:
+sections. Every section keeps its own stack of screens (breadcrumbs, Esc), the
+window keeps a history across them (Back and Forward), a catalog of the screens
+feeds the search and the sidebar (`Foundation/NavCatalog.swift`), and every
+screen calls MacLeanCore directly:
 
 - **Dashboard** — live CPU/per-core/memory/swap/disk I/O/network/battery graphs
   (2 s sampling by default, drawn by Metal), health score, processes with quit/force quit, volumes, system info

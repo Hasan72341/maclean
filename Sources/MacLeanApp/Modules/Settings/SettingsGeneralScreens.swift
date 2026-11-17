@@ -173,8 +173,12 @@ struct SettingsMonitoringScreen: View {
 
 struct SettingsShortcutsScreen: View {
     private let keys: [(String, String, String)] = [
-        ("⌘ [", "Back", "Return to the previous screen in the current section"),
-        ("Esc", "Back", "Same as ⌘ [ — pops one screen"),
+        ("⌘ K", "Search", "Find any screen or tool by name and open it"),
+        ("⌘ 1 – 8", "Sections", "Dashboard, Cleanup, Applications and so on, in the order of the sidebar"),
+        ("⌘ [", "Back", "Return to where you were before, in this section or another"),
+        ("⌘ ]", "Forward", "Undo a Back"),
+        ("Esc", "Up", "Up one screen, towards the section's first one"),
+        ("⌘ ↑", "Up", "Same as Esc"),
         ("⌘ Q", "Quit", "Quit MacLean"),
         ("⌘ W", "Close window", "Close the MacLean window"),
         ("⌘ M", "Minimize", "Minimize the window to the Dock"),

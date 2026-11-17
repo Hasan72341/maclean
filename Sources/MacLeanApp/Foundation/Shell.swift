@@ -40,8 +40,11 @@ struct RootShell: View {
             VStack(spacing: 0) {
                 ZStack {
                     if let top = nav.path.last {
+                        // A view of its own for every place: two screens at
+                        // the same depth (two pages picked in the sidebar)
+                        // must not share one's state.
                         RouteView(route: top)
-                            .id(nav.path.count)
+                            .id(nav.path)
                             .transition(.asymmetric(
                                 insertion: .move(edge: .trailing).combined(with: .opacity),
                                 removal: .opacity
@@ -54,7 +57,7 @@ struct RootShell: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .bottom) { SelectionDockView() }
-                .animation(.easeOut(duration: 0.18), value: nav.path.count)
+                .animation(.easeOut(duration: 0.18), value: nav.path)
                 .animation(.easeOut(duration: 0.15), value: nav.section)
                 LiveStatusStrip()
             }
@@ -69,19 +72,19 @@ struct RootShell: View {
         .environmentObject(activity)
         .environmentObject(toasts)
         .overlay(alignment: .top) { ToastOverlay() }
+        .overlay { QuickOpenOverlay() }
         .sheet(isPresented: Binding(get: { updater.showPopup && !smoke }, set: { if !$0 { updater.showPopup = false } })) {
             UpdateSheet()
         }
         .background {
-            // Keyboard back: ⌘[ and Esc.
-            Button("") { nav.pop() }
-                .keyboardShortcut("[", modifiers: .command)
-                .opacity(0)
+            // Esc goes up one screen. Back and forward (⌘[ and ⌘]) and the
+            // search (⌘K) are in the Go menu.
             Button("") { nav.pop() }
                 .keyboardShortcut(.escape, modifiers: [])
                 .opacity(0)
         }
         .onAppear {
+            NavigationGestures.install()
             monitor.start()
             if !smoke { SmokeTest.runIfRequested() }
         }
@@ -111,6 +114,25 @@ private struct ShellSidebar: View {
         if collapsed { rail } else { full }
     }
 
+    private var searchButton: some View {
+        Button { QuickOpen.shared.open() } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").font(.system(size: 11, weight: .medium))
+                Text("Search").font(Type.text(12))
+                Spacer(minLength: 4)
+                KeyCap("⌘K")
+            }
+            .foregroundStyle(Theme.muted)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Theme.paper))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.line))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Find any screen or tool by name (⌘K)")
+    }
+
     private var toggleButton: some View {
         Button {
             withAnimation(.easeInOut(duration: 0.18)) { sidebar.toggle(windowWidth: windowWidth) }
@@ -133,7 +155,18 @@ private struct ShellSidebar: View {
                 Text(".").font(Type.display(24, weight: .semibold)).foregroundStyle(Theme.accent)
             }
             .padding(.top, 40)
-            toggleButton.padding(.vertical, 8)
+            toggleButton.padding(.top, 8)
+            Button { QuickOpen.shared.open() } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.muted)
+                    .frame(width: 40, height: 30)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Find any screen or tool by name (⌘K)")
+            .accessibilityLabel("Search")
+            .padding(.bottom, 4)
             ScrollView {
                 VStack(spacing: 4) {
                     ForEach(groups, id: \.0) { group in
@@ -176,7 +209,11 @@ private struct ShellSidebar: View {
             .padding(.leading, 20)
             .padding(.trailing, 10)
             .padding(.top, 44)
-            .padding(.bottom, 16)
+            .padding(.bottom, 12)
+
+            searchButton
+                .padding(.horizontal, 12)
+                .padding(.bottom, 12)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -189,15 +226,24 @@ private struct ShellSidebar: View {
                                 .padding(.horizontal, 20)
                                 .padding(.bottom, 4)
                             ForEach(group.1) { section in
+                                let selected = nav.section == section
                                 ShellSidebarRow(
                                     section: section,
-                                    selected: nav.section == section,
-                                    depth: nav.section == section ? nav.path.count : 0
+                                    selected: selected,
+                                    atRoot: !selected || nav.path.isEmpty
                                 ) {
-                                    if nav.section == section {
+                                    if selected {
                                         nav.popToRoot()
                                     } else {
                                         nav.section = section
+                                    }
+                                }
+                                // The section's main pages, a click apart from one another.
+                                if selected {
+                                    ForEach(NavCatalog.pinned(in: section)) { page in
+                                        ShellSidebarPage(page: page, current: page.route.map(nav.path.contains) ?? false) {
+                                            nav.open(page)
+                                        }
                                     }
                                 }
                             }
@@ -205,6 +251,7 @@ private struct ShellSidebar: View {
                     }
                 }
                 .padding(.vertical, 6)
+                .animation(.easeOut(duration: 0.15), value: nav.section)
             }
             .scrollIndicators(.hidden)
 
@@ -220,7 +267,8 @@ private struct ShellSidebar: View {
 private struct ShellSidebarRow: View {
     let section: AppSection
     let selected: Bool
-    let depth: Int
+    /// The section's first screen is showing, not a page under it.
+    let atRoot: Bool
     let action: () -> Void
     @State private var hovering = false
 
@@ -235,26 +283,85 @@ private struct ShellSidebarRow: View {
                     .font(Type.text(13, weight: selected ? .semibold : .regular))
                     .foregroundStyle(Theme.ink)
                 Spacer()
-                if depth > 0 {
-                    Text("\(depth)")
-                        .font(Type.mono(9, weight: .semibold))
-                        .foregroundStyle(Theme.muted)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Capsule().fill(Theme.line))
-                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .background(
                 RoundedRectangle(cornerRadius: 7)
-                    .fill(selected ? Theme.accent.opacity(0.12) : (hovering ? Theme.line.opacity(0.5) : .clear))
+                    // Fainter while a page under it is the one showing.
+                    .fill(selected ? Theme.accent.opacity(atRoot ? 0.12 : (hovering ? 0.09 : 0.05)) : (hovering ? Theme.line.opacity(0.5) : .clear))
             )
             .padding(.horizontal, 8)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        .help(selected && !atRoot ? "Back to \(section.title)" : section.title)
+    }
+}
+
+/// One of a section's main pages, listed under it while it is selected.
+private struct ShellSidebarPage: View {
+    let page: NavDestination
+    let current: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: page.icon)
+                    .font(.system(size: 10, weight: .medium))
+                    .frame(width: 14)
+                    .foregroundStyle(current ? Theme.accent : Theme.faint)
+                Text(page.title)
+                    .font(Type.text(12, weight: current ? .semibold : .regular))
+                    .foregroundStyle(current || hovering ? Theme.ink : Theme.muted)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, 24)
+            .padding(.trailing, 10)
+            .padding(.vertical, 4.5)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(current ? Theme.accent.opacity(0.12) : (hovering ? Theme.line.opacity(0.5) : .clear))
+            )
+            .padding(.horizontal, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityLabel("\(page.title), \(page.section.title)")
+    }
+}
+
+/// Back and forward from the mouse and the trackpad: the side buttons of a
+/// mouse, and a swipe with three fingers where that is switched on.
+@MainActor
+enum NavigationGestures {
+    private static var monitor: Any?
+
+    /// Which way an event goes: -1 back, 1 forward, 0 neither.
+    nonisolated static func direction(button: Int?, swipe: CGFloat?) -> Int {
+        if let button { return button == 3 ? -1 : (button == 4 ? 1 : 0) }
+        if let swipe { return swipe > 0 ? -1 : (swipe < 0 ? 1 : 0) }
+        return 0
+    }
+
+    static func install() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.otherMouseDown, .swipe]) { event in
+            let inMain = event.window?.identifier?.rawValue.hasPrefix("main") == true
+            let way = event.type == .swipe
+                ? direction(button: nil, swipe: event.deltaX)
+                : direction(button: event.buttonNumber, swipe: nil)
+            guard inMain, way != 0 else { return event }
+            MainActor.assumeIsolated {
+                if way < 0 { Navigator.shared.back() } else { Navigator.shared.forward() }
+            }
+            return nil
+        }
     }
 }
 

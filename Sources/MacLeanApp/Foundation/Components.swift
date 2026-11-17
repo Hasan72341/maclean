@@ -75,27 +75,22 @@ struct ScreenScaffold<Actions: View, Content: View>: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                if nav.canGoBack {
-                    Button {
-                        nav.pop()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "chevron.left").font(.system(size: 11, weight: .bold))
-                            Text("Back").font(Type.text(12, weight: .medium))
-                        }
-                        .foregroundStyle(Theme.accent)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.accent.opacity(0.1)))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Back (⌘[ or Esc)")
+                // Back is where the window was before, which may be another
+                // section; the trail beside it goes up within this one. Both
+                // buttons keep their place, faint when there is nowhere to go.
+                HStack(spacing: 4) {
+                    historyButton(forward: false, to: nav.backTarget)
+                    historyButton(forward: true, to: nav.forwardTarget)
+                }
+                .fixedSize()
+                if nav.canGoUp {
                     breadcrumbs
                 } else {
                     Text(nav.section.title.uppercased())
                         .font(Type.label)
                         .tracking(1.1)
                         .foregroundStyle(Theme.faint)
+                        .padding(.leading, 6)
                 }
                 Spacer()
                 if let pane = systemPane ?? SystemPane.forRoute(nav.path.last, section: nav.section) {
@@ -143,27 +138,72 @@ struct ScreenScaffold<Actions: View, Content: View>: View {
         }
     }
 
-    private var breadcrumbs: some View {
-        HStack(spacing: 4) {
-            crumb(nav.section.title, index: -1)
-            ForEach(Array(nav.path.dropLast().enumerated()), id: \.offset) { item in
-                Image(systemName: "chevron.right").font(.system(size: 8)).foregroundStyle(Theme.faint)
-                crumb(item.element.title, index: item.offset)
-            }
-        }
-        .padding(.leading, 6)
-    }
-
-    private func crumb(_ text: String, index: Int) -> some View {
-        Button {
-            nav.pop(toIndex: index)
+    private func historyButton(forward: Bool, to target: Navigator.Location?) -> some View {
+        let name = forward ? "Forward" : "Back"
+        let key = forward ? "⌘]" : "⌘["
+        return Button {
+            if forward { nav.forward() } else { nav.back() }
         } label: {
-            Text(text)
-                .font(Type.text(11))
-                .foregroundStyle(Theme.muted)
-                .lineLimit(1)
+            HStack(spacing: 4) {
+                Image(systemName: forward ? "chevron.right" : "chevron.left").font(.system(size: 11, weight: .bold))
+                if !forward { Text("Back").font(Type.text(12, weight: .medium)) }
+            }
+            .foregroundStyle(target == nil ? Theme.faint : Theme.accent)
+            .padding(.horizontal, forward ? 8 : 9)
+            .padding(.vertical, 4)
+            .frame(maxHeight: .infinity)
+            .background(RoundedRectangle(cornerRadius: 6).fill(target == nil ? Theme.line.opacity(0.35) : Theme.accent.opacity(0.1)))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(target == nil)
+        .help(target.map { "\(name) to \($0.title) (\(key))" } ?? "\(name) (\(key))")
+        .accessibilityLabel(target.map { "\(name) to \($0.title)" } ?? name)
+    }
+
+    /// The screens above this one, each a way up to it; the title below is
+    /// the last link of the chain.
+    private var breadcrumbs: some View {
+        HStack(spacing: 1) {
+            Crumb(text: nav.section.title, icon: nav.section.icon) { nav.pop(toIndex: -1) }
+            ForEach(Array(nav.path.dropLast().enumerated()), id: \.offset) { item in
+                crumbSeparator
+                Crumb(text: item.element.title) { nav.pop(toIndex: item.offset) }
+            }
+            crumbSeparator
+        }
+        .padding(.leading, 4)
+    }
+
+    private var crumbSeparator: some View {
+        Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(Theme.faint)
+    }
+}
+
+/// One link in the trail above a screen's title.
+private struct Crumb: View {
+    let text: String
+    var icon: String? = nil
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let icon {
+                    Image(systemName: icon).font(.system(size: 10, weight: .medium))
+                }
+                Text(text).font(Type.text(12, weight: .medium)).lineLimit(1)
+            }
+            .foregroundStyle(hovering ? Theme.ink : Theme.muted)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .background(RoundedRectangle(cornerRadius: 6).fill(hovering ? Theme.line.opacity(0.6) : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("Up to \(text)")
     }
 }
 

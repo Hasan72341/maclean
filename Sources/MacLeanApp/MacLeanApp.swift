@@ -216,12 +216,21 @@ struct MacLeanApp: App {
                     .keyboardShortcut(",", modifiers: .command)
             }
             CommandMenu("Go") {
-                ForEach(AppSection.allCases) { section in
-                    Button(section.title) { Navigator.shared.go(section) }
-                }
+                Button("Search…") { QuickOpen.shared.toggle() }
+                    .keyboardShortcut("k", modifiers: .command)
                 Divider()
-                Button("Back") { Navigator.shared.pop() }
+                Button("Back") { QuickOpen.shared.close(); Navigator.shared.back() }
                     .keyboardShortcut("[", modifiers: .command)
+                Button("Forward") { QuickOpen.shared.close(); Navigator.shared.forward() }
+                    .keyboardShortcut("]", modifiers: .command)
+                Button("Up One Screen") { QuickOpen.shared.close(); Navigator.shared.pop() }
+                    .keyboardShortcut(.upArrow, modifiers: .command)
+                Divider()
+                // ⌘1 to ⌘8, in the order of the sidebar.
+                ForEach(Array(AppSection.allCases.enumerated()), id: \.element) { index, section in
+                    Button(section.title) { QuickOpen.shared.close(); Navigator.shared.go(section) }
+                        .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+                }
                 Divider()
                 Button("System Settings › Full Disk Access") { SystemPane.privacy(.fullDiskAccess).open() }
                 Button("System Settings › Login Items & Extensions") { SystemPane.loginItems.open() }
