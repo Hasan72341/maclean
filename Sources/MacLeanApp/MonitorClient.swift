@@ -31,7 +31,7 @@ final class MonitorClient: ObservableObject {
         connection.remoteObjectInterface = NSXPCInterface(with: MonitorXPCProtocol.self)
         connection.invalidationHandler = Self.signal(self) { client in client.connection = nil }
         connection.interruptionHandler = Self.signal(self) { client in
-            client.errorMessage = "The background monitor was interrupted."
+            client.set(\.errorMessage, "The background monitor was interrupted.")
         }
         connection.resume()
         self.connection = connection
@@ -64,10 +64,20 @@ final class MonitorClient: ObservableObject {
         }
     }
 
+    /// Stores an answer from the agent, announcing it only when it differs
+    /// from the last one. The agent is asked every few seconds for as long
+    /// as the app runs and nearly always answers what it answered before; an
+    /// announcement for each answer had everything that watches this client
+    /// worked out again, the menu bar item included, which macOS then redraws
+    /// once for every Space and display.
+    private func set<Value: Equatable>(_ path: ReferenceWritableKeyPath<MonitorClient, Value>, _ value: Value) {
+        if self[keyPath: path] != value { self[keyPath: path] = value }
+    }
+
     private var proxy: MonitorXPCProtocol? {
         connect()
         let handler: @Sendable (any Error) -> Void = Self.reply(self) { (client: MonitorClient, error: any Error) in
-            client.errorMessage = error.localizedDescription
+            client.set(\.errorMessage, error.localizedDescription)
         }
         return connection?.remoteObjectProxyWithErrorHandler(handler) as? MonitorXPCProtocol
     }
@@ -76,11 +86,11 @@ final class MonitorClient: ObservableObject {
         guard let proxy else { return }
         proxy.status(reply: Self.reply(self) { (client: MonitorClient, data: Data) in
             let decoded = try? JSONDecoder().decode(MonitorStatus.self, from: data)
-            client.status = decoded
-            if let decoded { client.errorMessage = decoded.error }
+            client.set(\.status, decoded)
+            if let decoded { client.set(\.errorMessage, decoded.error) }
         })
         proxy.alerts(reply: Self.reply(self) { (client: MonitorClient, data: Data) in
-            client.alerts = (try? JSONDecoder().decode([MonitorAlert].self, from: data)) ?? []
+            client.set(\.alerts, (try? JSONDecoder().decode([MonitorAlert].self, from: data)) ?? [])
         })
     }
 

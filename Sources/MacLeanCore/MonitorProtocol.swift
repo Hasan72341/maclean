@@ -43,7 +43,7 @@ public struct MonitorAlert: Codable, Sendable, Identifiable, Hashable {
     }
 }
 
-public struct MonitorStatus: Codable, Sendable {
+public struct MonitorStatus: Codable, Sendable, Equatable {
     public let running: Bool
     public let watchedPaths: [String]
     public let alertCount: Int
