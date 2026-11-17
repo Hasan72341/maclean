@@ -36,7 +36,12 @@ struct PrivacyOverviewScreen: View {
         TileGrid(minWidth: 150) {
             StatTile(label: "Privacy items", value: Format.count(store.artifacts.count), detail: "\(store.groups.count) categories", history: store.scanHistory.count > 1 ? store.scanHistory : nil, icon: "hand.raised")
             StatTile(label: "Trace size", value: Format.bytes(store.totalBytes), detail: "\(Format.count(store.artifacts.reduce(0) { $0 + $1.files })) files", tint: Theme.accent, icon: "externaldrive")
-            StatTile(label: "Browsers", value: "\(store.browserNames.count)", detail: "\(store.running.count) running now", tint: store.running.isEmpty ? Theme.ink : Theme.warning, history: store.runningHistory.count > 1 ? store.runningHistory : nil, icon: "globe")
+            LiveStatTile(
+                label: "Browsers", icon: "globe", tint: store.running.isEmpty ? Theme.ink : Theme.warning,
+                value: { [count = store.browserNames.count] _ in "\(count)" },
+                detail: { [running = store.running.count] _ in "\(running) running now" },
+                history: { _ in PrivacyStore.shared.runningHistory }
+            )
             StatTile(label: "Permissions", value: store.permissions.fullDiskAccess ? Format.count(store.allowedGrants) : "—", detail: store.permissions.fullDiskAccess ? "allowed of \(Format.count(store.permissions.grants.count)) grants" : "needs Full Disk Access", tint: store.permissions.fullDiskAccess ? Theme.ink : Theme.warning, icon: "lock.shield")
             StatTile(label: "Downloads logged", value: store.quarantine.map { Format.count($0.count) } ?? "—", detail: "quarantine events", icon: "arrow.down.circle")
             StatTile(label: "Shell history", value: Format.count(store.shellFiles.reduce(0) { $0 + $1.lines }), unit: "lines", detail: Format.bytes(store.shellFiles.reduce(0) { $0 + $1.bytes }), icon: "terminal")
@@ -46,22 +51,22 @@ struct PrivacyOverviewScreen: View {
     }
 
     private var liveCard: some View {
-        Card("Live trace footprint", trailing: store.footprintHistory.last.map { Format.bytes(Int64($0)) } ?? "sampling…") {
-            if store.footprintHistory.count > 1 {
-                LiveChart(
-                    series: [LiveChart.Series(values: store.footprintHistory, color: Theme.accent, label: "Browser files")],
-                    format: { Format.bytes(Int64($0)) },
-                    height: 110
-                )
-            } else {
-                Text("Sampling history, cookie and session file sizes every 3 seconds…")
-                    .font(Type.text(11)).foregroundStyle(Theme.muted)
-            }
+        Card("Live trace footprint") {
+            LiveChartView(
+                spec: LiveChartSpec(
+                    series: [.init(label: "Browser files", color: { _ in Theme.accent }, values: { _ in PrivacyStore.shared.footprintHistory })],
+                    format: { Format.bytes(Int64($0)) }
+                ),
+                height: 110
+            )
             HStack(spacing: 18) {
-                KeyValueRow(key: "Clipboard", value: Format.bytes(Int64(store.pasteboardHistory.last ?? 0)))
+                LiveKeyValueRow(key: "Clipboard", value: { _ in Format.bytes(Int64(PrivacyStore.shared.pasteboardHistory.last ?? 0)) })
                 KeyValueRow(key: "Clipboard changes seen", value: Format.count(store.pasteboardChanges))
                 KeyValueRow(key: "Browsers open", value: store.running.isEmpty ? "none" : store.running.sorted().joined(separator: ", "))
             }
+        }
+        .liveCardNote(like: "000.00 GB") { _ in
+            PrivacyStore.shared.footprintHistory.last.map { Format.bytes(Int64($0)) } ?? "sampling…"
         }
     }
 

@@ -240,7 +240,6 @@ struct ProtectionFolderPickerCard: View {
 
 struct ProtectionScanRunScreen: View {
     @ObservedObject private var store = ProtectionStore.shared
-    @ObservedObject private var metrics = SystemMonitor.shared
     @EnvironmentObject private var nav: Navigator
 
     var body: some View {
@@ -256,22 +255,36 @@ struct ProtectionScanRunScreen: View {
                     let elapsed = context.date.timeIntervalSince(started)
                     TileGrid {
                         StatTile(label: "Elapsed", value: String(format: "%.1f", elapsed), unit: "s", detail: profile?.title, icon: "timer")
-                        StatTile(label: "CPU", value: Format.percent(metrics.latest.cpu.total), tint: Theme.accent,
-                                 history: metrics.cpuHistory, icon: "cpu")
-                        StatTile(label: "Disk read", value: Format.rate(metrics.latest.disk.readPerSec), tint: Theme.info,
-                                 history: metrics.diskReadHistory, icon: "internaldrive")
+                        LiveStatTile(
+                            label: "CPU", icon: "cpu", tint: Theme.accent,
+                            value: { Format.percent($0.s.cpu.total) }, history: { $0.monitor.cpuHistory }
+                        )
+                        LiveStatTile(
+                            label: "Disk read", icon: "internaldrive", tint: Theme.info,
+                            value: { Format.rate($0.s.disk.readPerSec) }, history: { $0.monitor.diskReadHistory }
+                        )
                         StatTile(label: "Typical duration", value: typical(profile?.id).map { Format.duration($0) } ?? "—",
                                  detail: "average of previous runs", icon: "clock")
                     }
                 }
                 Card("Live engine activity", trailing: "CPU % · disk read") {
-                    LiveChart(series: [
-                        .init(values: metrics.cpuHistory.map { $0 * 100 }, color: Theme.accent, label: "CPU %"),
-                    ], maxValue: 100, format: { String(format: "%.0f%%", $0) }, height: 110)
-                    LiveChart(series: [
-                        .init(values: metrics.diskReadHistory, color: Theme.info, label: "Read"),
-                        .init(values: metrics.diskWriteHistory, color: Theme.warning, label: "Write", fill: false),
-                    ], format: { Format.rate($0) }, height: 90)
+                    LiveChartView(
+                        spec: LiveChartSpec(
+                            series: [.init(label: "CPU %", color: { _ in Theme.accent }, values: { $0.monitor.cpuHistory })],
+                            maxValue: 1, format: { Format.percent($0) }
+                        ),
+                        height: 110
+                    )
+                    LiveChartView(
+                        spec: LiveChartSpec(
+                            series: [
+                                .init(label: "Read", color: { _ in Theme.info }, values: { $0.monitor.diskReadHistory }),
+                                .init(label: "Write", color: { _ in Theme.warning }, fill: false, values: { $0.monitor.diskWriteHistory }),
+                            ],
+                            format: { Format.rate($0) }
+                        ),
+                        height: 90
+                    )
                 }
                 LoadingPanel(text: store.scanState.isLoading ? "Scanning persistence, disk locations and signatures…" : "",
                              detail: "Detectors: \(profile?.configuration(paths: store.folderPaths).optionsDescription ?? "")")

@@ -77,7 +77,6 @@ struct PerformanceMaintenanceScreen: View {
 struct PerformanceTaskScreen: View {
     let task: PerformanceTask
     @ObservedObject private var store = PerformanceStore.shared
-    @EnvironmentObject private var monitor: SystemMonitor
     @EnvironmentObject private var nav: Navigator
 
     var body: some View {
@@ -196,12 +195,15 @@ struct PerformanceTaskScreen: View {
     private var extra: some View {
         switch task {
         case .freeRAM:
-            let m = monitor.latest.memory
             Card("Memory now · live") {
-                LiveChart(series: [
-                    .init(values: monitor.memoryBytesHistory, color: Theme.accent, label: "Used"),
-                ], maxValue: Double(m.total), format: { Format.bytes(Int64($0)) }, height: 100)
-                StackedBar(segments: PerformanceColors.memorySegments(m), total: Double(m.total))
+                LiveChartView(
+                    spec: LiveChartSpec(
+                        series: [.init(label: "Used", color: { _ in Theme.accent }, values: { $0.monitor.memoryBytesHistory })],
+                        liveMax: { Double($0.s.memory.total) }, format: { Format.bytes(Int64($0)) }
+                    ),
+                    height: 100
+                )
+                PerformanceColors.liveMemoryBar
                 if let purge = store.purgeResult {
                     HStack(spacing: 18) {
                         KeyValueRow(key: "Available before", value: Format.bytes(purge.before))
@@ -215,24 +217,17 @@ struct PerformanceTaskScreen: View {
                    value: Format.count(store.snapshots.count), route: .performance(.snapshots))
                 .onAppear { store.loadSnapshotsIfNeeded() }
         case .verifyDisk:
-            let d = monitor.latest.disk
             TileGrid {
-                StatTile(label: "Startup disk", value: Format.bytes(d.total), icon: "internaldrive")
-                StatTile(label: "Used", value: Format.percent(d.usedFraction), detail: Format.bytes(d.used), tint: PerformanceColors.load(d.usedFraction))
-                StatTile(label: "Read", value: Format.rate(d.readPerSec), history: monitor.diskReadHistory)
-                StatTile(label: "Write", value: Format.rate(d.writePerSec), history: monitor.diskWriteHistory)
+                LiveStatTile(label: "Startup disk", icon: "internaldrive", value: { Format.bytes($0.s.disk.total) })
+                LiveStatTile(
+                    label: "Used", liveTint: { PerformanceColors.load($0.s.disk.usedFraction) },
+                    value: { Format.percent($0.s.disk.usedFraction) }, detail: { Format.bytes($0.s.disk.used) }
+                )
+                LiveStatTile(label: "Read", value: { Format.rate($0.s.disk.readPerSec) }, history: { $0.monitor.diskReadHistory })
+                LiveStatTile(label: "Write", value: { Format.rate($0.s.disk.writePerSec) }, history: { $0.monitor.diskWriteHistory })
             }
         case .rebuildSpotlight:
-            let indexers = monitor.processes.filter { $0.name.hasPrefix("mds") || $0.name.hasPrefix("mdworker") }
-            Card("Spotlight processes · live", trailing: "\(indexers.count)") {
-                if indexers.isEmpty {
-                    Text("No mds/mdworker processes active").font(Type.text(12)).foregroundStyle(Theme.muted)
-                }
-                ForEach(indexers.sorted { $0.cpu > $1.cpu }.prefix(8)) { proc in
-                    BarRow(label: "\(proc.name) · pid \(proc.pid)", value: proc.cpu, total: 100,
-                           valueText: String(format: "%.1f%% · %@", proc.cpu, Format.bytes(proc.memory)))
-                }
-            }
+            PerformanceSpotlightCard()
         default:
             EmptyView()
         }
@@ -299,5 +294,27 @@ struct PerformanceHistoryScreen: View {
                 }
             }
         }
+    }
+}
+
+/// The Spotlight indexers at work, busiest first.
+private struct PerformanceSpotlightCard: View {
+    @StateObject private var model = PerformanceProcessModel(order: .cpu, limit: 8) {
+        $0.name.hasPrefix("mds") || $0.name.hasPrefix("mdworker")
+    }
+
+    var body: some View {
+        Card("Spotlight processes · live") {
+            if model.count == 0 {
+                Text("No mds/mdworker processes active").font(Type.text(12)).foregroundStyle(Theme.muted)
+            }
+            ForEach(0..<model.count, id: \.self) { rank in
+                PerformanceProcessBar(
+                    rank: rank, in: model,
+                    label: { "\($0.name) · pid \($0.pid)" }, value: PerformanceProcessBar.cpuAndMemory, opens: false
+                )
+            }
+        }
+        .liveCardNote(like: "000") { [model] _ in "\(model.current.matching)" }
     }
 }

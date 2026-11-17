@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import MacLeanCore
 
@@ -17,14 +18,16 @@ final class PrivacyStore: ObservableObject {
     @Published private(set) var lastResult: PrivacyCleanResult?
     @Published private(set) var scanHistory: [Double] = []
 
-    // Live
+    // Live. What is announced changes only when something happened (a browser
+    // opened, the clipboard changed); the histories grow with every reading
+    // and are read by the slots that draw them, so a reading rebuilds no view.
     @Published private(set) var running: Set<String> = []
-    @Published private(set) var footprintHistory: [Double] = []
-    @Published private(set) var runningHistory: [Double] = []
+    private(set) var footprintHistory: [Double] = []
+    private(set) var runningHistory: [Double] = []
     @Published private(set) var pasteboardTypes: [PrivacyPasteboardType] = []
     @Published private(set) var pasteboardChangeCount = 0
     @Published private(set) var pasteboardChanges = 0
-    @Published private(set) var pasteboardHistory: [Double] = []
+    private(set) var pasteboardHistory: [Double] = []
     @Published private(set) var pasteboardPreview: String?
 
     // TCC
@@ -44,7 +47,12 @@ final class PrivacyStore: ObservableObject {
     @Published private(set) var quickLook: PrivacyQuickLookReport?
     @Published private(set) var quickLookState: LoadState = .idle
 
-    private var liveTask: Task<Void, Never>?
+    private var liveWatch: AnyCancellable?
+    private var slowReadingAt = Date.distantPast
+    private var slowReadingRunning = false
+    private var pasteboardRead = false
+    /// How often the slower readings are taken: which browsers run, and how large their files are.
+    private static let slowReadingSeconds: TimeInterval = 3
     private static let historyLength = 120
 
     // MARK: Derived
@@ -173,22 +181,37 @@ final class PrivacyStore: ObservableObject {
 
     // MARK: Live sampling
 
+    /// Starts the live readings. They are taken with the monitor's own
+    /// samples and only while a Privacy screen is in a window that shows:
+    /// they used to run every second for as long as the app did, window or
+    /// no window, once Privacy had been opened.
     func startLive() {
-        guard liveTask == nil else { return }
-        liveTask = Task { [weak self] in
-            var tick = 0
-            while !Task.isCancelled {
-                guard let self else { return }
-                self.samplePasteboard()
-                if tick % 3 == 0 {
-                    await self.refreshRunning()
-                    let paths = self.artifacts.filter { !$0.isDirectory }.map(\.path)
-                    let bytes = await engine(priority: .utility) { PrivacyProbe.footprint(paths) }
-                    self.append(&self.footprintHistory, Double(bytes))
-                }
-                tick += 1
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+        if liveWatch == nil {
+            liveWatch = SystemMonitor.shared.snapshotUpdates.sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.readLive() }
             }
+        }
+        readLive()
+    }
+
+    /// Whether the live readings have anyone to show them to.
+    static func isWatched(section: AppSection, demand: LiveDemand) -> Bool {
+        section == .privacy && (demand == .window || demand == .backgroundWindow)
+    }
+
+    private func readLive() {
+        guard Self.isWatched(section: Navigator.shared.section, demand: LiveVisibility.shared.demand) else { return }
+        samplePasteboard()
+        guard !slowReadingRunning, Date().timeIntervalSince(slowReadingAt) >= Self.slowReadingSeconds - 0.1 else { return }
+        slowReadingAt = Date()
+        slowReadingRunning = true
+        Task { [weak self] in
+            guard let self else { return }
+            await self.refreshRunning()
+            let paths = self.artifacts.filter { !$0.isDirectory }.map(\.path)
+            let bytes = await engine(priority: .utility) { PrivacyProbe.footprint(paths) }
+            self.append(&self.footprintHistory, Double(bytes))
+            self.slowReadingRunning = false
         }
     }
 
@@ -201,16 +224,16 @@ final class PrivacyStore: ObservableObject {
     private func samplePasteboard() {
         let board = NSPasteboard.general
         let change = board.changeCount
-        if change != pasteboardChangeCount || pasteboardTypes.isEmpty {
-            if pasteboardChangeCount != 0, change != pasteboardChangeCount { pasteboardChanges += 1 }
+        // Read again only when the clipboard changed: an empty one used to be
+        // read, and announced, on every reading.
+        if change != pasteboardChangeCount || !pasteboardRead {
+            if pasteboardRead, change != pasteboardChangeCount { pasteboardChanges += 1 }
+            pasteboardRead = true
             pasteboardChangeCount = change
             let types = board.types ?? []
             pasteboardTypes = types.map { PrivacyPasteboardType(type: $0.rawValue, bytes: board.data(forType: $0)?.count ?? 0) }
-            if let text = board.string(forType: .string) {
-                pasteboardPreview = String(text.prefix(280))
-            } else {
-                pasteboardPreview = nil
-            }
+            let preview = board.string(forType: .string).map { String($0.prefix(280)) }
+            if preview != pasteboardPreview { pasteboardPreview = preview }
         }
         append(&pasteboardHistory, Double(pasteboardTypes.reduce(0) { $0 + $1.bytes }))
     }
@@ -218,7 +241,6 @@ final class PrivacyStore: ObservableObject {
     func clearPasteboard() {
         let bytes = Int64(pasteboardTypes.reduce(0) { $0 + $1.bytes })
         NSPasteboard.general.clearContents()
-        pasteboardTypes = []
         samplePasteboard()
         var summary = RemovalSummary()
         summary.removed = 1

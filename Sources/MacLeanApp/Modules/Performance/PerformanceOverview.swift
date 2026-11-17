@@ -3,11 +3,13 @@ import SwiftUI
 
 struct PerformanceOverviewScreen: View {
     @ObservedObject private var store = PerformanceStore.shared
-    @EnvironmentObject private var monitor: SystemMonitor
+    // What changes a few times a day (the pressure level, the thermal state):
+    // the readings themselves are live slots.
+    @ObservedObject private var shape = LiveShape.shared
     @EnvironmentObject private var nav: Navigator
 
     var body: some View {
-        let m = monitor.latest.memory
+        let facts = shape.facts
         ScreenScaffold("Performance", subtitle: "Startup items, memory, snapshots and maintenance — all live from this Mac") {
             Button("Rescan") { rescan() }
                 .buttonStyle(EditorialButtonStyle(kind: .secondary))
@@ -27,38 +29,39 @@ struct PerformanceOverviewScreen: View {
                              detail: store.snapshots.first.flatMap(\.date).map { "newest \(Format.relative($0))" } ?? "Time Machine", icon: "clock.arrow.circlepath")
                 }
                 PerformanceTapTile(route: .memory) {
-                    StatTile(label: "Memory used", value: Format.percent(m.usedFraction), detail: "\(Format.bytes(m.used)) of \(Format.bytes(m.total)) · \(m.pressureTitle)",
-                             tint: PerformanceColors.pressure(m.pressureLevel), history: monitor.memoryHistory, icon: "memorychip")
+                    LiveStatTile(
+                        label: "Memory used", icon: "memorychip", tint: PerformanceColors.pressure(facts.pressureLevel),
+                        value: { Format.percent($0.s.memory.usedFraction) },
+                        detail: { "\(Format.bytes($0.s.memory.used)) of \(Format.bytes($0.s.memory.total)) · \($0.s.memory.pressureTitle)" },
+                        history: { $0.monitor.memoryHistory }
+                    )
                 }
                 PerformanceTapTile(route: .cpu) {
-                    StatTile(label: "CPU", value: Format.percent(monitor.latest.cpu.total), detail: String(format: "load %.2f", monitor.latest.loadAverage.first ?? 0),
-                             history: monitor.cpuHistory, icon: "cpu")
+                    LiveStatTile(
+                        label: "CPU", icon: "cpu",
+                        value: { Format.percent($0.s.cpu.total) }, detail: { String(format: "load %.2f", $0.s.loadAverage.first ?? 0) },
+                        history: { $0.monitor.cpuHistory }
+                    )
                 }
                 PerformanceTapTile(route: .energy) {
-                    StatTile(label: "Thermal", value: monitor.latest.thermalTitle,
-                             detail: monitor.latest.battery.map { "battery \($0.percent)%\($0.isCharging ? " · charging" : "")" } ?? "AC power",
-                             tint: monitor.latest.thermalState == .nominal ? Theme.success : Theme.warning, icon: "thermometer.medium")
+                    LiveStatTile(
+                        label: "Thermal", icon: "thermometer.medium", tint: facts.thermal == .nominal ? Theme.success : Theme.warning,
+                        value: { $0.s.thermalTitle },
+                        detail: { $0.s.battery.map { "battery \($0.percent)%\($0.isCharging ? " · charging" : "")" } ?? "AC power" }
+                    )
                 }
             }
 
             HStack(alignment: .top, spacing: 16) {
-                Card("Memory · live", trailing: "pressure \(m.pressureTitle.lowercased())") {
-                    LiveChart(series: [
-                        .init(values: monitor.memoryBytesHistory, color: Theme.accent, label: "Used"),
-                        .init(values: monitor.compressedHistory, color: Theme.info, label: "Compressed"),
-                        .init(values: monitor.swapHistory, color: Theme.warning, label: "Swap", fill: false),
-                    ], maxValue: Double(m.total), format: { Format.bytes(Int64($0)) }, height: 130)
-                    StackedBar(segments: PerformanceColors.memorySegments(m), total: Double(m.total))
+                Card("Memory · live", trailing: "pressure \(facts.pressureTitle.lowercased())") {
+                    LiveChartView(spec: PerformanceColors.memoryChart, height: 130)
+                    PerformanceColors.liveMemoryBar
                 }
-                Card("CPU · live", trailing: "\(monitor.latest.cpu.cores.count) cores") {
-                    LiveChart(series: [
-                        .init(values: monitor.cpuUserHistory.map { $0 * 100 }, color: Theme.accent, label: "User"),
-                        .init(values: monitor.cpuSystemHistory.map { $0 * 100 }, color: Theme.info, label: "System"),
-                    ], maxValue: 100, format: { String(format: "%.0f%%", $0) }, height: 130)
+                Card("CPU · live", trailing: "\(facts.coreCount) cores") {
+                    LiveChartView(spec: PerformanceColors.cpuChart, height: 130)
                     HStack {
-                        Text("\(Format.count(monitor.latest.processCount)) processes").font(Type.text(11)).foregroundStyle(Theme.muted)
-                        Spacer()
-                        Text("up \(Format.duration(monitor.latest.uptime))").font(Type.mono(10)).foregroundStyle(Theme.faint)
+                        LiveText(.text(11), color: { _ in Theme.muted }, label: "Processes") { "\(Format.count($0.s.processCount)) processes" }
+                        LiveText(.mono(10), color: { _ in Theme.faint }, align: .trailing, label: "Uptime") { "up \(Format.duration($0.s.uptime))" }
                     }
                 }
             }
@@ -78,20 +81,14 @@ struct PerformanceOverviewScreen: View {
                         }
                     }
                 }
-                Card("Heavy consumers · live", trailing: "\(Format.count(monitor.processes.count)) procs") {
-                    let top = Array(monitor.processes.sorted { $0.cpu > $1.cpu }.prefix(5))
-                    if top.isEmpty {
-                        Text("Sampling processes…").font(Type.text(12)).foregroundStyle(Theme.muted)
-                    }
-                    ForEach(top) { proc in
-                        BarRow(label: proc.name, value: proc.cpu, total: max(100, top.first?.cpu ?? 100),
-                               valueText: String(format: "%.1f%% · %@", proc.cpu, Format.bytes(proc.memory))) {
-                            nav.push(.performance(.processDetail(proc.pid)))
-                        }
+                Card("Heavy consumers · live") {
+                    ForEach(0..<5, id: \.self) { rank in
+                        PerformanceProcessBar(rank: rank, order: .cpu, value: PerformanceProcessBar.cpuAndMemory)
                     }
                     Button("All heavy consumers") { nav.push(.performance(.heavyConsumers)) }
                         .buttonStyle(EditorialButtonStyle(kind: .inline))
                 }
+                .liveCardNote(like: "0,000 procs") { _ in "\(Format.count(LiveProcesses.shared.all.count)) procs" }
             }
 
             SectionHeader(title: "Maintenance", detail: "\(PerformanceTask.allCases.count) tasks")
@@ -106,13 +103,18 @@ struct PerformanceOverviewScreen: View {
                 NavRow(icon: "clock.arrow.circlepath", title: "Local Snapshots", subtitle: "Time Machine snapshots holding purgeable space",
                        value: Format.count(store.snapshots.count), route: .performance(.snapshots))
                 NavRow(icon: "memorychip", title: "Memory", subtitle: "Live composition, pressure, Free up RAM",
-                       value: Format.bytes(m.used), route: .performance(.memory))
+                       liveValue: { Format.bytes($0.s.memory.used) }, liveSample: "000.00 GB", route: .performance(.memory))
                 NavRow(icon: "cpu", title: "CPU Load", subtitle: "Per-core live load and load averages",
-                       value: Format.percent(monitor.latest.cpu.total), route: .performance(.cpu))
+                       liveValue: { Format.percent($0.s.cpu.total) }, liveSample: "100%", route: .performance(.cpu))
                 NavRow(icon: "flame", title: "Heavy Consumers", subtitle: "Top CPU and memory processes",
                        route: .performance(.heavyConsumers))
-                NavRow(icon: "bolt.batteryblock", title: "Energy", subtitle: "Battery, thermal state and sleep blockers",
-                       value: monitor.latest.battery.map { "\($0.percent)%" }, route: .performance(.energy))
+                if facts.hasBattery {
+                    NavRow(icon: "bolt.batteryblock", title: "Energy", subtitle: "Battery, thermal state and sleep blockers",
+                           liveValue: { $0.s.battery.map { "\($0.percent)%" } ?? "" }, liveSample: "100%", route: .performance(.energy))
+                } else {
+                    NavRow(icon: "bolt.batteryblock", title: "Energy", subtitle: "Battery, thermal state and sleep blockers",
+                           route: .performance(.energy))
+                }
                 NavRow(icon: "wrench.and.screwdriver", title: "Maintenance", subtitle: "Run macOS maintenance tasks with full output",
                        value: "\(PerformanceTask.allCases.count)", route: .performance(.maintenance))
                 NavRow(icon: "list.bullet.rectangle", title: "Maintenance History", subtitle: "Every task run with exit status and output",

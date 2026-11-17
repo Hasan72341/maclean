@@ -5,37 +5,64 @@ import SwiftUI
 // MARK: - Running apps
 
 struct AppsRunningScreen: View {
+    // Rebuilt when an app starts, quits, comes forward or hides: what each
+    // one is using is drawn live.
     @ObservedObject private var store = AppsStore.shared
     @EnvironmentObject private var nav: Navigator
     @State private var showBackground = false
     @State private var query = ""
 
+    private static func totals() -> AppsRunningTotals { AppsStore.shared.totals }
+
     var body: some View {
         let list = store.running.filter { (showBackground || $0.isRegular) && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)) }
         let regular = store.running.filter(\.isRegular)
-        let memory = regular.reduce(Int64(0)) { $0 + $1.memory }
-        let totalRAM = SystemMonitor.shared.latest.memory.total
-        ScreenScaffold("Running Apps", subtitle: "Live from NSWorkspace, memory and CPU from the process sampler (refreshes every 3 s)") {
+        ScreenScaffold("Running Apps", subtitle: "Live from NSWorkspace, memory and CPU read for each app with every sample") {
             Button("Refresh") { store.refreshRunning() }.buttonStyle(EditorialButtonStyle(kind: .ghost))
         } content: {
             TileGrid {
-                StatTile(label: "Apps", value: Format.count(regular.count), detail: "\(store.running.count - regular.count) background agents", tint: Theme.info, history: store.runningCountHistory, icon: "app.badge")
-                StatTile(label: "App memory", value: Format.bytes(memory), detail: totalRAM > 0 ? Format.percent(Double(memory) / Double(totalRAM)) + " of RAM" : nil, tint: Theme.accent, history: store.runningMemoryHistory, icon: "memorychip")
-                StatTile(label: "App CPU", value: String(format: "%.1f%%", regular.reduce(0) { $0 + $1.cpu }), tint: Theme.warning, history: store.runningCPUHistory, icon: "cpu")
+                LiveStatTile(
+                    label: "Apps", icon: "app.badge", tint: Theme.info,
+                    value: { _ in Format.count(Self.totals().regular) },
+                    detail: { _ in "\(Self.totals().background) background agents" },
+                    history: { _ in AppsStore.shared.runningCountHistory }
+                )
+                LiveStatTile(
+                    label: "App memory", icon: "memorychip", tint: Theme.accent,
+                    value: { _ in Format.bytes(Self.totals().memory) },
+                    detail: { source in
+                        let installed = source.s.memory.total
+                        return installed > 0 ? Format.percent(Double(Self.totals().memory) / Double(installed)) + " of RAM" : ""
+                    },
+                    history: { _ in AppsStore.shared.runningMemoryHistory }
+                )
+                LiveStatTile(
+                    label: "App CPU", icon: "cpu", tint: Theme.warning,
+                    value: { _ in String(format: "%.1f%%", Self.totals().cpu) },
+                    history: { _ in AppsStore.shared.runningCPUHistory }
+                )
                 StatTile(label: "Intel (Rosetta)", value: Format.count(store.running.filter { $0.arch == "x86_64" }.count), detail: "translated processes", icon: "cpu.fill")
             }
-            Card("Live usage", trailing: "last 2 minutes") {
-                LiveChart(series: [.init(values: store.runningMemoryHistory, color: Theme.info, label: "Memory")], format: { Format.bytes(Int64($0)) }, height: 100)
-                LiveChart(series: [.init(values: store.runningCPUHistory, color: Theme.accent, label: "CPU %")], format: { String(format: "%.1f%%", $0) }, height: 100)
+            Card("Live usage", trailing: "last \(SystemMonitor.historyLength) samples") {
+                LiveChartView(
+                    spec: LiveChartSpec(
+                        series: [.init(label: "Memory", color: { _ in Theme.info }, values: { _ in AppsStore.shared.runningMemoryHistory })],
+                        format: { Format.bytes(Int64($0)) }
+                    ),
+                    height: 100
+                )
+                LiveChartView(
+                    spec: LiveChartSpec(
+                        series: [.init(label: "CPU %", color: { _ in Theme.accent }, values: { _ in AppsStore.shared.runningCPUHistory })],
+                        format: { String(format: "%.1f%%", $0) }
+                    ),
+                    height: 100
+                )
             }
             if !regular.isEmpty {
                 Card("Memory by app", trailing: "top 8") {
-                    let top = Array(regular.prefix(8))
-                    let peak = Double(top.first?.memory ?? 1)
-                    ForEach(top) { app in
-                        BarRow(label: app.name, value: Double(app.memory), total: peak, valueText: Format.bytes(app.memory), tint: Theme.info, iconPath: app.path) {
-                            if let path = app.path, path.hasSuffix(".app") { nav.push(.apps(.appDetail(path))) }
-                        }
+                    ForEach(regular.prefix(8)) { app in
+                        AppsRunningBar(app: app)
                     }
                 }
             }
@@ -56,12 +83,40 @@ struct AppsRunningScreen: View {
     }
 }
 
-struct AppsRunningRow: View {
+/// A running app's share of the memory the largest one uses, drawn live.
+struct AppsRunningBar: View {
     let app: AppsRunning
-    @ObservedObject private var store = AppsStore.shared
     @EnvironmentObject private var nav: Navigator
 
     var body: some View {
+        let pid = app.pid
+        let row = HStack(spacing: 10) {
+            if let path = app.path { AppsIcon(path: path, size: 26) }
+            LiveBarRow(
+                app.name, tint: { _ in Theme.info },
+                valueText: { _ in Format.bytes(AppsStore.shared.figures[pid]?.memory ?? 0) },
+                fraction: { _ in
+                    let store = AppsStore.shared
+                    return Double(store.figures[pid]?.memory ?? 0) / Double(max(1, store.totals.peakMemory))
+                }
+            )
+        }
+        .contentShape(Rectangle())
+        if let path = app.path, path.hasSuffix(".app") {
+            Button { nav.push(.apps(.appDetail(path))) } label: { row }.buttonStyle(.plain)
+        } else {
+            row
+        }
+    }
+}
+
+struct AppsRunningRow: View {
+    let app: AppsRunning
+    @EnvironmentObject private var nav: Navigator
+
+    var body: some View {
+        let pid = app.pid
+        let store = AppsStore.shared
         HStack(spacing: 10) {
             if let path = app.path {
                 AppsIcon(path: path, size: 26)
@@ -79,10 +134,15 @@ struct AppsRunningRow: View {
                     .font(Type.mono(10)).foregroundStyle(Theme.muted).lineLimit(1)
             }
             Spacer()
-            Sparkline(values: store.pidMemory[app.pid] ?? [], tint: Theme.info).frame(width: 80, height: 20)
+            LiveSlot(content: .spark(tint: { _ in Theme.info }, values: { _ in AppsStore.shared.pidMemory[pid] ?? [] }))
+                .frame(width: 80, height: 20)
             VStack(alignment: .trailing, spacing: 2) {
-                Text(Format.bytes(app.memory)).font(Type.mono(12, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
-                Text(String(format: "%.1f%% CPU", app.cpu)).font(Type.mono(10)).foregroundStyle(Theme.muted).monospacedDigit()
+                LiveText(.mono(12, weight: .semibold), align: .trailing, label: "Memory") { _ in
+                    Format.bytes(AppsStore.shared.figures[pid]?.memory ?? 0)
+                }
+                LiveText(.mono(10), color: { _ in Theme.muted }, align: .trailing, label: "CPU") { _ in
+                    String(format: "%.1f%% CPU", AppsStore.shared.figures[pid]?.cpu ?? 0)
+                }
             }
             .frame(width: 90, alignment: .trailing)
             Button("Quit") { store.quit(pid: app.pid, force: false) }.buttonStyle(EditorialButtonStyle(kind: .ghost))

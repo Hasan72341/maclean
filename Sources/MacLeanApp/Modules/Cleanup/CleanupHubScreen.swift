@@ -3,7 +3,6 @@ import SwiftUI
 
 struct CleanupHubScreen: View {
     @ObservedObject private var store = CleanupStore.shared
-    @ObservedObject private var monitor = SystemMonitor.shared
     @ObservedObject private var trace = ScanTrace.shared
     @ObservedObject private var lab = RuleLab.shared
     @EnvironmentObject private var nav: Navigator
@@ -44,7 +43,12 @@ struct CleanupHubScreen: View {
             StatTile(label: "Recommended", value: Format.bytes(store.recommendedBytes), detail: "\(Format.count(store.recommended.count)) safe items", tint: Theme.success, icon: "checkmark.seal")
             StatTile(label: "Selected", value: Format.bytes(store.selectedBytes), detail: "\(Format.count(store.selectedItems.count)) items", icon: "checklist")
             StatTile(label: "Files", value: Format.count(store.totalFiles), detail: "inside reclaimable items", icon: "doc.on.doc")
-            StatTile(label: "Disk free", value: Format.bytes(monitor.latest.disk.available), detail: "of \(Format.bytes(monitor.latest.disk.total)) · \(Format.percent(1 - monitor.latest.disk.usedFraction)) free", tint: Theme.info, history: monitor.diskReadHistory, icon: "internaldrive")
+            LiveStatTile(
+                label: "Disk free", icon: "internaldrive", tint: Theme.info,
+                value: { Format.bytes($0.s.disk.available) },
+                detail: { "of \(Format.bytes($0.s.disk.total)) · \(Format.percent(1 - $0.s.disk.usedFraction)) free" },
+                history: { $0.monitor.diskReadHistory }
+            )
             StatTile(label: "Last scan", value: Format.relative(store.scanFinished ?? store.scanLog.first?.date), detail: store.scanLog.first.map { "took \(Format.duration($0.duration))" } ?? "never", icon: "clock")
         }
     }
@@ -54,7 +58,12 @@ struct CleanupHubScreen: View {
     private var hero: some View {
         Card {
             HStack(alignment: .center, spacing: 24) {
-                RingGauge(value: monitor.latest.disk.usedFraction, label: Format.percent(monitor.latest.disk.usedFraction), caption: "disk used", tint: Theme.accent, size: 130)
+                LiveRing(
+                    caption: "disk used", size: 130, spoken: "Disk used", sample: "100%",
+                    tint: { _ in Theme.accent },
+                    value: { $0.s.disk.usedFraction },
+                    label: { Format.percent($0.s.disk.usedFraction) }
+                )
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Scan \(store.settings.enabledCategories.count) categories, \(Rules.all.count) active rules")
                         .font(Type.display(22, weight: .semibold)).foregroundStyle(Theme.ink)

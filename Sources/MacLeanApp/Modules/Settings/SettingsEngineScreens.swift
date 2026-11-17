@@ -339,7 +339,6 @@ struct SettingsCLIInstallScreen: View {
 
 struct SettingsDiagnosticsScreen: View {
     @ObservedObject private var store = SettingsStore.shared
-    @ObservedObject private var monitor = SystemMonitor.shared
     @State private var text = ""
 
     var body: some View {
@@ -350,10 +349,17 @@ struct SettingsDiagnosticsScreen: View {
                 .buttonStyle(EditorialButtonStyle(kind: .primary))
         } content: {
             TileGrid {
-                StatTile(label: "Health", value: "\(monitor.latest.healthScore)", unit: "/100", history: monitor.healthHistory, icon: "heart")
-                StatTile(label: "CPU", value: Format.percent(monitor.latest.cpu.total), history: monitor.cpuHistory, icon: "cpu")
-                StatTile(label: "Memory", value: Format.percent(monitor.latest.memory.usedFraction), detail: monitor.latest.memory.pressureTitle, history: monitor.memoryHistory, icon: "memorychip")
-                StatTile(label: "Disk free", value: Format.bytes(monitor.latest.disk.available), detail: "of \(Format.bytes(monitor.latest.disk.total))", icon: "internaldrive")
+                LiveStatTile(label: "Health", icon: "heart", unit: "/100", value: { "\($0.s.healthScore)" }, history: { $0.monitor.healthHistory })
+                LiveStatTile(label: "CPU", icon: "cpu", value: { Format.percent($0.s.cpu.total) }, history: { $0.monitor.cpuHistory })
+                LiveStatTile(
+                    label: "Memory", icon: "memorychip",
+                    value: { Format.percent($0.s.memory.usedFraction) }, detail: { $0.s.memory.pressureTitle },
+                    history: { $0.monitor.memoryHistory }
+                )
+                LiveStatTile(
+                    label: "Disk free", icon: "internaldrive",
+                    value: { Format.bytes($0.s.disk.available) }, detail: { "of \(Format.bytes($0.s.disk.total))" }
+                )
                 StatTile(label: "Report", value: Format.count(text.split(separator: "\n").count), unit: "lines", icon: "doc.plaintext")
             }
             Card("Report") {

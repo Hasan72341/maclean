@@ -39,18 +39,26 @@ final class AppsStore: ObservableObject {
     @Published private(set) var updateHistory: [String] = []
     @Published private(set) var updatesState: LoadState = .idle
 
-    /// Running apps with their live CPU and memory. Reading it asks the
-    /// monitor to keep the process list fresh, which it only does on request.
-    var running: [AppsRunning] {
-        SystemMonitor.shared.wantProcessList()
-        return runningList
-    }
-    @Published private var runningList: [AppsRunning] = []
-    @Published private(set) var runningMemoryHistory: [Double] = []
-    @Published private(set) var runningCPUHistory: [Double] = []
-    @Published private(set) var runningCountHistory: [Double] = []
-    @Published private(set) var pidCPU: [Int32: [Double]] = [:]
-    @Published private(set) var pidMemory: [Int32: [Double]] = [:]
+    /// The running apps, the one using most memory first. Announced when an
+    /// app starts, quits, comes to the front or hides, and no more often than
+    /// every `orderSeconds` when only their order changed. What each one is
+    /// using is not announced at all: `figures`, `totals` and the histories
+    /// are read by the live slots that draw them, so a reading rebuilds no view.
+    @Published private(set) var running: [AppsRunning] = []
+    private(set) var figures: [Int32: AppsFigures] = [:]
+    private(set) var totals = AppsRunningTotals()
+    private(set) var runningMemoryHistory: [Double] = []
+    private(set) var runningCPUHistory: [Double] = []
+    private(set) var runningCountHistory: [Double] = []
+    private(set) var pidCPU: [Int32: [Double]] = [:]
+    private(set) var pidMemory: [Int32: [Double]] = [:]
+
+    /// How long a list that is only out of order may stay on screen.
+    static let orderSeconds: TimeInterval = 15
+    private var orderedAt: TimeInterval = -.infinity
+    /// What does not change while an app runs, kept so a reading is a few system calls per app.
+    private var appFacts: [Int32: AppsRunning] = [:]
+    private var cpuClock: [Int32: (cpu: UInt64, at: UInt64)] = [:]
 
     @Published var lastFailures: [(path: String, reason: String)] = []
     @Published var lastAdminOutput: String?
@@ -68,9 +76,13 @@ final class AppsStore: ObservableObject {
             }
             .store(in: &cancellables)
         SystemMonitor.shared.start()
-        SystemMonitor.shared.processUpdates
-            .sink { [weak self] list in
-                MainActor.assumeIsolated { self?.ingest(list) }
+        // One reading with each of the monitor's samples, while an Apps
+        // screen is there to show it. The apps are this user's own, so the
+        // kernel answers for each directly: this used to wait for `ps` to
+        // list every process on the Mac, every three seconds.
+        SystemMonitor.shared.snapshotUpdates
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.readRunning() }
             }
             .store(in: &cancellables)
         let center = NSWorkspace.shared.notificationCenter
@@ -78,7 +90,7 @@ final class AppsStore: ObservableObject {
             center.publisher(for: name)
                 .receive(on: RunLoop.main)
                 .sink { [weak self] _ in
-                    Task { @MainActor in self?.ingest(SystemMonitor.shared.cachedProcesses) }
+                    Task { @MainActor in self?.readRunning() }
                 }
                 .store(in: &cancellables)
         }
@@ -314,51 +326,108 @@ final class AppsStore: ObservableObject {
 
     // MARK: Running apps (live)
 
-    private func ingest(_ processes: [ProcessSample]) {
-        let byPID = Dictionary(processes.map { ($0.pid, $0) }, uniquingKeysWith: { a, _ in a })
-        let list = NSWorkspace.shared.runningApplications.compactMap { app -> AppsRunning? in
-            guard app.activationPolicy != .prohibited else { return nil }
-            let sample = byPID[app.processIdentifier]
-            let arch: String
-            switch app.executableArchitecture {
-            case NSBundleExecutableArchitectureARM64: arch = "arm64"
-            case NSBundleExecutableArchitectureX86_64: arch = "x86_64"
-            default: arch = "—"
+    /// Whether the readings have anyone to show them to.
+    nonisolated static func isWatched(section: AppSection, demand: LiveDemand) -> Bool {
+        section == .apps && (demand == .window || demand == .backgroundWindow)
+    }
+
+    private func readRunning(force: Bool = false) {
+        guard force || Self.isWatched(section: Navigator.shared.section, demand: LiveVisibility.shared.demand) else { return }
+        let now = mach_absolute_time()
+        var list: [AppsRunning] = []
+        var next: [Int32: AppsFigures] = [:]
+        var clock: [Int32: (cpu: UInt64, at: UInt64)] = [:]
+        var facts: [Int32: AppsRunning] = [:]
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy != .prohibited {
+            let pid = app.processIdentifier
+            var entry = appFacts[pid] ?? Self.facts(of: app)
+            entry.isActive = app.isActive
+            entry.isHidden = app.isHidden
+            entry.isRegular = app.activationPolicy == .regular
+            facts[pid] = entry
+            var figure = AppsFigures()
+            if let usage = AppsProbe.usage(pid) {
+                figure.memory = usage.resident
+                if let before = cpuClock[pid] {
+                    figure.cpu = AppsProbe.percent(cpu: usage.cpu, since: before.cpu, at: now, from: before.at)
+                }
+                clock[pid] = (usage.cpu, now)
+            } else if let before = figures[pid] {
+                figure = before
             }
-            return AppsRunning(
-                pid: app.processIdentifier,
-                name: app.localizedName ?? app.bundleIdentifier ?? "pid \(app.processIdentifier)",
-                bundleID: app.bundleIdentifier,
-                path: app.bundleURL?.path,
-                isActive: app.isActive,
-                isHidden: app.isHidden,
-                isRegular: app.activationPolicy == .regular,
-                launched: app.launchDate,
-                arch: arch,
-                memory: sample?.memory ?? 0,
-                cpu: sample?.cpu ?? 0
-            )
-        }.sorted { $0.memory > $1.memory }
-        runningList = list
-        let regular = list.filter(\.isRegular)
-        push(&runningMemoryHistory, Double(regular.reduce(0) { $0 + $1.memory }))
-        push(&runningCPUHistory, regular.reduce(0) { $0 + $1.cpu })
-        push(&runningCountHistory, Double(regular.count))
-        var cpu = pidCPU
-        var mem = pidMemory
-        let alive = Set(list.map(\.pid))
+            next[pid] = figure
+            entry.memory = figure.memory
+            entry.cpu = figure.cpu
+            list.append(entry)
+        }
+        appFacts = facts
+        cpuClock = clock
+        figures = next
+        list.sort { ($0.memory, $1.pid) > ($1.memory, $0.pid) }
+        totals = AppsRunningTotals(list)
+        push(&runningMemoryHistory, Double(totals.memory))
+        push(&runningCPUHistory, totals.cpu)
+        push(&runningCountHistory, Double(totals.regular))
+        var cpu: [Int32: [Double]] = [:]
+        var mem: [Int32: [Double]] = [:]
         for app in list {
-            var c = cpu[app.pid] ?? []
+            var c = pidCPU[app.pid] ?? []
             push(&c, app.cpu)
             cpu[app.pid] = c
-            var m = mem[app.pid] ?? []
+            var m = pidMemory[app.pid] ?? []
             push(&m, Double(app.memory))
             mem[app.pid] = m
         }
-        cpu = cpu.filter { alive.contains($0.key) }
-        mem = mem.filter { alive.contains($0.key) }
         pidCPU = cpu
         pidMemory = mem
+
+        let uptime = ProcessInfo.processInfo.systemUptime
+        switch Self.change(from: running, to: list) {
+        case .none:
+            break
+        case .order:
+            if uptime - orderedAt >= Self.orderSeconds { fallthrough }
+        case .apps:
+            orderedAt = uptime
+            running = list
+        }
+    }
+
+    enum RunningChange { case none, order, apps }
+
+    /// How two lists of running apps differ, leaving aside what each app is using.
+    nonisolated static func change(from old: [AppsRunning], to new: [AppsRunning]) -> RunningChange {
+        func shape(_ app: AppsRunning) -> AppsRunning {
+            var copy = app
+            copy.memory = 0
+            copy.cpu = 0
+            return copy
+        }
+        let before = old.map(shape), after = new.map(shape)
+        if before == after { return .none }
+        return Set(before) == Set(after) ? .order : .apps
+    }
+
+    private static func facts(of app: NSRunningApplication) -> AppsRunning {
+        let arch: String
+        switch app.executableArchitecture {
+        case NSBundleExecutableArchitectureARM64: arch = "arm64"
+        case NSBundleExecutableArchitectureX86_64: arch = "x86_64"
+        default: arch = "—"
+        }
+        return AppsRunning(
+            pid: app.processIdentifier,
+            name: app.localizedName ?? app.bundleIdentifier ?? "pid \(app.processIdentifier)",
+            bundleID: app.bundleIdentifier,
+            path: app.bundleURL?.path,
+            isActive: app.isActive,
+            isHidden: app.isHidden,
+            isRegular: app.activationPolicy == .regular,
+            launched: app.launchDate,
+            arch: arch,
+            memory: 0,
+            cpu: 0
+        )
     }
 
     private func push(_ array: inout [Double], _ value: Double) {
@@ -366,8 +435,9 @@ final class AppsStore: ObservableObject {
         if array.count > SystemMonitor.historyLength { array.removeFirst(array.count - SystemMonitor.historyLength) }
     }
 
+    /// Reads the running apps now, whoever is watching.
     func refreshRunning() {
-        Task { await SystemMonitor.shared.refreshProcesses() }
+        readRunning(force: true)
     }
 
     func quit(pid: Int32, force: Bool) {

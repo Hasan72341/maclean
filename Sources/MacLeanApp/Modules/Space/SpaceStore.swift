@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import MacLeanCore
 import SwiftUI
@@ -8,8 +9,11 @@ final class SpaceStore: ObservableObject {
     static let shared = SpaceStore()
 
     // Live
-    @Published private(set) var freeHistory: [Double] = []
-    @Published private(set) var usedHistory: [Double] = []
+    /// Free space and the share in use at each sample the monitor took. Live:
+    /// read by the slots that draw them, and not announced, so a sample
+    /// rebuilds no view.
+    private(set) var freeHistory: [Double] = []
+    private(set) var usedHistory: [Double] = []
     @Published var progress: [String: SpaceProgressInfo] = [:]
     private var activeJobs: [String: SpaceProgress] = [:]
 
@@ -80,18 +84,16 @@ final class SpaceStore: ObservableObject {
     @Published private(set) var volumes: [SpaceVolume] = []
     @Published private(set) var volumesState: LoadState = .idle
 
-    private var sampler: Task<Void, Never>?
+    private var sampler: AnyCancellable?
 
     init() {
-        sampler = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                guard let self else { return }
-                let disk = SystemMonitor.shared.latest.disk
-                if disk.total > 0 {
-                    Self.push(&self.freeHistory, Double(disk.available))
-                    Self.push(&self.usedHistory, disk.usedFraction * 100)
-                }
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+        // The monitor's own samples, which stop when nobody is looking: a
+        // timer here used to run for as long as the app did.
+        sampler = SystemMonitor.shared.snapshotUpdates.sink { [weak self] snapshot in
+            MainActor.assumeIsolated {
+                guard let self, snapshot.disk.total > 0 else { return }
+                Self.push(&self.freeHistory, Double(snapshot.disk.available))
+                Self.push(&self.usedHistory, snapshot.disk.usedFraction * 100)
             }
         }
     }

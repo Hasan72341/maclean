@@ -87,7 +87,8 @@ enum SettingsModule {
 struct SettingsHomeScreen: View {
     @ObservedObject private var store = SettingsStore.shared
     @ObservedObject private var log = ActivityLog.shared
-    @ObservedObject private var monitor = SystemMonitor.shared
+    // For the sampling interval, announced when it is changed.
+    @ObservedObject private var shape = LiveShape.shared
 
     var body: some View {
         ScreenScaffold("Settings", subtitle: "Preferences, history, statistics and engine details") {
@@ -100,13 +101,18 @@ struct SettingsHomeScreen: View {
                 StatTile(label: "CLI", value: store.engineInfo.cliPath == nil ? (store.engineState.loadedAt == nil ? "…" : "Missing") : "Found",
                          detail: store.engineInfo.cliVersion.isEmpty ? "maclean" : store.engineInfo.cliVersion,
                          tint: store.engineInfo.cliPath == nil ? Theme.warning : Theme.success, icon: "terminal")
-                StatTile(label: "CPU now", value: Format.percent(monitor.latest.cpu.total), detail: store.monitorPaused ? "monitor paused" : "every \(SettingsMonitoringScreen.label(monitor.intervalSeconds))", history: monitor.cpuHistory, icon: "cpu")
+                LiveStatTile(
+                    label: "CPU now", icon: "cpu",
+                    value: { Format.percent($0.s.cpu.total) },
+                    detail: { [text = store.monitorPaused ? "monitor paused" : "every \(SettingsMonitoringScreen.label(shape.intervalSeconds))"] _ in text },
+                    history: { $0.monitor.cpuHistory }
+                )
             }
 
             SectionHeader(title: "General")
             VStack(spacing: 8) {
                 NavRow(icon: "paintbrush", title: "General", subtitle: "Appearance and default removal mode", value: "\(store.appearance.title) · \(store.permanentDelete ? "Permanent" : "Trash")", route: .settings(.general))
-                NavRow(icon: "waveform.path.ecg", title: "Monitoring", subtitle: "Sampling interval, pause and resume", value: store.monitorPaused ? "Paused" : SettingsMonitoringScreen.label(monitor.intervalSeconds), route: .settings(.monitoring))
+                NavRow(icon: "waveform.path.ecg", title: "Monitoring", subtitle: "Sampling interval, pause and resume", value: store.monitorPaused ? "Paused" : SettingsMonitoringScreen.label(shape.intervalSeconds), route: .settings(.monitoring))
                 NavRow(icon: "menubar.rectangle", title: "Menu Bar & Background", subtitle: "Run in background, Dock icon, open at login, panel", value: MenuBarSettings.shared.showInDock ? (MenuBarSettings.shared.runInBackground ? "Background" : "Window only") : "Menu bar app", route: .settings(.menuBar))
                 NavRow(icon: "keyboard", title: "Keyboard Shortcuts", subtitle: "Navigation keys and section jumps", route: .settings(.shortcuts))
             }

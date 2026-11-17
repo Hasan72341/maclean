@@ -4,7 +4,8 @@ import SwiftUI
 /// Settings › Menu Bar & Background: how MacLean runs when its window is closed.
 struct SettingsMenuBarScreen: View {
     @ObservedObject private var settings = MenuBarSettings.shared
-    @ObservedObject private var monitor = SystemMonitor.shared
+    // For the sampling interval, announced when it is changed.
+    @ObservedObject private var shape = LiveShape.shared
     @EnvironmentObject private var nav: Navigator
 
     var body: some View {
@@ -15,7 +16,7 @@ struct SettingsMenuBarScreen: View {
                 StatTile(label: "Mode", value: modeTitle, detail: modeDetail, tint: Theme.accent, icon: "macwindow")
                 StatTile(label: "At login", value: settings.launchAtLogin ? "Starts" : "Off", detail: settings.openWindowAtLaunch ? "opens the window" : "starts quietly", icon: "power")
                 StatTile(label: "Menu bar", value: settings.showInMenuBar ? settings.labelStyle.rawValue : "Hidden", detail: "\(settings.panelSections.count) of \(MenuBarSettings.PanelSection.allCases.count) panel sections", icon: "menubar.rectangle")
-                StatTile(label: "Refresh", value: SettingsMonitoringScreen.label(monitor.intervalSeconds), detail: "live numbers in the panel", icon: "timer")
+                StatTile(label: "Refresh", value: SettingsMonitoringScreen.label(shape.intervalSeconds), detail: "live numbers in the panel", icon: "timer")
             }
 
             Card("Background") {
@@ -90,7 +91,7 @@ struct SettingsMenuBarScreen: View {
                     isOn: $settings.notifyThreats)
             }
 
-            NavRow(icon: "waveform.path.ecg", title: "Refresh interval", subtitle: "How often live numbers update (shared with the whole app)", value: SettingsMonitoringScreen.label(monitor.intervalSeconds), route: .settings(.monitoring))
+            NavRow(icon: "waveform.path.ecg", title: "Refresh interval", subtitle: "How often live numbers update (shared with the whole app)", value: SettingsMonitoringScreen.label(shape.intervalSeconds), route: .settings(.monitoring))
             Text("The number next to the menu bar icon refreshes every \(Int(MenuBarReadout.shared.refreshSeconds)) s. macOS redraws it once for every Space and display, so a faster number would cost far more CPU than it is worth.")
                 .font(Type.text(11)).foregroundStyle(Theme.muted)
             Text("The realtime protection agent is a separate background process managed by macOS; it keeps watching even when MacLean is quit.")

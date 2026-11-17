@@ -105,6 +105,60 @@ struct AppsRunning: Identifiable, Hashable {
     var id: Int32 { pid }
 }
 
+/// What a running app is using now.
+struct AppsFigures: Equatable {
+    var memory: Int64 = 0
+    /// Per cent of one core since the reading before.
+    var cpu: Double = 0
+}
+
+/// What the running apps add up to: the ones with a Dock icon, apart from the count of the rest.
+struct AppsRunningTotals: Equatable {
+    var regular = 0
+    var background = 0
+    var memory: Int64 = 0
+    var cpu = 0.0
+    var intel = 0
+    /// What the largest of them uses: the full length of a memory bar.
+    var peakMemory: Int64 = 0
+
+    init() {}
+
+    init(_ apps: [AppsRunning]) {
+        for app in apps {
+            if app.arch == "x86_64" { intel += 1 }
+            guard app.isRegular else {
+                background += 1
+                continue
+            }
+            regular += 1
+            memory += app.memory
+            cpu += app.cpu
+            peakMemory = max(peakMemory, app.memory)
+        }
+    }
+}
+
+/// What the kernel says a process of this user's is using.
+enum AppsProbe {
+    /// Resident memory, and the processor time used so far in the kernel's
+    /// own ticks. Nil for a process that has gone or belongs to someone else.
+    static func usage(_ pid: Int32) -> (resident: Int64, cpu: UInt64)? {
+        var task = proc_taskinfo()
+        let size = Int32(MemoryLayout<proc_taskinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &task, size) == size else { return nil }
+        return (Int64(task.pti_resident_size), task.pti_total_user &+ task.pti_total_system)
+    }
+
+    /// Per cent of one core used between two readings. The processor time
+    /// and the clock (`mach_absolute_time`) are in the same ticks, so they
+    /// are compared as they are.
+    static func percent(cpu: UInt64, since before: UInt64, at now: UInt64, from then: UInt64) -> Double {
+        guard now > then, cpu >= before else { return 0 }
+        return Double(cpu - before) / Double(now - then) * 100
+    }
+}
+
 struct AppsUninstallOutcome {
     var appName: String
     var appPath: String

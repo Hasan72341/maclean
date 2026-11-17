@@ -344,12 +344,21 @@ struct PrivacyClipboardScreen: View {
         } content: {
             TileGrid(minWidth: 150) {
                 StatTile(label: "Types", value: "\(store.pasteboardTypes.count)", icon: "doc.on.clipboard")
-                StatTile(label: "Size", value: Format.bytes(Int64(total)), tint: Theme.accent, history: store.pasteboardHistory.count > 1 ? store.pasteboardHistory : nil, icon: "externaldrive")
+                LiveStatTile(
+                    label: "Size", icon: "externaldrive", tint: Theme.accent,
+                    value: { _ in Format.bytes(Int64(total)) }, history: { _ in PrivacyStore.shared.pasteboardHistory }
+                )
                 StatTile(label: "Change count", value: Format.count(store.pasteboardChangeCount), icon: "number")
                 StatTile(label: "Changes seen", value: Format.count(store.pasteboardChanges), detail: "since MacLean opened", icon: "waveform.path.ecg")
             }
-            Card("Clipboard size (live)", trailing: "1 s samples") {
-                LiveChart(series: [LiveChart.Series(values: store.pasteboardHistory, color: Theme.info, label: "Bytes")], format: { Format.bytes(Int64($0)) }, height: 110)
+            Card("Clipboard size (live)", trailing: "one reading a sample") {
+                LiveChartView(
+                    spec: LiveChartSpec(
+                        series: [.init(label: "Bytes", color: { _ in Theme.info }, values: { _ in PrivacyStore.shared.pasteboardHistory })],
+                        format: { Format.bytes(Int64($0)) }
+                    ),
+                    height: 110
+                )
             }
             if store.pasteboardTypes.isEmpty {
                 EmptyPanel(icon: "clipboard", title: "Clipboard is empty")

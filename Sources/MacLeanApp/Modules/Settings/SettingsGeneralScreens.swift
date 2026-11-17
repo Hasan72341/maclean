@@ -88,7 +88,8 @@ struct SettingsRadioRow: View {
 
 struct SettingsMonitoringScreen: View {
     @ObservedObject private var store = SettingsStore.shared
-    @ObservedObject private var monitor = SystemMonitor.shared
+    // For the sampling interval and the number of cores: the readings are live slots.
+    @ObservedObject private var shape = LiveShape.shared
 
     static let intervals: [Double] = [0.5, 1, 2, 3, 5, 10]
 
@@ -102,11 +103,23 @@ struct SettingsMonitoringScreen: View {
                 .buttonStyle(EditorialButtonStyle(kind: store.monitorPaused ? .primary : .secondary))
         } content: {
             TileGrid {
-                StatTile(label: "Status", value: store.monitorPaused ? "Paused" : "Live", detail: "last sample \(Format.relative(monitor.latest.date))", tint: store.monitorPaused ? Theme.warning : Theme.success, icon: "dot.radiowaves.left.and.right")
-                StatTile(label: "Interval", value: Self.label(monitor.intervalSeconds), detail: "\(String(format: "%.1f", 60 / max(0.25, monitor.intervalSeconds))) samples/min", icon: "timer")
-                StatTile(label: "History window", value: Format.duration(Double(SystemMonitor.historyLength) * monitor.intervalSeconds), detail: "\(SystemMonitor.historyLength) samples kept", icon: "clock")
-                StatTile(label: "CPU", value: Format.percent(monitor.latest.cpu.total, digits: 1), detail: "\(monitor.latest.cpu.cores.count) cores", tint: Theme.accent, history: monitor.cpuHistory, icon: "cpu")
-                StatTile(label: "Memory", value: Format.percent(monitor.latest.memory.usedFraction), detail: Format.bytes(monitor.latest.memory.used), tint: Theme.info, history: monitor.memoryHistory, icon: "memorychip")
+                LiveStatTile(
+                    label: "Status", icon: "dot.radiowaves.left.and.right", tint: store.monitorPaused ? Theme.warning : Theme.success,
+                    value: { [paused = store.monitorPaused] _ in paused ? "Paused" : "Live" },
+                    detail: { "last sample \(Format.relative($0.s.date))" }
+                )
+                StatTile(label: "Interval", value: Self.label(shape.intervalSeconds), detail: "\(String(format: "%.1f", 60 / max(0.25, shape.intervalSeconds))) samples/min", icon: "timer")
+                StatTile(label: "History window", value: Format.duration(Double(SystemMonitor.historyLength) * shape.intervalSeconds), detail: "\(SystemMonitor.historyLength) samples kept", icon: "clock")
+                LiveStatTile(
+                    label: "CPU", icon: "cpu", tint: Theme.accent,
+                    value: { Format.percent($0.s.cpu.total, digits: 1) }, detail: { "\($0.s.cpu.cores.count) cores" },
+                    history: { $0.monitor.cpuHistory }
+                )
+                LiveStatTile(
+                    label: "Memory", icon: "memorychip", tint: Theme.info,
+                    value: { Format.percent($0.s.memory.usedFraction) }, detail: { Format.bytes($0.s.memory.used) },
+                    history: { $0.monitor.memoryHistory }
+                )
             }
 
             Card("Sampling interval") {
@@ -114,7 +127,7 @@ struct SettingsMonitoringScreen: View {
                     HStack(spacing: 8) {
                         ForEach(Self.intervals, id: \.self) { value in
                             Button(Self.label(value)) { store.setInterval(value) }
-                                .buttonStyle(EditorialButtonStyle(kind: abs(monitor.intervalSeconds - value) < 0.01 ? .primary : .secondary))
+                                .buttonStyle(EditorialButtonStyle(kind: abs(shape.intervalSeconds - value) < 0.01 ? .primary : .secondary))
                         }
                     }
                     Text("Shorter intervals make graphs smoother but use more CPU. The choice is remembered across launches.")
@@ -122,21 +135,31 @@ struct SettingsMonitoringScreen: View {
                 }
             }
 
-            Card("Live preview", trailing: "\(monitor.cpuHistory.count) samples") {
-                LiveChart(series: [
-                    .init(values: monitor.cpuUserHistory, color: Theme.accent, label: "User"),
-                    .init(values: monitor.cpuSystemHistory, color: Theme.info, label: "System"),
-                    .init(values: monitor.memoryHistory, color: Theme.success, label: "Memory", fill: false),
-                ], maxValue: 1, format: { Format.percent($0) })
+            Card("Live preview") {
+                LiveChartView(spec: LiveChartSpec(
+                    series: [
+                        .init(label: "User", color: { _ in Theme.accent }, values: { $0.monitor.cpuUserHistory }),
+                        .init(label: "System", color: { _ in Theme.info }, values: { $0.monitor.cpuSystemHistory }),
+                        .init(label: "Memory", color: { _ in Theme.success }, fill: false, values: { $0.monitor.memoryHistory }),
+                    ],
+                    maxValue: 1, format: { Format.percent($0) }
+                ))
             }
+            .liveCardNote(like: "120 samples") { "\($0.monitor.cpuHistory.count) samples" }
 
             Card("Network and disk", trailing: "per second") {
-                LiveChart(series: [
-                    .init(values: monitor.netRxHistory, color: Theme.success, label: "Down"),
-                    .init(values: monitor.netTxHistory, color: Theme.accent, label: "Up"),
-                    .init(values: monitor.diskReadHistory, color: Theme.info, label: "Disk read", fill: false),
-                    .init(values: monitor.diskWriteHistory, color: Theme.warning, label: "Disk write", fill: false),
-                ], format: { Format.rate($0) }, height: 120)
+                LiveChartView(
+                    spec: LiveChartSpec(
+                        series: [
+                            .init(label: "Down", color: { _ in Theme.success }, values: { $0.monitor.netRxHistory }),
+                            .init(label: "Up", color: { _ in Theme.accent }, values: { $0.monitor.netTxHistory }),
+                            .init(label: "Disk read", color: { _ in Theme.info }, fill: false, values: { $0.monitor.diskReadHistory }),
+                            .init(label: "Disk write", color: { _ in Theme.warning }, fill: false, values: { $0.monitor.diskWriteHistory }),
+                        ],
+                        format: { Format.rate($0) }
+                    ),
+                    height: 120
+                )
             }
 
             Card("Elsewhere") {

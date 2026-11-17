@@ -16,13 +16,17 @@ struct AppsOverviewScreen: View {
         } content: {
             let apps = store.apps
             let unused = store.unused(days: 90)
-            let regular = store.running.filter(\.isRegular)
             TileGrid {
                 StatTile(label: "Installed", value: store.appsState.loadedAt == nil && apps.isEmpty ? "…" : Format.count(apps.count), unit: "apps", detail: "\(Format.count(apps.filter(\.inUserFolder).count)) in ~/Applications", icon: "square.stack.3d.up")
                 StatTile(label: "Total size", value: Format.bytes(store.totalBytes), detail: apps.isEmpty ? nil : "avg \(Format.bytes(store.totalBytes / Int64(max(1, apps.count))))", tint: Theme.accent, icon: "internaldrive")
                 StatTile(label: "Unused 90 days", value: Format.count(unused.count), unit: "apps", detail: Format.bytes(unused.reduce(0) { $0 + $1.bytes }) + " reclaimable", tint: Theme.warning, icon: "moon.zzz")
                 StatTile(label: "Leftovers", value: store.orphansState.loadedAt == nil ? "…" : Format.bytes(store.orphanBytes), detail: "\(Format.count(store.visibleOrphans.count)) removed apps · \(Format.count(store.orphanItemCount)) items", tint: Theme.danger, icon: "trash")
-                StatTile(label: "Running apps", value: Format.count(regular.count), detail: Format.bytes(regular.reduce(0) { $0 + $1.memory }) + " memory", tint: Theme.info, history: store.runningMemoryHistory, icon: "bolt.horizontal")
+                LiveStatTile(
+                    label: "Running apps", icon: "bolt.horizontal", tint: Theme.info,
+                    value: { _ in Format.count(AppsStore.shared.totals.regular) },
+                    detail: { _ in Format.bytes(AppsStore.shared.totals.memory) + " memory" },
+                    history: { _ in AppsStore.shared.runningMemoryHistory }
+                )
                 StatTile(label: "App Store", value: Format.count(apps.filter(\.isAppStore).count), unit: "apps", detail: "\(Format.count(apps.filter { !$0.isAppStore }.count)) from other sources", tint: Theme.success, icon: "bag")
             }
 
@@ -51,9 +55,11 @@ struct AppsOverviewScreen: View {
                             ])
                         }
                         Card("Running apps · memory", trailing: "live") {
-                            LiveChart(
-                                series: [.init(values: store.runningMemoryHistory, color: Theme.info, label: "Apps memory")],
-                                format: { Format.bytes(Int64($0)) },
+                            LiveChartView(
+                                spec: LiveChartSpec(
+                                    series: [.init(label: "Apps memory", color: { _ in Theme.info }, values: { _ in AppsStore.shared.runningMemoryHistory })],
+                                    format: { Format.bytes(Int64($0)) }
+                                ),
                                 height: 90
                             )
                         }
@@ -79,7 +85,11 @@ struct AppsOverviewScreen: View {
                 NavRow(icon: "trash", title: "Leftovers", subtitle: "Data of apps that are no longer installed", value: store.orphansState.loadedAt == nil ? "Scan" : Format.bytes(store.orphanBytes), tint: Theme.danger, route: .apps(.orphans))
                 NavRow(icon: "puzzlepiece.extension", title: "Extensions", subtitle: "Preference panes, plug-ins, importers, savers", value: store.extensionsState.loadedAt == nil ? "Scan" : Format.count(store.extensions.count), route: .apps(.extensions))
                 NavRow(icon: "power", title: "Launch Items", subtitle: "Agents and daemons, matched to their apps", value: store.launchState.loadedAt == nil ? "Scan" : Format.count(store.launchItems.count), tint: Theme.warning, route: .apps(.loginItems))
-                NavRow(icon: "bolt.horizontal", title: "Running Apps", subtitle: "Live memory and CPU, quit or force quit", value: Format.count(regular.count), tint: Theme.info, route: .apps(.runningApps))
+                NavRow(
+                    icon: "bolt.horizontal", title: "Running Apps", subtitle: "Live memory and CPU, quit or force quit",
+                    liveValue: { _ in Format.count(AppsStore.shared.totals.regular) }, liveSample: "000",
+                    tint: Theme.info, route: .apps(.runningApps)
+                )
                 NavRow(icon: "arrow.down.circle", title: "System Updates", subtitle: "Pending macOS updates and history", value: store.updatesState.loadedAt == nil ? "Check" : Format.count(store.updates.filter { $0.contains("—") }.count), tint: Theme.success, route: .apps(.systemUpdates))
             }
 
@@ -100,6 +110,7 @@ struct AppsOverviewScreen: View {
             store.loadOrphans()
             store.loadExtensions()
             store.loadLaunchItems()
+            store.refreshRunning()
         }
     }
 }

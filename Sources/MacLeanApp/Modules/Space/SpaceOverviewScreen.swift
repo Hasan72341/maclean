@@ -3,47 +3,73 @@ import SwiftUI
 
 struct SpaceOverviewScreen: View {
     @ObservedObject private var store = SpaceStore.shared
-    @ObservedObject private var monitor = SystemMonitor.shared
     @EnvironmentObject private var nav: Navigator
 
+    /// The startup disk as the monitor last saw it.
+    private static func disk(_ source: LiveSource) -> DiskSample { source.s.disk }
+
     var body: some View {
-        let disk = monitor.latest.disk
         ScreenScaffold("Space & Files", subtitle: "Where your storage goes, and what you can reclaim") {
             Button("Open Space Lens") { nav.push(.space(.lensHome)) }
                 .buttonStyle(EditorialButtonStyle(kind: .primary))
         } content: {
             TileGrid {
-                StatTile(label: "Capacity", value: Format.bytes(disk.total), detail: "Startup disk", icon: "internaldrive")
-                StatTile(label: "Used", value: Format.bytes(disk.used), detail: Format.percent(disk.usedFraction, digits: 1) + " of disk",
-                         tint: disk.usedFraction > 0.9 ? Theme.danger : Theme.ink, history: store.usedHistory, icon: "chart.pie")
-                StatTile(label: "Free", value: Format.bytes(disk.available), detail: "Purgeable ≈ " + Format.bytes(max(0, disk.availableImportant - disk.available)),
-                         tint: Theme.success, history: store.freeHistory, icon: "externaldrive.badge.checkmark")
-                StatTile(label: "Disk read", value: Format.rate(disk.readPerSec), detail: "Total " + Format.bytes(disk.totalRead),
-                         tint: Theme.info, history: monitor.diskReadHistory, icon: "arrow.down.doc")
-                StatTile(label: "Disk write", value: Format.rate(disk.writePerSec), detail: "Total " + Format.bytes(disk.totalWritten),
-                         tint: Theme.accent, history: monitor.diskWriteHistory, icon: "arrow.up.doc")
+                LiveStatTile(label: "Capacity", icon: "internaldrive", value: { Format.bytes(Self.disk($0).total) }, detail: { _ in "Startup disk" })
+                LiveStatTile(
+                    label: "Used", icon: "chart.pie",
+                    liveTint: { Self.disk($0).usedFraction > 0.9 ? Theme.danger : Theme.ink },
+                    value: { Format.bytes(Self.disk($0).used) },
+                    detail: { Format.percent(Self.disk($0).usedFraction, digits: 1) + " of disk" },
+                    history: { _ in SpaceStore.shared.usedHistory }
+                )
+                LiveStatTile(
+                    label: "Free", icon: "externaldrive.badge.checkmark", tint: Theme.success,
+                    value: { Format.bytes(Self.disk($0).available) },
+                    detail: { "Purgeable ≈ " + Format.bytes(max(0, Self.disk($0).availableImportant - Self.disk($0).available)) },
+                    history: { _ in SpaceStore.shared.freeHistory }
+                )
+                LiveStatTile(
+                    label: "Disk read", icon: "arrow.down.doc", tint: Theme.info,
+                    value: { Format.rate(Self.disk($0).readPerSec) }, detail: { "Total " + Format.bytes(Self.disk($0).totalRead) },
+                    history: { $0.monitor.diskReadHistory }
+                )
+                LiveStatTile(
+                    label: "Disk write", icon: "arrow.up.doc", tint: Theme.accent,
+                    value: { Format.rate(Self.disk($0).writePerSec) }, detail: { "Total " + Format.bytes(Self.disk($0).totalWritten) },
+                    history: { $0.monitor.diskWriteHistory }
+                )
             }
 
             HStack(alignment: .top, spacing: 16) {
                 Card("Startup disk") {
                     HStack(spacing: 22) {
-                        RingGauge(value: disk.usedFraction, label: Format.percent(disk.usedFraction), caption: "used",
-                                  tint: disk.usedFraction > 0.9 ? Theme.danger : Theme.accent, size: 140, lineWidth: 12)
+                        LiveRing(
+                            caption: "used", size: 140, lineWidth: 12, spoken: "Disk used", sample: "100%",
+                            tint: { Self.disk($0).usedFraction > 0.9 ? Theme.danger : Theme.accent },
+                            value: { Self.disk($0).usedFraction },
+                            label: { Format.percent(Self.disk($0).usedFraction) }
+                        )
                         VStack(alignment: .leading, spacing: 6) {
-                            KeyValueRow(key: "Total", value: Format.bytes(disk.total), mono: true)
-                            KeyValueRow(key: "Used", value: Format.bytes(disk.used), mono: true)
-                            KeyValueRow(key: "Available", value: Format.bytes(disk.available), mono: true)
-                            KeyValueRow(key: "Available (important)", value: Format.bytes(disk.availableImportant), mono: true)
-                            KeyValueRow(key: "Measured in home", value: Format.bytes(measuredTotal), mono: true)
+                            LiveKeyValueRow(key: "Total", value: { Format.bytes(Self.disk($0).total) })
+                            LiveKeyValueRow(key: "Used", value: { Format.bytes(Self.disk($0).used) })
+                            LiveKeyValueRow(key: "Available", value: { Format.bytes(Self.disk($0).available) })
+                            LiveKeyValueRow(key: "Available (important)", value: { Format.bytes(Self.disk($0).availableImportant) })
+                            KeyValueRow(key: "Measured in home", value: Format.bytes(measuredTotal))
                         }
                     }
                 }
                 .frame(maxWidth: 520)
                 Card("Disk I/O · live") {
-                    LiveChart(series: [
-                        .init(values: monitor.diskReadHistory, color: Theme.info, label: "Read"),
-                        .init(values: monitor.diskWriteHistory, color: Theme.accent, label: "Write"),
-                    ], format: { Format.rate($0) }, height: 130)
+                    LiveChartView(
+                        spec: LiveChartSpec(
+                            series: [
+                                .init(label: "Read", color: { _ in Theme.info }, values: { $0.monitor.diskReadHistory }),
+                                .init(label: "Write", color: { _ in Theme.accent }, values: { $0.monitor.diskWriteHistory }),
+                            ],
+                            format: { Format.rate($0) }
+                        ),
+                        height: 130
+                    )
                     NavRow(icon: "waveform.path.ecg", title: "Disk activity", subtitle: "Throughput and free-space history", route: .space(.diskActivity))
                 }
             }
@@ -54,7 +80,7 @@ struct SpaceOverviewScreen: View {
                     if !store.breakdown.isEmpty {
                         StackedBar(segments: store.breakdown.prefix(8).enumerated().map { i, f in
                             .init(label: f.name, value: Double(f.bytes), color: SpacePalette.color(i), text: Format.bytes(f.bytes))
-                        }, total: Double(max(disk.used, measuredTotal)))
+                        }, total: Double(max(SystemMonitor.shared.latest.disk.used, measuredTotal)))
                         let top = Double(store.breakdown.first?.bytes ?? 1)
                         ForEach(Array(store.breakdown.enumerated()), id: \.element.id) { i, folder in
                             BarRow(label: folder.name, value: Double(folder.bytes), total: max(top, 1),
@@ -98,8 +124,11 @@ struct SpaceOverviewScreen: View {
                        value: trashValue, route: .space(.trash))
                 NavRow(icon: "externaldrive.connected.to.line.below", title: "Volumes", subtitle: "Mounted disks and capacity",
                        value: store.volumesState.loadedAt == nil ? nil : "\(store.volumes.count)", route: .space(.volumes))
-                NavRow(icon: "waveform.path.ecg", title: "Disk Activity", subtitle: "Live read/write throughput",
-                       value: Format.rate(disk.readPerSec + disk.writePerSec), route: .space(.diskActivity))
+                NavRow(
+                    icon: "waveform.path.ecg", title: "Disk Activity", subtitle: "Live read/write throughput",
+                    liveValue: { Format.rate(Self.disk($0).readPerSec + Self.disk($0).writePerSec) }, liveSample: "000.0 MB/s",
+                    route: .space(.diskActivity)
+                )
             }
         }
         .task { await store.loadBreakdown() }
@@ -122,40 +151,71 @@ struct SpaceOverviewScreen: View {
 }
 
 struct SpaceDiskActivityScreen: View {
-    @ObservedObject private var store = SpaceStore.shared
-    @ObservedObject private var monitor = SystemMonitor.shared
+    @ObservedObject private var shape = LiveShape.shared
+
+    private static func average(_ values: [Double]) -> Double { values.isEmpty ? 0 : values.reduce(0, +) / Double(values.count) }
 
     var body: some View {
-        let disk = monitor.latest.disk
-        let reads = monitor.diskReadHistory, writes = monitor.diskWriteHistory
-        ScreenScaffold("Disk Activity", subtitle: "Sampled every \(String(format: "%.1f", monitor.intervalSeconds)) s · last \(SystemMonitor.historyLength) samples") {
+        ScreenScaffold("Disk Activity", subtitle: "Sampled every \(String(format: "%.1f", shape.intervalSeconds)) s · last \(SystemMonitor.historyLength) samples") {
             TileGrid {
-                StatTile(label: "Read now", value: Format.rate(disk.readPerSec), tint: Theme.info, history: reads, icon: "arrow.down.doc")
-                StatTile(label: "Write now", value: Format.rate(disk.writePerSec), tint: Theme.accent, history: writes, icon: "arrow.up.doc")
-                StatTile(label: "Peak read", value: Format.rate(reads.max() ?? 0), detail: "avg " + Format.rate(avg(reads)), icon: "arrow.up.to.line")
-                StatTile(label: "Peak write", value: Format.rate(writes.max() ?? 0), detail: "avg " + Format.rate(avg(writes)), icon: "arrow.up.to.line")
-                StatTile(label: "Read since boot", value: Format.bytes(disk.totalRead), icon: "sum")
-                StatTile(label: "Written since boot", value: Format.bytes(disk.totalWritten), icon: "sum")
+                LiveStatTile(
+                    label: "Read now", icon: "arrow.down.doc", tint: Theme.info,
+                    value: { Format.rate($0.s.disk.readPerSec) }, history: { $0.monitor.diskReadHistory }
+                )
+                LiveStatTile(
+                    label: "Write now", icon: "arrow.up.doc", tint: Theme.accent,
+                    value: { Format.rate($0.s.disk.writePerSec) }, history: { $0.monitor.diskWriteHistory }
+                )
+                LiveStatTile(
+                    label: "Peak read", icon: "arrow.up.to.line",
+                    value: { Format.rate($0.monitor.diskReadHistory.max() ?? 0) },
+                    detail: { "avg " + Format.rate(Self.average($0.monitor.diskReadHistory)) }
+                )
+                LiveStatTile(
+                    label: "Peak write", icon: "arrow.up.to.line",
+                    value: { Format.rate($0.monitor.diskWriteHistory.max() ?? 0) },
+                    detail: { "avg " + Format.rate(Self.average($0.monitor.diskWriteHistory)) }
+                )
+                LiveStatTile(label: "Read since boot", icon: "sum", value: { Format.bytes($0.s.disk.totalRead) })
+                LiveStatTile(label: "Written since boot", icon: "sum", value: { Format.bytes($0.s.disk.totalWritten) })
             }
             Card("Throughput · live") {
-                LiveChart(series: [
-                    .init(values: reads, color: Theme.info, label: "Read"),
-                    .init(values: writes, color: Theme.accent, label: "Write"),
-                ], format: { Format.rate($0) }, height: 200)
+                LiveChartView(
+                    spec: LiveChartSpec(
+                        series: [
+                            .init(label: "Read", color: { _ in Theme.info }, values: { $0.monitor.diskReadHistory }),
+                            .init(label: "Write", color: { _ in Theme.accent }, values: { $0.monitor.diskWriteHistory }),
+                        ],
+                        format: { Format.rate($0) }
+                    ),
+                    height: 200
+                )
             }
-            Card("Free space · live", trailing: Format.bytes(disk.available)) {
-                LiveChart(series: [
-                    .init(values: store.freeHistory, color: Theme.success, label: "Free"),
-                ], format: { Format.bytes(Int64($0)) }, height: 140)
-                let change = (store.freeHistory.last ?? 0) - (store.freeHistory.first ?? 0)
-                KeyValueRow(key: "Change over window", value: (change >= 0 ? "+" : "−") + Format.bytes(Int64(abs(change))), mono: true)
+            Card("Free space · live") {
+                LiveChartView(
+                    spec: LiveChartSpec(
+                        series: [.init(label: "Free", color: { _ in Theme.success }, values: { _ in SpaceStore.shared.freeHistory })],
+                        format: { Format.bytes(Int64($0)) }
+                    ),
+                    height: 140
+                )
+                LiveKeyValueRow(key: "Change over window", value: { _ in
+                    let history = SpaceStore.shared.freeHistory
+                    let change = (history.last ?? 0) - (history.first ?? 0)
+                    return (change >= 0 ? "+" : "−") + Format.bytes(Int64(abs(change)))
+                })
             }
-            Card("Used % · live", trailing: Format.percent(disk.usedFraction, digits: 2)) {
-                LiveChart(series: [.init(values: store.usedHistory, color: Theme.warning, label: "Used")],
-                          maxValue: 100, format: { String(format: "%.2f%%", $0) }, height: 110)
+            .liveCardNote(like: "000.00 GB") { Format.bytes($0.s.disk.available) }
+            Card("Used % · live") {
+                LiveChartView(
+                    spec: LiveChartSpec(
+                        series: [.init(label: "Used", color: { _ in Theme.warning }, values: { _ in SpaceStore.shared.usedHistory })],
+                        maxValue: 100, format: { String(format: "%.2f%%", $0) }
+                    ),
+                    height: 110
+                )
             }
+            .liveCardNote(like: "100.00%") { Format.percent($0.s.disk.usedFraction, digits: 2) }
         }
     }
-
-    private func avg(_ v: [Double]) -> Double { v.isEmpty ? 0 : v.reduce(0, +) / Double(v.count) }
 }

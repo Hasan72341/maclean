@@ -683,14 +683,36 @@ enum SmokeTest {
     ///   window opens behind whatever else is on screen; `hidden` and `closed`
     ///   are left to what the windows really report.
     /// - `MACLEAN_SMOKE_SECTION` picks the screen (default: dashboard);
-    ///   `MACLEAN_SMOKE_SCREEN` then opens one of the Monitor screens behind
-    ///   it, by the names in `monitorScreens` (`cpu`, `memory`, `processes`,
-    ///   `process` for the detail screen of this process, and so on).
+    ///   `MACLEAN_SMOKE_SCREEN` then opens one of that section's screens
+    ///   behind it, by the names `screen(named:in:)` knows (for the Monitor
+    ///   `cpu`, `memory`, `processes`, `process` for the detail screen of
+    ///   this process, and so on).
     /// - `MACLEAN_SMOKE_WARMUP` seconds are left out of the measurement.
     static var idleSeconds: [Double]? {
         guard let raw = ProcessInfo.processInfo.environment["MACLEAN_SMOKE_IDLE"] else { return nil }
         let values = raw.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
         return values.isEmpty ? nil : values
+    }
+
+    /// The screen the harness opens behind a section's first one.
+    static func screen(named name: String, in section: AppSection) -> Route? {
+        switch section {
+        case .dashboard: return monitorScreens[name].map { .monitor($0) }
+        case .performance: return performanceScreens[name].map { .performance($0) }
+        case .space: return name == "diskactivity" ? .space(.diskActivity) : nil
+        case .privacy: return name == "clipboard" ? .privacy(.clipboard) : nil
+        case .apps: return name == "running" ? .apps(.runningApps) : nil
+        default: return nil
+        }
+    }
+
+    /// The Performance screens the harness can open, by name.
+    static var performanceScreens: [String: PerformanceRoute] {
+        [
+            "memory": .memory, "cpu": .cpu, "heavy": .heavyConsumers, "topcpu": .topCPU, "topmemory": .topMemory,
+            "process": .processDetail(getpid()), "energy": .energy, "snapshots": .snapshots,
+            "freeram": .freeRAM, "verifydisk": .verifyDisk, "spotlight": .rebuildSpotlight,
+        ]
     }
 
     /// The Monitor screens the harness can open, by name.
@@ -717,8 +739,8 @@ enum SmokeTest {
             SystemMonitor.shared.start()
             Navigator.shared.go(section)
             Navigator.shared.popToRoot()
-            if let name = env["MACLEAN_SMOKE_SCREEN"], let route = monitorScreens[name] {
-                Navigator.shared.push(.monitor(route))
+            if let name = env["MACLEAN_SMOKE_SCREEN"], let route = screen(named: name, in: section) {
+                Navigator.shared.push(route)
             }
             // The copy is a real app with a real menu bar item: if someone
             // clicks around in it, the numbers are for some other screen.

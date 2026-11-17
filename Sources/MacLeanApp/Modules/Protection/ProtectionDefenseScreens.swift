@@ -167,7 +167,6 @@ struct ProtectionQuarantineRecordScreen: View {
 struct ProtectionRealtimeScreen: View {
     @ObservedObject private var store = ProtectionStore.shared
     @ObservedObject private var monitor = ProtectionStore.shared.monitor
-    @ObservedObject private var metrics = SystemMonitor.shared
     @State private var installing = false
 
     var body: some View {
@@ -194,16 +193,20 @@ struct ProtectionRealtimeScreen: View {
                 ErrorPanel(message: error) { Task { await store.refreshRealtime() } }
             }
             Card("Live file activity", trailing: "disk write · read") {
-                LiveChart(series: [
-                    .init(values: metrics.diskWriteHistory, color: Theme.accent, label: "Write"),
-                    .init(values: metrics.diskReadHistory, color: Theme.info, label: "Read", fill: false),
-                ], format: { Format.rate($0) }, height: 110)
+                LiveChartView(
+                    spec: LiveChartSpec(
+                        series: [
+                            .init(label: "Write", color: { _ in Theme.accent }, values: { $0.monitor.diskWriteHistory }),
+                            .init(label: "Read", color: { _ in Theme.info }, fill: false, values: { $0.monitor.diskReadHistory }),
+                        ],
+                        format: { Format.rate($0) }
+                    ),
+                    height: 110
+                )
                 HStack {
-                    Text("Write \(Format.rate(metrics.latest.disk.writePerSec))").font(Type.mono(11))
-                    Spacer()
-                    Text("Read \(Format.rate(metrics.latest.disk.readPerSec))").font(Type.mono(11))
+                    LiveText(.mono(11), color: { _ in Theme.muted }, label: "Write") { "Write \(Format.rate($0.s.disk.writePerSec))" }
+                    LiveText(.mono(11), color: { _ in Theme.muted }, align: .trailing, label: "Read") { "Read \(Format.rate($0.s.disk.readPerSec))" }
                 }
-                .foregroundStyle(Theme.muted)
             }
             Card("Controls") {
                 HStack(spacing: 10) {

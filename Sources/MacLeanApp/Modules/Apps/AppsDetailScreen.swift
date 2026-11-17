@@ -25,6 +25,7 @@ struct AppsDetailScreen: View {
             }
         }
         .onAppear {
+            store.refreshRunning()
             store.ensureApp(path)
             store.loadBundleInfo(path)
             store.loadPlan(path)
@@ -74,15 +75,38 @@ struct AppsDetailScreen: View {
             StatTile(label: "Last used", value: app.daysSinceUse.map { $0 == 0 ? "Today" : "\($0)d ago" } ?? "Never", detail: Format.date(app.lastUsed), icon: "clock")
             StatTile(label: "Added", value: Format.relative(app.added), detail: Format.date(app.added), icon: "calendar.badge.plus")
             if let runningApp {
-                StatTile(label: "Memory", value: Format.bytes(runningApp.memory), detail: "pid \(runningApp.pid)", tint: Theme.info, history: store.pidMemory[runningApp.pid], icon: "memorychip")
-                StatTile(label: "CPU", value: String(format: "%.1f%%", runningApp.cpu), detail: "since \(Format.relative(runningApp.launched))", tint: Theme.accent, history: store.pidCPU[runningApp.pid], icon: "cpu")
+                let pid = runningApp.pid
+                LiveStatTile(
+                    label: "Memory", icon: "memorychip", tint: Theme.info,
+                    value: { _ in Format.bytes(AppsStore.shared.figures[pid]?.memory ?? 0) }, detail: { _ in "pid \(pid)" },
+                    history: { _ in AppsStore.shared.pidMemory[pid] ?? [] }
+                )
+                LiveStatTile(
+                    label: "CPU", icon: "cpu", tint: Theme.accent,
+                    value: { _ in String(format: "%.1f%%", AppsStore.shared.figures[pid]?.cpu ?? 0) },
+                    detail: { [since = "since \(Format.relative(runningApp.launched))"] _ in since },
+                    history: { _ in AppsStore.shared.pidCPU[pid] ?? [] }
+                )
             }
         }
 
         if let runningApp {
             Card("Live usage", trailing: "pid \(runningApp.pid) · \(runningApp.arch)") {
-                LiveChart(series: [.init(values: store.pidCPU[runningApp.pid] ?? [], color: Theme.accent, label: "CPU %")], format: { String(format: "%.1f%%", $0) }, height: 90)
-                LiveChart(series: [.init(values: store.pidMemory[runningApp.pid] ?? [], color: Theme.info, label: "Memory")], format: { Format.bytes(Int64($0)) }, height: 90)
+                let pid = runningApp.pid
+                LiveChartView(
+                    spec: LiveChartSpec(
+                        series: [.init(label: "CPU %", color: { _ in Theme.accent }, values: { _ in AppsStore.shared.pidCPU[pid] ?? [] })],
+                        format: { String(format: "%.1f%%", $0) }
+                    ),
+                    height: 90
+                )
+                LiveChartView(
+                    spec: LiveChartSpec(
+                        series: [.init(label: "Memory", color: { _ in Theme.info }, values: { _ in AppsStore.shared.pidMemory[pid] ?? [] })],
+                        format: { Format.bytes(Int64($0)) }
+                    ),
+                    height: 90
+                )
             }
         }
 

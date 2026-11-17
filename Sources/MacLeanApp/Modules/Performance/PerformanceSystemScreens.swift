@@ -6,13 +6,14 @@ import SwiftUI
 
 struct PerformanceSnapshotsScreen: View {
     @ObservedObject private var store = PerformanceStore.shared
-    @EnvironmentObject private var monitor: SystemMonitor
     @State private var selected: Set<String> = []
     @State private var output = ""
 
+    private static func purgeable(_ source: LiveSource) -> Int64 {
+        max(0, source.s.disk.availableImportant - source.s.disk.available)
+    }
+
     var body: some View {
-        let disk = monitor.latest.disk
-        let purgeable = max(0, disk.availableImportant - disk.available)
         ScreenScaffold("Local Snapshots", subtitle: "Time Machine keeps hourly APFS snapshots on the startup disk") {
             RefreshLine(state: store.snapshotState) { Task { await store.loadSnapshots() } }
         } content: {
@@ -22,9 +23,15 @@ struct PerformanceSnapshotsScreen: View {
                          detail: Format.date(store.snapshots.last?.date), icon: "calendar")
                 StatTile(label: "Newest", value: store.snapshots.first?.date.map { Format.relative($0) } ?? "—",
                          detail: Format.date(store.snapshots.first?.date), icon: "calendar.badge.clock")
-                StatTile(label: "Free space", value: Format.bytes(disk.available), detail: "\(Format.bytes(disk.total)) total", icon: "internaldrive")
-                StatTile(label: "Purgeable", value: Format.bytes(purgeable), detail: "incl. snapshots & caches",
-                         tint: purgeable > 0 ? Theme.accent : Theme.ink, icon: "arrow.3.trianglepath")
+                LiveStatTile(
+                    label: "Free space", icon: "internaldrive",
+                    value: { Format.bytes($0.s.disk.available) }, detail: { "\(Format.bytes($0.s.disk.total)) total" }
+                )
+                LiveStatTile(
+                    label: "Purgeable", icon: "arrow.3.trianglepath",
+                    liveTint: { Self.purgeable($0) > 0 ? Theme.accent : Theme.ink },
+                    value: { Format.bytes(Self.purgeable($0)) }, detail: { _ in "incl. snapshots & caches" }
+                )
             }
 
             Card {
@@ -86,11 +93,9 @@ struct PerformanceSnapshotsScreen: View {
 
 struct PerformanceMemoryScreen: View {
     @ObservedObject private var store = PerformanceStore.shared
-    @EnvironmentObject private var monitor: SystemMonitor
     @EnvironmentObject private var nav: Navigator
 
     var body: some View {
-        let m = monitor.latest.memory
         let running = store.runs[.freeRAM]?.running == true
         ScreenScaffold("Memory", subtitle: "Live memory composition, pressure and the apps using it") {
             ConfirmButton(title: running ? "Freeing…" : "Free Up RAM",
@@ -100,35 +105,54 @@ struct PerformanceMemoryScreen: View {
             }
         } content: {
             TileGrid {
-                StatTile(label: "Used", value: Format.bytes(m.used), detail: Format.percent(m.usedFraction) + " of " + Format.bytes(m.total),
-                         tint: PerformanceColors.load(m.usedFraction), history: monitor.memoryHistory, icon: "memorychip")
-                StatTile(label: "Pressure", value: m.pressureTitle, detail: "level \(m.pressureLevel)", tint: PerformanceColors.pressure(m.pressureLevel), icon: "gauge")
-                StatTile(label: "Compressed", value: Format.bytes(m.compressed), history: monitor.compressedHistory, icon: "rectangle.compress.vertical")
-                StatTile(label: "Swap", value: Format.bytes(m.swapUsed), detail: "of \(Format.bytes(m.swapTotal))",
-                         tint: m.swapUsed > 0 ? Theme.warning : Theme.ink, history: monitor.swapHistory, icon: "arrow.left.arrow.right")
-                StatTile(label: "Free", value: Format.bytes(m.free), detail: "+ \(Format.bytes(m.cached)) cached", tint: Theme.success, icon: "leaf")
-                StatTile(label: "Wired", value: Format.bytes(m.wired), detail: "kernel, cannot be paged", icon: "lock")
+                LiveStatTile(
+                    label: "Used", icon: "memorychip",
+                    liveTint: { PerformanceColors.load($0.s.memory.usedFraction) },
+                    value: { Format.bytes($0.s.memory.used) },
+                    detail: { Format.percent($0.s.memory.usedFraction) + " of " + Format.bytes($0.s.memory.total) },
+                    history: { $0.monitor.memoryHistory }
+                )
+                LiveStatTile(
+                    label: "Pressure", icon: "gauge",
+                    liveTint: { PerformanceColors.pressure($0.s.memory.pressureLevel) },
+                    value: { $0.s.memory.pressureTitle }, detail: { "level \($0.s.memory.pressureLevel)" }
+                )
+                LiveStatTile(
+                    label: "Compressed", icon: "rectangle.compress.vertical",
+                    value: { Format.bytes($0.s.memory.compressed) }, history: { $0.monitor.compressedHistory }
+                )
+                LiveStatTile(
+                    label: "Swap", icon: "arrow.left.arrow.right",
+                    liveTint: { $0.s.memory.swapUsed > 0 ? Theme.warning : Theme.ink },
+                    value: { Format.bytes($0.s.memory.swapUsed) }, detail: { "of \(Format.bytes($0.s.memory.swapTotal))" },
+                    history: { $0.monitor.swapHistory }
+                )
+                LiveStatTile(
+                    label: "Free", icon: "leaf", tint: Theme.success,
+                    value: { Format.bytes($0.s.memory.free) }, detail: { "+ \(Format.bytes($0.s.memory.cached)) cached" }
+                )
+                LiveStatTile(label: "Wired", icon: "lock", value: { Format.bytes($0.s.memory.wired) }, detail: { _ in "kernel, cannot be paged" })
             }
 
-            Card("Usage · live (2 min)", trailing: "1 s samples") {
-                LiveChart(series: [
-                    .init(values: monitor.memoryBytesHistory, color: Theme.accent, label: "Used"),
-                    .init(values: monitor.compressedHistory, color: Theme.info, label: "Compressed"),
-                    .init(values: monitor.swapHistory, color: Theme.warning, label: "Swap", fill: false),
-                ], maxValue: Double(m.total), format: { Format.bytes(Int64($0)) }, height: 170)
+            Card("Usage · live", trailing: "last \(SystemMonitor.historyLength) samples") {
+                LiveChartView(spec: PerformanceColors.memoryChart, height: 170)
             }
 
             HStack(alignment: .top, spacing: 16) {
                 Card("Composition") {
-                    StackedBar(segments: PerformanceColors.memorySegments(m), total: Double(m.total))
+                    PerformanceColors.liveMemoryBar
                     HStack(spacing: 24) {
-                        RingGauge(value: m.usedFraction, label: Format.percent(m.usedFraction), caption: "used",
-                                  tint: PerformanceColors.load(m.usedFraction), size: 110)
+                        LiveRing(
+                            caption: "used", size: 110, spoken: "Memory used", sample: "100%",
+                            tint: { PerformanceColors.load($0.s.memory.usedFraction) },
+                            value: { $0.s.memory.usedFraction },
+                            label: { Format.percent($0.s.memory.usedFraction) }
+                        )
                         VStack(alignment: .leading, spacing: 2) {
-                            KeyValueRow(key: "Active", value: Format.bytes(m.active))
-                            KeyValueRow(key: "Inactive", value: Format.bytes(m.inactive))
-                            KeyValueRow(key: "App memory", value: Format.bytes(m.appMemory))
-                            KeyValueRow(key: "Cached files", value: Format.bytes(m.cached))
+                            LiveKeyValueRow(key: "Active", value: { Format.bytes($0.s.memory.active) })
+                            LiveKeyValueRow(key: "Inactive", value: { Format.bytes($0.s.memory.inactive) })
+                            LiveKeyValueRow(key: "App memory", value: { Format.bytes($0.s.memory.appMemory) })
+                            LiveKeyValueRow(key: "Cached files", value: { Format.bytes($0.s.memory.cached) })
                         }
                     }
                 }
@@ -164,15 +188,13 @@ struct PerformanceMemoryScreen: View {
                 }
             }
 
-            Card("Top memory processes · live", trailing: "\(monitor.processes.count) procs") {
-                let top = Array(monitor.processes.sorted { $0.memory > $1.memory }.prefix(10))
-                let peak = Double(top.first?.memory ?? 1)
-                ForEach(top) { proc in
-                    BarRow(label: "\(proc.name)  ·  \(proc.user)", value: Double(proc.memory), total: peak,
-                           valueText: Format.bytes(proc.memory)) { nav.push(.performance(.processDetail(proc.pid))) }
+            Card("Top memory processes · live") {
+                ForEach(0..<10, id: \.self) { rank in
+                    PerformanceProcessBar(rank: rank, order: .memory, label: { "\($0.name)  ·  \($0.user)" }, value: { Format.bytes($0.memory) })
                 }
                 Button("All processes by memory") { nav.push(.performance(.topMemory)) }.buttonStyle(EditorialButtonStyle(kind: .inline))
             }
+            .liveCardNote(like: "0,000 procs") { _ in "\(Format.count(LiveProcesses.shared.all.count)) procs" }
         }
         .task { if store.memoryStats == nil { await store.loadMemory() } }
     }
@@ -181,41 +203,68 @@ struct PerformanceMemoryScreen: View {
 // MARK: - CPU
 
 struct PerformanceCPUScreen: View {
-    @EnvironmentObject private var monitor: SystemMonitor
+    // For the number of cores, which lays out the tiles.
+    @ObservedObject private var shape = LiveShape.shared
     @EnvironmentObject private var nav: Navigator
 
+    /// What core `index` is doing now.
+    @MainActor
+    private static func core(_ index: Int, _ source: LiveSource) -> Double {
+        let cores = source.monitor.coreHistory
+        return index < cores.count ? (cores[index].last ?? 0) : 0
+    }
+
     var body: some View {
-        let cpu = monitor.latest.cpu
-        let loads = monitor.latest.loadAverage
-        ScreenScaffold("CPU Load", subtitle: "\(cpu.cores.count) logical cores · \(ProcessInfo.processInfo.processorCount) processors") {
+        let cores = shape.facts.coreCount
+        ScreenScaffold("CPU Load", subtitle: "\(cores) logical cores · \(ProcessInfo.processInfo.processorCount) processors") {
             Button("Top CPU processes") { nav.push(.performance(.topCPU)) }.buttonStyle(EditorialButtonStyle(kind: .secondary))
         } content: {
             TileGrid {
-                StatTile(label: "Total", value: Format.percent(cpu.total), tint: PerformanceColors.load(cpu.total), history: monitor.cpuHistory, icon: "cpu")
-                StatTile(label: "User", value: Format.percent(cpu.user), history: monitor.cpuUserHistory, icon: "person")
-                StatTile(label: "System", value: Format.percent(cpu.system), history: monitor.cpuSystemHistory, icon: "gearshape")
-                StatTile(label: "Idle", value: Format.percent(cpu.idle), tint: Theme.success, icon: "moon")
-                StatTile(label: "Load 1/5/15", value: String(format: "%.2f", loads.first ?? 0),
-                         detail: String(format: "%.2f · %.2f", loads.count > 1 ? loads[1] : 0, loads.count > 2 ? loads[2] : 0),
-                         history: monitor.loadHistory, icon: "chart.line.uptrend.xyaxis")
-                StatTile(label: "Processes", value: Format.count(monitor.latest.processCount), detail: "up \(Format.duration(monitor.latest.uptime))", icon: "list.number")
+                LiveStatTile(
+                    label: "Total", icon: "cpu", liveTint: { PerformanceColors.load($0.s.cpu.total) },
+                    value: { Format.percent($0.s.cpu.total) }, history: { $0.monitor.cpuHistory }
+                )
+                LiveStatTile(label: "User", icon: "person", value: { Format.percent($0.s.cpu.user) }, history: { $0.monitor.cpuUserHistory })
+                LiveStatTile(label: "System", icon: "gearshape", value: { Format.percent($0.s.cpu.system) }, history: { $0.monitor.cpuSystemHistory })
+                LiveStatTile(label: "Idle", icon: "moon", tint: Theme.success, value: { Format.percent($0.s.cpu.idle) })
+                LiveStatTile(
+                    label: "Load 1/5/15", icon: "chart.line.uptrend.xyaxis",
+                    value: { String(format: "%.2f", $0.s.loadAverage.first ?? 0) },
+                    detail: { source in
+                        let loads = source.s.loadAverage
+                        return String(format: "%.2f · %.2f", loads.count > 1 ? loads[1] : 0, loads.count > 2 ? loads[2] : 0)
+                    },
+                    history: { $0.monitor.loadHistory }
+                )
+                LiveStatTile(
+                    label: "Processes", icon: "list.number",
+                    value: { Format.count($0.s.processCount) }, detail: { "up \(Format.duration($0.s.uptime))" }
+                )
             }
             Card("Total CPU · live", trailing: "user + system") {
-                LiveChart(series: [
-                    .init(values: monitor.cpuUserHistory.map { $0 * 100 }, color: Theme.accent, label: "User"),
-                    .init(values: monitor.cpuSystemHistory.map { $0 * 100 }, color: Theme.info, label: "System"),
-                ], maxValue: 100, format: { String(format: "%.0f%%", $0) }, height: 160)
+                LiveChartView(spec: PerformanceColors.cpuChart, height: 160)
             }
             Card("Load average · live") {
-                LiveChart(series: [.init(values: monitor.loadHistory, color: Theme.warning, label: "1-min load")],
-                          maxValue: max(Double(cpu.cores.count), (monitor.loadHistory.max() ?? 1) * 1.2),
-                          format: { String(format: "%.2f", $0) }, height: 110)
+                LiveChartView(
+                    spec: LiveChartSpec(
+                        series: [.init(label: "1-min load", color: { _ in Theme.warning }, values: { $0.monitor.loadHistory })],
+                        liveMax: { max(Double($0.s.cpu.cores.count), ($0.monitor.loadHistory.max() ?? 1) * 1.2) },
+                        format: { String(format: "%.2f", $0) }
+                    ),
+                    height: 110
+                )
             }
-            SectionHeader(title: "Per core", detail: "\(monitor.coreHistory.count) cores")
+            SectionHeader(title: "Per core", detail: "\(cores) cores")
             TileGrid(minWidth: 150) {
-                ForEach(Array(monitor.coreHistory.enumerated()), id: \.offset) { item in
-                    let value = item.element.last ?? 0
-                    StatTile(label: "Core \(item.offset)", value: Format.percent(value), tint: PerformanceColors.load(value), history: item.element)
+                ForEach(0..<cores, id: \.self) { index in
+                    LiveStatTile(
+                        label: "Core \(index)", liveTint: { PerformanceColors.load(Self.core(index, $0)) },
+                        value: { Format.percent(Self.core(index, $0)) },
+                        history: { source in
+                            let cores = source.monitor.coreHistory
+                            return index < cores.count ? cores[index] : []
+                        }
+                    )
                 }
             }
         }
@@ -225,40 +274,50 @@ struct PerformanceCPUScreen: View {
 // MARK: - Heavy consumers
 
 struct PerformanceHeavyConsumersScreen: View {
-    @EnvironmentObject private var monitor: SystemMonitor
     @EnvironmentObject private var nav: Navigator
+    private static let me = NSUserName()
 
     var body: some View {
-        let procs = monitor.processes
-        let byCPU = Array(procs.sorted { $0.cpu > $1.cpu }.prefix(10))
-        let byMem = Array(procs.sorted { $0.memory > $1.memory }.prefix(10))
-        let totalCPU = procs.reduce(0) { $0 + $1.cpu }
-        let totalMem = procs.reduce(Int64(0)) { $0 + $1.memory }
-        let mine = procs.filter { $0.user == NSUserName() }.count
         ScreenScaffold("Heavy Consumers", subtitle: "Processes using the most CPU and memory right now (refreshes every ~3 s)") {
-            Button("Refresh") { Task { await monitor.refreshProcesses() } }.buttonStyle(EditorialButtonStyle(kind: .secondary))
+            Button("Refresh") { Task { await SystemMonitor.shared.refreshProcesses() } }.buttonStyle(EditorialButtonStyle(kind: .secondary))
         } content: {
             TileGrid {
-                StatTile(label: "Processes", value: Format.count(procs.count), detail: "\(Format.count(mine)) yours", icon: "list.number")
-                StatTile(label: "Σ CPU", value: String(format: "%.0f%%", totalCPU), detail: "sum across cores", history: monitor.cpuHistory, icon: "cpu")
-                StatTile(label: "Σ Resident", value: Format.bytes(totalMem), detail: "RSS of all processes", history: monitor.memoryBytesHistory, icon: "memorychip")
-                StatTile(label: "Top CPU", value: byCPU.first?.name ?? "—", detail: byCPU.first.map { String(format: "%.1f%%", $0.cpu) }, icon: "flame")
-                StatTile(label: "Top memory", value: byMem.first?.name ?? "—", detail: byMem.first.map { Format.bytes($0.memory) }, icon: "shippingbox")
+                LiveStatTile(
+                    label: "Processes", icon: "list.number",
+                    value: { _ in Format.count(LiveProcesses.shared.all.count) },
+                    detail: { _ in "\(Format.count(LiveProcesses.shared.group(Self.me)?.count ?? 0)) yours" }
+                )
+                LiveStatTile(
+                    label: "Σ CPU", icon: "cpu",
+                    value: { _ in String(format: "%.0f%%", LiveProcesses.shared.totals.cpu) }, detail: { _ in "sum across cores" },
+                    history: { $0.monitor.cpuHistory }
+                )
+                LiveStatTile(
+                    label: "Σ Resident", icon: "memorychip",
+                    value: { _ in Format.bytes(LiveProcesses.shared.totals.memory) }, detail: { _ in "RSS of all processes" },
+                    history: { $0.monitor.memoryBytesHistory }
+                )
+                LiveStatTile(
+                    label: "Top CPU", icon: "flame",
+                    value: { _ in LiveProcesses.shared.byCPU.first?.name ?? "—" },
+                    detail: { _ in LiveProcesses.shared.byCPU.first.map { String(format: "%.1f%%", $0.cpu) } ?? "" }
+                )
+                LiveStatTile(
+                    label: "Top memory", icon: "shippingbox",
+                    value: { _ in LiveProcesses.shared.byMemory.first?.name ?? "—" },
+                    detail: { _ in LiveProcesses.shared.byMemory.first.map { Format.bytes($0.memory) } ?? "" }
+                )
             }
             HStack(alignment: .top, spacing: 16) {
                 Card("By CPU") {
-                    let peak = max(100, byCPU.first?.cpu ?? 100)
-                    ForEach(byCPU) { proc in
-                        BarRow(label: proc.name, value: proc.cpu, total: peak, valueText: String(format: "%.1f%%", proc.cpu),
-                               tint: PerformanceColors.load(proc.cpu / 100)) { nav.push(.performance(.processDetail(proc.pid))) }
+                    ForEach(0..<10, id: \.self) { rank in
+                        PerformanceProcessBar(rank: rank, order: .cpu, value: PerformanceProcessBar.cpuOnly, tint: PerformanceProcessBar.byLoad)
                     }
                     Button("All by CPU") { nav.push(.performance(.topCPU)) }.buttonStyle(EditorialButtonStyle(kind: .inline))
                 }
                 Card("By memory") {
-                    let peak = Double(byMem.first?.memory ?? 1)
-                    ForEach(byMem) { proc in
-                        BarRow(label: proc.name, value: Double(proc.memory), total: peak, valueText: Format.bytes(proc.memory),
-                               tint: Theme.info) { nav.push(.performance(.processDetail(proc.pid))) }
+                    ForEach(0..<10, id: \.self) { rank in
+                        PerformanceProcessBar(rank: rank, order: .memory, value: PerformanceProcessBar.memoryOnly, tint: PerformanceProcessBar.inInfo)
                     }
                     Button("All by memory") { nav.push(.performance(.topMemory)) }.buttonStyle(EditorialButtonStyle(kind: .inline))
                 }
@@ -269,50 +328,54 @@ struct PerformanceHeavyConsumersScreen: View {
 
 struct PerformanceProcessListScreen: View {
     let byMemory: Bool
-    @EnvironmentObject private var monitor: SystemMonitor
-    @EnvironmentObject private var nav: Navigator
-    @State private var query = ""
-    @State private var onlyMine = false
+    @StateObject private var model: PerformanceProcessModel
+
+    init(byMemory: Bool) {
+        self.byMemory = byMemory
+        _model = StateObject(wrappedValue: PerformanceProcessModel(order: byMemory ? .memory : .cpu, limit: 150))
+    }
 
     var body: some View {
-        let all = monitor.processes
-        let list = all
-            .filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || "\($0.pid)" == query }
-            .filter { !onlyMine || $0.user == NSUserName() }
-            .sorted { byMemory ? $0.memory > $1.memory : $0.cpu > $1.cpu }
-        let shown = Array(list.prefix(150))
         ScreenScaffold(byMemory ? "Top Memory Processes" : "Top CPU Processes", subtitle: "Live from ps · click a process for details") {
-            Button("Refresh") { Task { await monitor.refreshProcesses() } }.buttonStyle(EditorialButtonStyle(kind: .secondary))
+            Button("Refresh") { Task { await SystemMonitor.shared.refreshProcesses() } }.buttonStyle(EditorialButtonStyle(kind: .secondary))
         } content: {
             TileGrid {
-                StatTile(label: "Matching", value: Format.count(list.count), detail: "of \(Format.count(all.count))", icon: "line.3.horizontal.decrease")
+                LiveStatTile(
+                    label: "Matching", icon: "line.3.horizontal.decrease",
+                    value: { [model] _ in Format.count(model.current.matching) },
+                    detail: { _ in "of \(Format.count(LiveProcesses.shared.all.count))" }
+                )
                 if byMemory {
-                    StatTile(label: "Σ Resident", value: Format.bytes(list.reduce(Int64(0)) { $0 + $1.memory }), history: monitor.memoryBytesHistory, icon: "memorychip")
+                    LiveStatTile(
+                        label: "Σ Resident", icon: "memorychip",
+                        value: { [model] _ in Format.bytes(model.current.memory) }, history: { $0.monitor.memoryBytesHistory }
+                    )
                 } else {
-                    StatTile(label: "Σ CPU", value: String(format: "%.0f%%", list.reduce(0) { $0 + $1.cpu }), history: monitor.cpuHistory, icon: "cpu")
+                    LiveStatTile(
+                        label: "Σ CPU", icon: "cpu",
+                        value: { [model] _ in String(format: "%.0f%%", model.current.cpu) }, history: { $0.monitor.cpuHistory }
+                    )
                 }
-                StatTile(label: "Users", value: Format.count(Set(list.map(\.user)).count), icon: "person.2")
+                LiveStatTile(label: "Users", icon: "person.2", value: { [model] _ in Format.count(model.current.users) })
             }
             HStack {
-                SearchField(text: $query, prompt: "Filter by name or pid")
-                Toggle("Only my processes", isOn: $onlyMine).toggleStyle(.checkbox)
+                SearchField(text: $model.query, prompt: "Filter by name or pid")
+                Toggle("Only my processes", isOn: $model.onlyMine).toggleStyle(.checkbox)
                 Spacer()
             }
-            if all.isEmpty {
+            if !model.loaded {
                 LoadingPanel(text: "Sampling processes…")
-            } else if shown.isEmpty {
+            } else if model.count == 0 {
                 EmptyPanel(icon: "magnifyingglass", title: "No matches")
             } else {
-                Card(nil, trailing: "\(shown.count) shown") {
-                    let peakCPU = max(100, shown.map(\.cpu).max() ?? 100)
-                    let peakMem = Double(shown.map(\.memory).max() ?? 1)
-                    ForEach(shown) { proc in
-                        BarRow(label: "\(proc.name)  ·  pid \(proc.pid)  ·  \(proc.user)",
-                               value: byMemory ? Double(proc.memory) : proc.cpu, total: byMemory ? peakMem : peakCPU,
-                               valueText: byMemory ? Format.bytes(proc.memory) : String(format: "%.1f%% · %@", proc.cpu, Format.bytes(proc.memory)),
-                               tint: byMemory ? Theme.info : PerformanceColors.load(proc.cpu / 100)) {
-                            nav.push(.performance(.processDetail(proc.pid)))
-                        }
+                Card(nil, trailing: "\(model.count) shown") {
+                    ForEach(0..<model.count, id: \.self) { rank in
+                        PerformanceProcessBar(
+                            rank: rank, in: model,
+                            label: { "\($0.name)  ·  pid \($0.pid)  ·  \($0.user)" },
+                            value: byMemory ? PerformanceProcessBar.memoryOnly : PerformanceProcessBar.cpuAndMemory,
+                            tint: byMemory ? PerformanceProcessBar.inInfo : PerformanceProcessBar.byLoad
+                        )
                     }
                 }
             }
@@ -323,37 +386,65 @@ struct PerformanceProcessListScreen: View {
 struct PerformanceProcessDetailScreen: View {
     let pid: Int32
     @ObservedObject private var store = PerformanceStore.shared
-    @EnvironmentObject private var monitor: SystemMonitor
-    @State private var cpuHistory: [Double] = []
-    @State private var memHistory: [Double] = []
+    @StateObject private var focus: PerformanceProcessFocus
     @State private var info: (path: String, started: String, threads: String, ppid: String, state: String)?
 
+    init(pid: Int32) {
+        self.pid = pid
+        _focus = StateObject(wrappedValue: PerformanceProcessFocus(pid: pid))
+    }
+
+    @MainActor
+    private static func sample(_ pid: Int32) -> ProcessSample? { LiveProcesses.shared.process(pid) }
+
     var body: some View {
-        let proc = monitor.processes.first { $0.pid == pid }
-        let mine = proc?.user == NSUserName()
+        let pid = pid
+        let shape = focus.shape
+        let mine = shape.user == NSUserName()
         let app = NSRunningApplication(processIdentifier: pid)
-        ScreenScaffold(proc?.name ?? app?.localizedName ?? "Process \(pid)", subtitle: info?.path.isEmpty == false ? Format.abbreviated(info!.path) : "pid \(pid)") {
+        let name = shape.name ?? app?.localizedName
+        ScreenScaffold(name ?? "Process \(pid)", subtitle: info?.path.isEmpty == false ? Format.abbreviated(info!.path) : "pid \(pid)") {
             if let path = info?.path, path.hasPrefix("/") {
                 Button("Reveal") { EngineActions.reveal(path) }.buttonStyle(EditorialButtonStyle(kind: .secondary))
             }
         } content: {
-            if proc == nil && !monitor.processes.isEmpty {
+            if !shape.running && shape.listed {
                 EmptyPanel(icon: "xmark.circle", title: "Process has exited", message: "pid \(pid) is no longer running.")
             }
             TileGrid {
-                StatTile(label: "CPU", value: String(format: "%.1f%%", proc?.cpu ?? 0), tint: PerformanceColors.load((proc?.cpu ?? 0) / 100), history: cpuHistory, icon: "cpu")
-                StatTile(label: "Resident memory", value: Format.bytes(proc?.memory ?? 0),
-                         detail: Format.percent(Double(proc?.memory ?? 0) / Double(max(1, monitor.latest.memory.total)), digits: 1) + " of RAM",
-                         history: memHistory, icon: "memorychip")
-                StatTile(label: "User", value: proc?.user ?? "—", icon: "person")
+                LiveStatTile(
+                    label: "CPU", icon: "cpu",
+                    liveTint: { _ in PerformanceColors.load((Self.sample(pid)?.cpu ?? 0) / 100) },
+                    value: { _ in String(format: "%.1f%%", Self.sample(pid)?.cpu ?? 0) },
+                    history: { $0.store.processCPU[pid] ?? [] }
+                )
+                LiveStatTile(
+                    label: "Resident memory", icon: "memorychip",
+                    value: { _ in Format.bytes(Self.sample(pid)?.memory ?? 0) },
+                    detail: { Format.percent(Double(Self.sample(pid)?.memory ?? 0) / Double(max(1, $0.s.memory.total)), digits: 1) + " of RAM" },
+                    history: { $0.store.processMemory[pid] ?? [] }
+                )
+                StatTile(label: "User", value: shape.user ?? "—", icon: "person")
                 StatTile(label: "Threads", value: info?.threads ?? "…", icon: "line.3.horizontal")
             }
-            Card("CPU & memory · live", trailing: "\(cpuHistory.count) samples") {
-                LiveChart(series: [.init(values: cpuHistory, color: Theme.accent, label: "CPU")],
-                          maxValue: max(100, (cpuHistory.max() ?? 0) * 1.1), capacity: 60, format: { String(format: "%.1f%%", $0) }, height: 100)
-                LiveChart(series: [.init(values: memHistory, color: Theme.info, label: "Memory")],
-                          capacity: 60, format: { Format.bytes(Int64($0)) }, height: 100)
+            Card("CPU & memory · live") {
+                LiveChartView(
+                    spec: LiveChartSpec(
+                        series: [.init(label: "CPU", color: { _ in Theme.accent }, values: { $0.store.processCPU[pid] ?? [] })],
+                        liveMax: { max(100, ($0.store.processCPU[pid]?.max() ?? 0) * 1.1) },
+                        capacity: MonitorStore.historyLength, format: { String(format: "%.1f%%", $0) }
+                    ),
+                    height: 100
+                )
+                LiveChartView(
+                    spec: LiveChartSpec(
+                        series: [.init(label: "Memory", color: { _ in Theme.info }, values: { $0.store.processMemory[pid] ?? [] })],
+                        capacity: MonitorStore.historyLength, format: { Format.bytes(Int64($0)) }
+                    ),
+                    height: 100
+                )
             }
+            .liveCardNote(like: "120 samples") { "\($0.store.processCPU[pid]?.count ?? 0) samples" }
             Card("Details") {
                 KeyValueRow(key: "PID", value: "\(pid)", mono: true)
                 KeyValueRow(key: "Parent PID", value: info?.ppid ?? "—", mono: true)
@@ -367,17 +458,17 @@ struct PerformanceProcessDetailScreen: View {
             }
             Card("Actions") {
                 HStack(spacing: 10) {
-                    ConfirmButton(title: "Quit", message: "Sends SIGTERM to \(proc?.name ?? "pid \(pid)"). Unsaved work in that app may be lost.",
-                                  kind: .secondary, disabled: !mine || proc == nil) {
-                        store.terminate(pid: pid, name: proc?.name ?? "\(pid)", force: false)
+                    ConfirmButton(title: "Quit", message: "Sends SIGTERM to \(name ?? "pid \(pid)"). Unsaved work in that app may be lost.",
+                                  kind: .secondary, disabled: !mine || !shape.running) {
+                        store.terminate(pid: pid, name: shape.name ?? "\(pid)", force: false)
                     }
-                    ConfirmButton(title: "Force Quit", message: "Sends SIGKILL to \(proc?.name ?? "pid \(pid)"). The process ends immediately without saving.",
-                                  kind: .destructive, disabled: !mine || proc == nil) {
-                        store.terminate(pid: pid, name: proc?.name ?? "\(pid)", force: true)
+                    ConfirmButton(title: "Force Quit", message: "Sends SIGKILL to \(name ?? "pid \(pid)"). The process ends immediately without saving.",
+                                  kind: .destructive, disabled: !mine || !shape.running) {
+                        store.terminate(pid: pid, name: shape.name ?? "\(pid)", force: true)
                     }
                     Spacer()
-                    if !mine && proc != nil {
-                        Text("Owned by \(proc?.user ?? "another user") — MacLean only quits your own processes.")
+                    if !mine && shape.running {
+                        Text("Owned by \(shape.user ?? "another user") — MacLean only quits your own processes.")
                             .font(Type.text(11)).foregroundStyle(Theme.muted)
                     }
                 }
@@ -388,13 +479,6 @@ struct PerformanceProcessDetailScreen: View {
             let result = await engine { PerformanceShell.processInfo(pid: id) }
             info = result
         }
-        .onReceive(monitor.processUpdates) { list in
-            guard let p = list.first(where: { $0.pid == pid }) else { return }
-            cpuHistory.append(p.cpu)
-            memHistory.append(Double(p.memory))
-            if cpuHistory.count > 60 { cpuHistory.removeFirst(cpuHistory.count - 60) }
-            if memHistory.count > 60 { memHistory.removeFirst(memHistory.count - 60) }
-        }
     }
 }
 
@@ -402,54 +486,81 @@ struct PerformanceProcessDetailScreen: View {
 
 struct PerformanceEnergyScreen: View {
     @ObservedObject private var store = PerformanceStore.shared
-    @EnvironmentObject private var monitor: SystemMonitor
+    // Whether there is a battery, and what the thermal state is: these lay
+    // the screen out and change rarely. The readings are live slots.
+    @ObservedObject private var shape = LiveShape.shared
     @EnvironmentObject private var nav: Navigator
 
     var body: some View {
-        let s = monitor.latest
-        let battery = s.battery
+        let facts = shape.facts
         ScreenScaffold("Energy", subtitle: "Battery, thermal state, CPU draw and apps keeping your Mac awake") {
             Button("Sleep blockers") { nav.push(.performance(.sleepAssertions)) }.buttonStyle(EditorialButtonStyle(kind: .secondary))
         } content: {
             TileGrid {
-                if let battery {
-                    StatTile(label: "Battery", value: "\(battery.percent)%",
-                             detail: battery.isCharging ? "charging" : battery.onAC ? "on AC" : battery.minutesRemaining.map { "\(Format.duration(TimeInterval($0 * 60))) left" } ?? "on battery",
-                             tint: battery.percent < 20 ? Theme.danger : Theme.success, icon: battery.isCharging ? "battery.100.bolt" : "battery.75")
-                    StatTile(label: "Health", value: battery.healthFraction.map { Format.percent($0) } ?? "—", detail: battery.condition ?? "condition n/a", icon: "heart")
-                    StatTile(label: "Cycles", value: battery.cycleCount.map { Format.count($0) } ?? "—", icon: "arrow.clockwise")
-                    StatTile(label: "Temperature", value: battery.temperatureC.map { String(format: "%.1f °C", $0) } ?? "—", icon: "thermometer")
+                if facts.hasBattery {
+                    LiveStatTile(
+                        label: "Battery", icon: facts.charging ? "battery.100.bolt" : "battery.75",
+                        tint: facts.batteryLow ? Theme.danger : Theme.success,
+                        value: { "\($0.s.battery?.percent ?? 0)%" },
+                        detail: { source in
+                            guard let battery = source.s.battery else { return "" }
+                            if battery.isCharging { return "charging" }
+                            if battery.onAC { return "on AC" }
+                            return battery.minutesRemaining.map { "\(Format.duration(TimeInterval($0 * 60))) left" } ?? "on battery"
+                        }
+                    )
+                    LiveStatTile(
+                        label: "Health", icon: "heart",
+                        value: { $0.s.battery?.healthFraction.map { Format.percent($0) } ?? "—" },
+                        detail: { $0.s.battery?.condition ?? "condition n/a" }
+                    )
+                    LiveStatTile(label: "Cycles", icon: "arrow.clockwise", value: { $0.s.battery?.cycleCount.map { Format.count($0) } ?? "—" })
+                    LiveStatTile(
+                        label: "Temperature", icon: "thermometer",
+                        value: { $0.s.battery?.temperatureC.map { String(format: "%.1f °C", $0) } ?? "—" }
+                    )
                 } else {
                     StatTile(label: "Power", value: "AC", detail: "no internal battery", icon: "powerplug")
                 }
-                StatTile(label: "Thermal", value: s.thermalTitle, tint: s.thermalState == .nominal ? Theme.success : Theme.warning, icon: "thermometer.medium")
-                StatTile(label: "CPU", value: Format.percent(s.cpu.total), history: monitor.cpuHistory, icon: "cpu")
+                StatTile(label: "Thermal", value: facts.thermalTitle, tint: facts.thermal == .nominal ? Theme.success : Theme.warning, icon: "thermometer.medium")
+                LiveStatTile(label: "CPU", icon: "cpu", value: { Format.percent($0.s.cpu.total) }, history: { $0.monitor.cpuHistory })
                 StatTile(label: "Sleep blockers", value: store.assertionState.loadedAt == nil ? "…" : Format.count(store.assertions.count), icon: "moon.zzz")
             }
-            if let battery, let health = battery.healthFraction {
+            if facts.hasBattery, facts.batteryHasCapacity {
                 Card("Battery") {
                     HStack(spacing: 24) {
-                        RingGauge(value: Double(battery.percent) / 100, label: "\(battery.percent)%", caption: "charge", tint: Theme.success, size: 110)
-                        RingGauge(value: health, label: Format.percent(health), caption: "health", tint: health < 0.8 ? Theme.warning : Theme.accent, size: 110)
+                        LiveRing(
+                            caption: "charge", size: 110, spoken: "Battery charge", sample: "100%",
+                            tint: { _ in Theme.success },
+                            value: { Double($0.s.battery?.percent ?? 0) / 100 },
+                            label: { "\($0.s.battery?.percent ?? 0)%" }
+                        )
+                        LiveRing(
+                            caption: "health", size: 110, spoken: "Battery health", sample: "100%",
+                            tint: { ($0.s.battery?.healthFraction ?? 1) < 0.8 ? Theme.warning : Theme.accent },
+                            value: { $0.s.battery?.healthFraction ?? 0 },
+                            label: { Format.percent($0.s.battery?.healthFraction ?? 0) }
+                        )
                         VStack(alignment: .leading) {
-                            KeyValueRow(key: "Design capacity", value: battery.designCapacity.map { "\($0) mAh" } ?? "—")
-                            KeyValueRow(key: "Max capacity", value: battery.maxCapacity.map { "\($0) mAh" } ?? "—")
-                            KeyValueRow(key: "Power source", value: battery.onAC ? "AC adapter" : "Battery")
+                            LiveKeyValueRow(key: "Design capacity", value: { $0.s.battery?.designCapacity.map { "\($0) mAh" } ?? "—" })
+                            LiveKeyValueRow(key: "Max capacity", value: { $0.s.battery?.maxCapacity.map { "\($0) mAh" } ?? "—" })
+                            LiveKeyValueRow(key: "Power source", value: { ($0.s.battery?.onAC ?? true) ? "AC adapter" : "Battery" })
                         }
                     }
                 }
             }
             Card("CPU draw · live") {
-                LiveChart(series: [
-                    .init(values: monitor.cpuHistory.map { $0 * 100 }, color: Theme.accent, label: "CPU"),
-                ], maxValue: 100, format: { String(format: "%.0f%%", $0) }, height: 130)
+                LiveChartView(
+                    spec: LiveChartSpec(
+                        series: [.init(label: "CPU", color: { _ in Theme.accent }, values: { $0.monitor.cpuHistory })],
+                        maxValue: 1, format: { Format.percent($0) }
+                    ),
+                    height: 130
+                )
             }
             Card("Highest energy impact (CPU) · live") {
-                let top = Array(monitor.processes.sorted { $0.cpu > $1.cpu }.prefix(8))
-                let peak = max(100, top.first?.cpu ?? 100)
-                ForEach(top) { proc in
-                    BarRow(label: proc.name, value: proc.cpu, total: peak, valueText: String(format: "%.1f%%", proc.cpu),
-                           tint: PerformanceColors.load(proc.cpu / 100)) { nav.push(.performance(.processDetail(proc.pid))) }
+                ForEach(0..<8, id: \.self) { rank in
+                    PerformanceProcessBar(rank: rank, order: .cpu, value: PerformanceProcessBar.cpuOnly, tint: PerformanceProcessBar.byLoad)
                 }
             }
         }
