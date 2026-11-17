@@ -128,6 +128,40 @@ final class LiveVisibilityTests: XCTestCase {
         monitor.stop()
     }
 
+    /// A view told about a sample may be worked out at once, in the middle
+    /// of the notice (the notice goes out inside a transaction). So the
+    /// sample must be in place by then, and so must whatever the stores fed
+    /// from `snapshotUpdates` make of it: a view used to be able to read the
+    /// sample before, and keep showing it.
+    @MainActor
+    func testASampleIsInPlaceBeforeTheViewsAreToldOfIt() async {
+        LiveVisibility.shared.forced = .window
+        let monitor = SystemMonitor()
+        monitor.intervalSeconds = 0.25
+        let updates = Counter()
+        let notices = Counter()
+        let stale = Counter()
+        let fed = monitor.snapshotUpdates.sink { _ in updates.value += 1 }
+        let watch = monitor.objectWillChange.sink {
+            MainActor.assumeIsolated {
+                notices.value += 1
+                // The newest sample, its place in the history, and the stores' turn with it.
+                if monitor.latest.processCount == 0 || monitor.cpuHistory.count < notices.value || updates.value < notices.value {
+                    stale.value += 1
+                }
+            }
+        }
+        defer {
+            fed.cancel()
+            watch.cancel()
+        }
+        monitor.start()
+        await wait(upTo: 4) { notices.value >= 3 }
+        monitor.stop()
+        XCTAssertGreaterThanOrEqual(notices.value, 3)
+        XCTAssertEqual(stale.value, 0, "a notice went out before its sample was in place")
+    }
+
     @MainActor
     func testWindowBehindAnotherAppIsRefreshedRarelyButSampledFully() async {
         LiveVisibility.shared.forced = .backgroundWindow

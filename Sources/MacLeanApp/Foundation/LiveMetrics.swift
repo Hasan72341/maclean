@@ -743,10 +743,10 @@ final class SystemMonitor: ObservableObject {
                 }
                 let snapshot = await self.sampler.sample()
                 if demand.showsWindow {
-                    Self.withoutAnimation { self.ingest(snapshot) }
+                    self.ingest(snapshot)
                     if self.processRefreshDue() {
                         let list = await Task.detached(priority: .utility) { MetricsSampler.processes() }.value
-                        Self.withoutAnimation { self.ingest(processes: list, present: self.presenting) }
+                        self.ingest(processes: list, present: self.presenting)
                     }
                     await self.pause(max(0.25, self.intervalSeconds))
                 } else {
@@ -776,6 +776,12 @@ final class SystemMonitor: ObservableObject {
     /// dozen numbers once a second keeps the window animating most of the
     /// time, which costs more CPU than everything else the app does. Changes
     /// that do not come from a sample still animate as their views ask.
+    ///
+    /// Only the monitor's own notice goes out in here, and only once the new
+    /// values are in place: inside a transaction SwiftUI may work a view out
+    /// at once, in the middle of the notice. Anything announced before its
+    /// value is stored (every `@Published` property is) is then read while it
+    /// is still the old value, and the view keeps showing that.
     private static func withoutAnimation(_ body: () -> Void) {
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
@@ -839,11 +845,12 @@ final class SystemMonitor: ObservableObject {
     }
 
     /// Tells the views about a change now, or holds it for the next refresh.
+    /// Called last, when what the views will read is already in place and the
+    /// stores fed from the updates have taken it in (see `withoutAnimation`).
     private func announce(present: Bool) {
-        presenting = present
         if present {
             unseenChanges = false
-            objectWillChange.send()
+            Self.withoutAnimation { objectWillChange.send() }
         } else {
             unseenChanges = true
         }
@@ -882,7 +889,7 @@ final class SystemMonitor: ObservableObject {
     // MARK: Taking values in
 
     private func ingest(processes list: [ProcessSample], present: Bool) {
-        announce(present: present)
+        presenting = present
         processStore = list
         processGeneration &+= 1
         processesRefreshedAt = ProcessInfo.processInfo.systemUptime
@@ -890,13 +897,14 @@ final class SystemMonitor: ObservableObject {
         processListWanted = false
         processSummaryWanted = false
         processUpdates.send(list)
+        announce(present: present)
     }
 
     private func ingest(_ s: MetricsSnapshot) {
         let now = ProcessInfo.processInfo.systemUptime
         let present = sampleIsPresented(at: now)
         if present { presentedAt = now }
-        announce(present: present)
+        presenting = present
         if let historyAt, now - historyAt > max(Self.historyGapSeconds, 4 * intervalSeconds) { clearHistory() }
         historyAt = now
         latest = s
@@ -921,6 +929,7 @@ final class SystemMonitor: ObservableObject {
         push(&healthHistory, Double(s.healthScore))
         snapshotUpdates.send(s)
         MenuBarReadout.shared.offer(s)
+        announce(present: present)
     }
 
     private func clearHistory() {
