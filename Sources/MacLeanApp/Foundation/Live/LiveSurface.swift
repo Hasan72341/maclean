@@ -342,7 +342,9 @@ final class LiveSurfaceView: NSView {
     /// The least drawn content kept beyond the part in sight before the layer is moved.
     static let slack: CGFloat = 32
 
-    private let canvas = LiveCanvasView()
+    private var canvas = LiveCanvasView()
+    /// The layer has been given pictures to hold since it was made.
+    private var holdsPictures = false
     private var colors: [Color: SIMD4<Float>] = [:]
     private(set) var needsFrame = false
     /// The next frame follows a change of layout rather than a new sample.
@@ -350,6 +352,8 @@ final class LiveSurfaceView: NSView {
     /// A frame was skipped because the view was out of sight.
     private var stale = false
     private var watches: [NSObjectProtocol] = []
+    private var windowWatch: NSKeyValueObservation?
+    private var release: DispatchWorkItem?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -373,10 +377,65 @@ final class LiveSurfaceView: NSView {
         LiveHub.shared.frameWanted()
     }
 
-    /// The part of the view inside its scroll view and window.
+    /// Whether anything in a window can be seen at all. A window that was
+    /// closed or minimised keeps its views, and they go on reporting a
+    /// visible part; while the menu bar panel was open, the surfaces of the
+    /// closed main window drew a frame for every sample.
+    nonisolated static func shows(windowVisible: Bool, miniaturized: Bool) -> Bool {
+        windowVisible && !miniaturized
+    }
+
+    /// The part of the view inside its scroll view and window, if the window is showing.
     private var inSight: CGRect {
+        guard let window, Self.shows(windowVisible: window.isVisible, miniaturized: window.isMiniaturized) else { return .zero }
         let visible = visibleRect.intersection(bounds)
         return visible.isNull ? .zero : visible
+    }
+
+    /// Whether a window that is not showing still needs the pictures its
+    /// layers hold. A minimised one does: it comes back in an animation, with
+    /// whatever it held when it left.
+    nonisolated static func keepsPictures(windowVisible: Bool, miniaturized: Bool) -> Bool {
+        windowVisible || miniaturized
+    }
+
+    /// How long a window has to stay away before its pictures are given
+    /// back, so that one closed and opened again at once keeps its layer.
+    nonisolated static let releaseSeconds: TimeInterval = 2
+
+    /// The window was closed, hidden, minimised or shown again.
+    private func windowChanged() {
+        guard let window else { return }
+        release?.cancel()
+        release = nil
+        if Self.shows(windowVisible: window.isVisible, miniaturized: window.isMiniaturized) {
+            // Draw what arrived while it was away.
+            if stale || canvas.isHidden { setNeedsFrame() }
+        } else {
+            stale = true
+            guard holdsPictures else { return }
+            let work = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated { self?.letGo() }
+            }
+            release = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.releaseSeconds, execute: work)
+        }
+    }
+
+    /// Gives back the pictures the layer holds: two the size of the layer,
+    /// some 25 MB for a window's main surface, which a closed window kept for
+    /// as long as the app ran. The layer goes with them and a new one is made
+    /// for the next frame.
+    private func letGo() {
+        release = nil
+        guard holdsPictures, let window,
+              !Self.keepsPictures(windowVisible: window.isVisible, miniaturized: window.isMiniaturized) else { return }
+        holdsPictures = false
+        stale = true
+        canvas.removeFromSuperview()
+        canvas = LiveCanvasView()
+        canvas.isHidden = true
+        addSubview(canvas)
     }
 
     /// Where the layer goes for a part in sight: that part and a margin, kept
@@ -400,11 +459,23 @@ final class LiveSurfaceView: NSView {
         super.viewDidMoveToWindow()
         for watch in watches { NotificationCenter.default.removeObserver(watch) }
         watches = []
-        guard window != nil else {
+        windowWatch = nil
+        release?.cancel()
+        release = nil
+        guard let window else {
             LiveHub.shared.remove(self)
             return
         }
         LiveHub.shared.add(self)
+        // Told as the window is ordered in, so the frame lands with it.
+        windowWatch = window.observe(\.isVisible) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.windowChanged() }
+        }
+        for name in [NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification, NSWindow.didChangeOcclusionStateNotification] {
+            watches.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.windowChanged() }
+            })
+        }
         if let clip = enclosingScrollView?.contentView {
             clip.postsBoundsChangedNotifications = true
             clip.postsFrameChangedNotifications = true
@@ -534,7 +605,14 @@ final class LiveSurfaceView: NSView {
             commands.present(drawable)
             commands.commit()
         }
+        holdsPictures = true
         LiveHub.shared.counts.frames += 1
+    }
+
+    /// The state of the layer in a few words, for the measuring harness.
+    var layerState: String {
+        "layer \(canvas.isHidden ? "hidden" : "shown") \(Int(canvas.frame.width))x\(Int(canvas.frame.height)), "
+            + "\(holdsPictures ? "holds pictures" : "holds nothing")\(stale ? ", stale" : "")"
     }
 
     /// What the layer shows, drawn off screen, and where in this view it is:
