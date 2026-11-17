@@ -304,7 +304,7 @@ struct SettingsCLIInstallScreen: View {
             } else if store.engineState.isLoading {
                 LoadingPanel(text: "Locating the maclean CLI…")
             } else {
-                ErrorPanel(message: "The maclean CLI was not found next to the app. Build it with `swift build -c release` or reinstall MacLean.") {
+                ErrorPanel(message: "The maclean engine was not found in the app. Build it with `scripts/build-rust.sh` or reinstall MacLean.") {
                     Task { await store.loadEngine() }
                 }
             }

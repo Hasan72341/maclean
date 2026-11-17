@@ -24,7 +24,7 @@ enum CLI {
     static func run(_ arguments: [String], timeout: TimeInterval = 900) async throws -> CLIOutput {
         guard let executable = locate() else {
             throw CLIError(
-                message: "maclean CLI not found. Build it with `swift build -c release`, or reinstall the app bundle."
+                message: "The maclean engine was not found. Build it with `scripts/build-rust.sh`, or reinstall the app bundle."
             )
         }
         let path = executable.path
