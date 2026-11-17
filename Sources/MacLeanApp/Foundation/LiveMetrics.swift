@@ -417,30 +417,184 @@ actor MetricsSampler {
         return size / MemoryLayout<kinfo_proc>.stride
     }
 
-    /// Top processes via `ps`. Cheap enough to call every couple of seconds.
+    /// Every process, from `ps`: the only way to the CPU and memory of other
+    /// users' processes without being root. It is asked for as little as it
+    /// can give cheaply. Asked for full names it reads the arguments of every
+    /// process on every run, which doubles its cost, so it prints the
+    /// kernel's short name and `ProcessNames` supplies the full one.
     static func processes() -> [ProcessSample] {
-        let result = ProcessRunner.run("/bin/ps", ["-Aceo", "pid=,pcpu=,rss=,user=,comm="], timeout: 5)
+        let result = ProcessRunner.run("/bin/ps", ["-Ao", "pid=,pcpu=,rss=,uid=,ucomm="], timeout: 5)
         guard result.status == 0 else { return [] }
-        return parse(processes: result.stdout)
+        return ProcessNames.shared.samples(for: parse(processes: result.stdout))
     }
 
     /// The processes in what `ps` printed: pid, CPU, resident size, owner and
-    /// name on each line. `ps` pads the owner to a column, so what follows it
-    /// starts with spaces that are not part of the name.
-    static func parse(processes output: String) -> [ProcessSample] {
-        var list: [ProcessSample] = []
+    /// short name on each line. The columns are padded, and the name may
+    /// itself hold spaces.
+    static func parse(processes output: String) -> [ProcessRow] {
+        var list: [ProcessRow] = []
         for line in output.split(separator: "\n") {
             let parts = line.split(separator: " ", maxSplits: 4, omittingEmptySubsequences: true)
-            guard parts.count == 5, let pid = Int32(parts[0]) else { continue }
-            list.append(ProcessSample(
+            guard parts.count == 5, let pid = Int32(parts[0]), let uid = UInt32(parts[3]) else { continue }
+            list.append(ProcessRow(
                 pid: pid,
                 cpu: Double(parts[1]) ?? 0,
                 memory: (Int64(parts[2]) ?? 0) * 1024,
-                user: String(parts[3]),
-                name: String(parts[4].drop(while: { $0 == " " }))
+                uid: uid,
+                short: String(parts[4].drop(while: { $0 == " " }))
             ))
         }
         return list
+    }
+}
+
+/// One line of a process listing, before it has its names.
+struct ProcessRow: Equatable {
+    var pid: Int32
+    var cpu: Double
+    var memory: Int64
+    var uid: UInt32
+    /// What the kernel calls it: sixteen characters at most.
+    var short: String
+}
+
+/// What each process is called and who owns it, kept from one listing to the
+/// next. A process is asked for its name once; again if the kernel's short
+/// name for it changes, which is how one program becoming another shows; and
+/// our own every few listings, because a program may rename itself as it
+/// runs. The name is the one `ps -c` prints: the last part of the first
+/// argument where that can be read (our own processes), otherwise the name
+/// of the executable.
+final class ProcessNames: @unchecked Sendable {
+    static let shared = ProcessNames()
+
+    /// How many listings pass before one of our own processes is asked again.
+    static let askAgainEvery: UInt64 = 8
+
+    private struct Entry {
+        var short: String
+        var name: String
+        var listing: UInt64
+    }
+
+    private let lock = NSLock()
+    private var entries: [Int32: Entry] = [:]
+    private var users: [UInt32: String] = [:]
+    private var listing: UInt64 = 0
+    private let own: UInt32
+    private let nameOf: ((_ pid: Int32, _ readable: Bool) -> String?)?
+    private let userOf: (UInt32) -> String?
+    /// Room for the largest argument area there can be, used for one process
+    /// at a time. Never filled in: only what the kernel writes is ever touched.
+    private var arguments: UnsafeMutableBufferPointer<UInt8>?
+
+    /// `name` and `user` stand in for asking the system, in tests.
+    init(
+        own: UInt32 = getuid(),
+        name: ((_ pid: Int32, _ readable: Bool) -> String?)? = nil,
+        user: @escaping (UInt32) -> String? = ProcessNames.userName
+    ) {
+        self.own = own
+        nameOf = name
+        userOf = user
+    }
+
+    deinit { arguments?.deallocate() }
+
+    /// The listing with its names filled in.
+    func samples(for rows: [ProcessRow]) -> [ProcessSample] {
+        lock.lock()
+        defer { lock.unlock() }
+        listing &+= 1
+        var list: [ProcessSample] = []
+        list.reserveCapacity(rows.count)
+        for row in rows {
+            // Root may read anyone's arguments.
+            let readable = own == 0 || row.uid == own
+            let known = entries[row.pid].flatMap { $0.short == row.short ? $0.name : nil }
+            let due = readable && (UInt64(UInt32(bitPattern: row.pid)) &+ listing) % Self.askAgainEvery == 0
+            let name: String
+            if let known, !due {
+                name = known
+            } else {
+                // Gone before it could be asked: keep what was known.
+                name = (nameOf.map { $0(row.pid, readable) } ?? systemName(row.pid, readable: readable)) ?? known ?? row.short
+            }
+            entries[row.pid] = Entry(short: row.short, name: name, listing: listing)
+            let user: String
+            if let cached = users[row.uid] {
+                user = cached
+            } else {
+                user = userOf(row.uid) ?? String(row.uid)
+                users[row.uid] = user
+            }
+            list.append(ProcessSample(pid: row.pid, cpu: row.cpu, memory: row.memory, user: user, name: name))
+        }
+        // Whatever was not in this listing has exited; its number may be used again.
+        if entries.count > rows.count { entries = entries.filter { $0.value.listing == listing } }
+        return list
+    }
+
+    /// How many processes are remembered, for tests.
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries.count
+    }
+
+    private func systemName(_ pid: Int32, readable: Bool) -> String? {
+        if readable, let first = firstArgument(of: pid) {
+            let name = Self.lastPart(first)
+            if !name.isEmpty { return name }
+        }
+        var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        if proc_pidpath(pid, &path, UInt32(path.count)) > 0 {
+            let length = path.firstIndex(of: 0) ?? path.count
+            let name = Self.lastPart(String(decoding: path[..<length].map { UInt8(bitPattern: $0) }, as: UTF8.self))
+            if !name.isEmpty { return name }
+        }
+        return nil
+    }
+
+    private func firstArgument(of pid: Int32) -> String? {
+        if arguments == nil {
+            var most: Int32 = 0
+            var size = MemoryLayout<Int32>.size
+            guard sysctlbyname("kern.argmax", &most, &size, nil, 0) == 0, most > 0 else { return nil }
+            arguments = .allocate(capacity: Int(most))
+        }
+        guard let arguments, let base = arguments.baseAddress else { return nil }
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = arguments.count
+        guard sysctl(&mib, 3, base, &size, nil, 0) == 0 else { return nil }
+        return Self.firstArgument(in: UnsafeBufferPointer(start: base, count: min(size, arguments.count)))
+    }
+
+    /// The first argument in what the kernel keeps of a process's start: the
+    /// number of arguments, the path it was started from, padding, then the
+    /// arguments one after another.
+    static func firstArgument(in bytes: UnsafeBufferPointer<UInt8>) -> String? {
+        var index = MemoryLayout<Int32>.size
+        while index < bytes.count, bytes[index] != 0 { index += 1 }
+        while index < bytes.count, bytes[index] == 0 { index += 1 }
+        let start = index
+        while index < bytes.count, bytes[index] != 0 { index += 1 }
+        guard index > start else { return nil }
+        return String(decoding: UnsafeBufferPointer(rebasing: bytes[start..<index]), as: UTF8.self)
+    }
+
+    /// What follows the last slash, as `ps -c` shows a command.
+    static func lastPart(_ path: String) -> String {
+        guard let slash = path.lastIndex(of: "/") else { return path }
+        return String(path[path.index(after: slash)...])
+    }
+
+    static func userName(_ uid: UInt32) -> String? {
+        var entry = passwd()
+        var found: UnsafeMutablePointer<passwd>?
+        var storage = [CChar](repeating: 0, count: 4_096)
+        guard getpwuid_r(uid, &entry, &storage, storage.count, &found) == 0, found != nil, let name = entry.pw_name else { return nil }
+        return String(cString: name)
     }
 }
 

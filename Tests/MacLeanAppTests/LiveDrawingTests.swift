@@ -264,6 +264,7 @@ final class LiveDrawingTests: XCTestCase {
 
     // MARK: A layer the size of what is in sight
 
+    @MainActor
     func testLayerCoversWhatIsInSightAndAMarginAroundIt() {
         let content = CGRect(x: 0, y: 0, width: 800, height: 43_000)
         func window(_ y: CGFloat) -> CGRect {
@@ -277,6 +278,7 @@ final class LiveDrawingTests: XCTestCase {
         XCTAssertEqual(LiveSurfaceView.window(for: short, in: short, margin: 160), short)
     }
 
+    @MainActor
     func testLayerIsMovedOnlyWhenScrollingNearsItsEdge() {
         let content = CGRect(x: 0, y: 0, width: 800, height: 43_000)
         let layer = CGRect(x: 0, y: 9_840, width: 800, height: 1_020)
@@ -420,19 +422,113 @@ final class LiveDrawingTests: XCTestCase {
         ProcessSample(pid: pid, cpu: cpu, memory: memory, user: user, name: name)
     }
 
-    func testProcessNamesComeWithoutThePaddingPsPutsBeforeThem() {
+    func testProcessListingIsReadWithItsPaddingAndSpacedNames() {
         let output = """
-          420  18.3 148684 _windowserver    WindowServer
-        59628  10.0 2516992 me               Google Chrome Helper (Renderer)
-            1   0.0  22128 root             launchd
+          420  18.3 148684    88 WindowServer
+        59628  10.0 2516992   501 Google Chrome He
+            1   0.0  22128     0 launchd
         not a process line
         """
-        let list = MetricsSampler.parse(processes: output)
-        XCTAssertEqual(list.map(\.pid), [420, 59628, 1])
-        XCTAssertEqual(list.map(\.name), ["WindowServer", "Google Chrome Helper (Renderer)", "launchd"], "spaces inside a name are kept")
-        XCTAssertEqual(list[0].user, "_windowserver")
-        XCTAssertEqual(list[0].cpu, 18.3)
-        XCTAssertEqual(list[0].memory, 148_684 * 1_024)
+        let rows = MetricsSampler.parse(processes: output)
+        XCTAssertEqual(rows.map(\.pid), [420, 59628, 1])
+        XCTAssertEqual(rows.map(\.short), ["WindowServer", "Google Chrome He", "launchd"], "spaces inside a name are kept")
+        XCTAssertEqual(rows.map(\.uid), [88, 501, 0])
+        XCTAssertEqual(rows[0].cpu, 18.3)
+        XCTAssertEqual(rows[0].memory, 148_684 * 1_024)
+    }
+
+    func testProcessIsAskedForItsNameOnceAndAgainWhenItChanges() {
+        var asked: [Int32] = []
+        var names: [Int32: String] = [10: "Google Chrome Helper (Renderer)", 20: "launchd"]
+        let book = ProcessNames(own: 501, name: { pid, _ in
+            asked.append(pid)
+            return names[pid]
+        }, user: { $0 == 501 ? "me" : ($0 == 0 ? "root" : nil) })
+        func row(_ pid: Int32, _ short: String, uid: UInt32 = 0) -> ProcessRow {
+            ProcessRow(pid: pid, cpu: 1, memory: 2, uid: uid, short: short)
+        }
+
+        // 9 and 20 are never due for asking again: they are not ours.
+        var list = book.samples(for: [row(20, "launchd"), row(9, "mystery", uid: 77)])
+        XCTAssertEqual(list.map(\.name), ["launchd", "mystery"], "with no name to be had, the short one")
+        XCTAssertEqual(list.map(\.user), ["root", "77"], "an owner without a name is its number")
+        XCTAssertEqual(asked, [20, 9])
+        for _ in 0..<20 { list = book.samples(for: [row(20, "launchd"), row(9, "mystery", uid: 77)]) }
+        XCTAssertEqual(asked, [20, 9], "asked once")
+        XCTAssertEqual(list.map(\.name), ["launchd", "mystery"])
+
+        // It became another program: the kernel's name for it changed.
+        names[20] = "sshd"
+        XCTAssertEqual(book.samples(for: [row(20, "sshd")]).map(\.name), ["sshd"])
+        XCTAssertEqual(asked, [20, 9, 20])
+        XCTAssertEqual(book.count, 1, "what has exited is forgotten")
+
+        // Its number is used again by something else with the same short name.
+        names[9] = "other"
+        XCTAssertEqual(book.samples(for: [row(20, "sshd"), row(9, "mystery", uid: 77)]).map(\.name), ["sshd", "other"])
+    }
+
+    func testOurOwnProcessesAreAskedAgainEveryFewListings() {
+        var asked = 0
+        var title = "node"
+        let book = ProcessNames(own: 501, name: { _, readable in
+            XCTAssertTrue(readable)
+            asked += 1
+            return title
+        }, user: { _ in "me" })
+        let rows = [ProcessRow(pid: 10, cpu: 0, memory: 0, uid: 501, short: "node")]
+        XCTAssertEqual(book.samples(for: rows).first?.name, "node")
+        // It renames itself without becoming another program.
+        title = "claude bg-spare"
+        var seen: [String] = []
+        for _ in 0..<Int(ProcessNames.askAgainEvery) { seen.append(book.samples(for: rows)[0].name) }
+        XCTAssertEqual(seen.last, "claude bg-spare", "noticed within a round of listings")
+        XCTAssertLessThanOrEqual(asked, 3, "and not by asking every time")
+
+        // Asked while exiting, it has nothing to say: the name it had stays.
+        let quiet = ProcessNames(own: 501, name: { _, _ in asked > 100 ? nil : { asked = 101; return "first" }() }, user: { _ in "me" })
+        var last = ""
+        for _ in 0..<(2 * Int(ProcessNames.askAgainEvery)) { last = quiet.samples(for: rows)[0].name }
+        XCTAssertEqual(last, "first")
+    }
+
+    func testTheNameIsTheLastPartOfTheFirstArgument() {
+        func first(_ bytes: [UInt8]) -> String? {
+            bytes.withUnsafeBufferPointer { ProcessNames.firstArgument(in: $0) }
+        }
+        func area(padding: Int, _ arguments: [String]) -> [UInt8] {
+            var bytes: [UInt8] = [2, 0, 0, 0]
+            bytes.append(contentsOf: Array("/Applications/Thing.app/Contents/MacOS/Thing".utf8))
+            bytes.append(contentsOf: [UInt8](repeating: 0, count: padding))
+            for argument in arguments {
+                bytes.append(contentsOf: Array(argument.utf8))
+                bytes.append(0)
+            }
+            return bytes
+        }
+        XCTAssertEqual(first(area(padding: 4, ["claude bg-spare", "--flag"])), "claude bg-spare")
+        XCTAssertEqual(first(area(padding: 1, ["/usr/bin/thing"])), "/usr/bin/thing")
+        XCTAssertNil(first(area(padding: 2, [])), "no arguments kept")
+        XCTAssertNil(first([1, 0]))
+        XCTAssertNil(first([]))
+
+        XCTAssertEqual(ProcessNames.lastPart("/usr/bin/thing"), "thing")
+        XCTAssertEqual(ProcessNames.lastPart("-zsh"), "-zsh")
+        XCTAssertEqual(ProcessNames.lastPart("Google Chrome Helper (Renderer)"), "Google Chrome Helper (Renderer)")
+        XCTAssertEqual(ProcessNames.lastPart("/ends/with/"), "")
+    }
+
+    func testEveryRunningProcessGetsANameAndAnOwner() {
+        // The real thing: this process is ours, launchd is not.
+        let book = ProcessNames()
+        let me = ProcessRow(pid: getpid(), cpu: 0, memory: 0, uid: getuid(), short: "xctest")
+        let first = ProcessRow(pid: 1, cpu: 0, memory: 0, uid: 0, short: "launchd")
+        let list = book.samples(for: [me, first])
+        XCTAssertFalse(list[0].name.isEmpty)
+        XCTAssertFalse(list[0].name.contains("/"))
+        XCTAssertEqual(list[0].user, NSUserName())
+        XCTAssertEqual(list[1].name, "launchd")
+        XCTAssertEqual(list[1].user, "root")
     }
 
     func testProcessTableFiltersSortsAndCounts() {
