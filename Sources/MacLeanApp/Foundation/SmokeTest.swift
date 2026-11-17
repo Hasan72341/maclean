@@ -268,6 +268,8 @@ enum SmokeTest {
                 summary.failures.append(("/System/Library/CoreServices/Finder.app", "Operation not permitted"))
                 _ = ActivityLog.shared.record("Apps", "Remove leftovers", summary)
                 let rescue = RemovalRescue.shared
+                // The engine is asked what a retry could help before the sheet opens.
+                for _ in 0..<40 where !rescue.isPresented { try? await Task.sleep(nanoseconds: 250_000_000) }
                 var rlog = "rescue: offered=\(rescue.isPresented) items=\(rescue.items.count) elevatable=\(rescue.elevatable.count)\n"
                 @MainActor func render(_ name: String) {
                     for (suffix, appearance) in [("light", NSAppearance.Name.aqua), ("dark", NSAppearance.Name.darkAqua)] {

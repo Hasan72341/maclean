@@ -341,9 +341,11 @@ swift run MacLeanApp
 scripts/package-app.sh   # dist/MacLean.app
 ```
 
-The GUI drives the bundled CLI (`Contents/MacOS/maclean`) and decodes its JSON;
-it does not duplicate scanner logic. The app must ship the CLI next to the GUI
-executable and the resource bundle/YARA binaries in `Contents/Resources`.
+The GUI drives the bundled engine, the Rust CLI at
+`Contents/Resources/bin/maclean`, and decodes its JSON; it does not scan,
+measure or remove anything itself. `Contents/MacOS/maclean` is a link to that
+binary. The app must ship it with the rules and YARA binaries in
+`Contents/Resources`.
 
 ### Realtime XPC monitor
 

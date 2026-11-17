@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Packages MacLean.app: the SwiftUI app, the CLI it drives, the realtime agent,
-# the YARA engine and the app icon.
+# Packages MacLean.app: the SwiftUI app, the Rust engine it drives (which is also
+# the command-line tool), the realtime agent, the YARA engine and the app icon.
 #
 #   scripts/package-app.sh              native arch, incremental (fast for development)
 #   UNIVERSAL=1 scripts/package-app.sh  arm64 + x86_64 (what releases ship)
@@ -26,7 +26,7 @@ else
 fi
 swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} 2>&1 | grep -E "error|warning: |Compiling|Build complete" | grep -v "^\[" | tail -3 || true
 BIN_DIR="$(swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --show-bin-path)"
-for product in MacLeanApp maclean maclean-monitor; do
+for product in MacLeanApp maclean-monitor; do
   [[ -x "$BIN_DIR/$product" ]] || { echo "missing build product: $product" >&2; exit 1; }
 done
 
@@ -34,7 +34,7 @@ APP="$ROOT/dist/MacLean.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
-cp "$BIN_DIR/MacLeanApp" "$BIN_DIR/maclean" "$BIN_DIR/maclean-monitor" "$APP/Contents/MacOS/"
+cp "$BIN_DIR/MacLeanApp" "$BIN_DIR/maclean-monitor" "$APP/Contents/MacOS/"
 # Debug symbols are not needed at runtime (keeps the download small).
 strip -x "$APP/Contents/MacOS/"* 2>/dev/null || true
 
@@ -58,6 +58,10 @@ RUST_BIN="$ROOT/dist/maclean"
 mkdir -p "$APP/Contents/Resources/bin"
 cp "$RUST_BIN" "$APP/Contents/Resources/bin/maclean"
 chmod 755 "$APP/Contents/Resources/bin/maclean"
+# The command-line tool is that same binary. Earlier versions kept a separate
+# one at Contents/MacOS/maclean and links into the app point there, so the
+# path stays, as a link to the engine.
+ln -s ../Resources/bin/maclean "$APP/Contents/MacOS/maclean"
 
 [[ -f "$ROOT/packaging/AppIcon.icns" ]] && cp "$ROOT/packaging/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 

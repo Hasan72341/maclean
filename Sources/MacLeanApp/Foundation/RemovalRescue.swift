@@ -294,7 +294,6 @@ private struct RescueRow: View {
         switch item.verdict {
         case .elevate: return item.adminTried ? item.reason : "\(item.reason) · can retry as administrator"
         case .refused(let why): return "\(item.reason) · not retried: \(why)"
-        default: return item.reason
         }
     }
 
