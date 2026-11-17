@@ -49,7 +49,9 @@ fi
 [[ -x "$BIN_DIR/MacLeanApp" ]] || { echo "missing build product: MacLeanApp" >&2; exit 1; }
 
 WORK="$(mktemp -d)"
+# Also when cut short: a closed pipe or an interrupt does not reach EXIT.
 trap 'rm -rf "$WORK"' EXIT
+trap 'exit 130' INT TERM HUP PIPE
 APP="$WORK/MacLeanIdleBench.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$WORK/out"
 cp "$BIN_DIR/MacLeanApp" "$APP/Contents/MacOS/MacLeanApp"
