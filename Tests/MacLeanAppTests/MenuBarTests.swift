@@ -188,4 +188,14 @@ final class MenuBarTests: XCTestCase {
         XCTAssertTrue(LiveSurfaceView.keepsPictures(windowVisible: true, miniaturized: false))
         XCTAssertGreaterThan(LiveSurfaceView.releaseSeconds, 0, "a window closed and opened again at once keeps its layer")
     }
+
+    func testASurfaceBackInAShowingWindowOwesAFrameUntilItHasOne() {
+        XCTAssertFalse(LiveSurfaceView.owesFrame(stale: false, layerHidden: false, holdsPictures: true), "drawn and up to date")
+        XCTAssertTrue(LiveSurfaceView.owesFrame(stale: true, layerHidden: false, holdsPictures: true), "a sample came while it was away")
+        XCTAssertTrue(LiveSurfaceView.owesFrame(stale: false, layerHidden: true, holdsPictures: true))
+        XCTAssertTrue(LiveSurfaceView.owesFrame(stale: false, layerHidden: false, holdsPictures: false), "its pictures were given back, or a frame was refused")
+        XCTAssertGreaterThan(LiveSurfaceView.secondLookSeconds, 0)
+        XCTAssertLessThan(LiveSurfaceView.secondLookSeconds, LiveSurfaceView.releaseSeconds, "looked at again before it could be let go")
+        XCTAssertGreaterThan(LiveSurfaceView.retries, 0)
+    }
 }

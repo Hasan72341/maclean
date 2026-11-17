@@ -354,6 +354,9 @@ final class LiveSurfaceView: NSView {
     private var watches: [NSObjectProtocol] = []
     private var windowWatch: NSKeyValueObservation?
     private var release: DispatchWorkItem?
+    private var secondLook: DispatchWorkItem?
+    /// Frames in a row that the layer had no drawable for.
+    private var refusals = 0
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -403,6 +406,22 @@ final class LiveSurfaceView: NSView {
     /// back, so that one closed and opened again at once keeps its layer.
     nonisolated static let releaseSeconds: TimeInterval = 2
 
+    /// How long after a window comes back its surfaces are looked at again.
+    /// The first frame is asked for while the window is still being put
+    /// back (the app still calls itself hidden), and with no sample on its
+    /// way to a window behind others, a frame missed then would be missing
+    /// until the window was brought forward.
+    nonisolated static let secondLookSeconds: TimeInterval = 0.5
+
+    /// How often in a row a frame the layer had no drawable for is asked for again.
+    nonisolated static let retries = 2
+
+    /// Whether a surface in a showing window has a frame to draw: it shows
+    /// an old one, or none.
+    nonisolated static func owesFrame(stale: Bool, layerHidden: Bool, holdsPictures: Bool) -> Bool {
+        stale || layerHidden || !holdsPictures
+    }
+
     /// The window was closed, hidden, minimised or shown again.
     private func windowChanged() {
         guard let window else { return }
@@ -410,7 +429,17 @@ final class LiveSurfaceView: NSView {
         release = nil
         if Self.shows(windowVisible: window.isVisible, miniaturized: window.isMiniaturized) {
             // Draw what arrived while it was away.
-            if stale || canvas.isHidden { setNeedsFrame() }
+            guard Self.owesFrame(stale: stale, layerHidden: canvas.isHidden, holdsPictures: holdsPictures) else { return }
+            setNeedsFrame()
+            secondLook?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.secondLook = nil
+                    self?.drawIfOwed()
+                }
+            }
+            secondLook = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.secondLookSeconds, execute: work)
         } else {
             stale = true
             guard holdsPictures else { return }
@@ -422,14 +451,23 @@ final class LiveSurfaceView: NSView {
         }
     }
 
+    /// Asks for a frame if the window is showing and the surface owes one.
+    private func drawIfOwed() {
+        guard let window, Self.shows(windowVisible: window.isVisible, miniaturized: window.isMiniaturized),
+              Self.owesFrame(stale: stale, layerHidden: canvas.isHidden, holdsPictures: holdsPictures) else { return }
+        setNeedsFrame()
+    }
+
     /// Gives back the pictures the layer holds: two the size of the layer,
     /// some 25 MB for a window's main surface, which a closed window kept for
     /// as long as the app ran. The layer goes with them and a new one is made
     /// for the next frame.
     private func letGo() {
         release = nil
-        guard holdsPictures, let window,
-              !Self.keepsPictures(windowVisible: window.isVisible, miniaturized: window.isMiniaturized) else { return }
+        guard let window else { return }
+        // Back without a word: what it missed is drawn instead.
+        guard !Self.keepsPictures(windowVisible: window.isVisible, miniaturized: window.isMiniaturized) else { return drawIfOwed() }
+        guard holdsPictures else { return }
         holdsPictures = false
         stale = true
         canvas.removeFromSuperview()
@@ -462,6 +500,8 @@ final class LiveSurfaceView: NSView {
         windowWatch = nil
         release?.cancel()
         release = nil
+        secondLook?.cancel()
+        secondLook = nil
         guard let window else {
             LiveHub.shared.remove(self)
             return
@@ -476,6 +516,10 @@ final class LiveSurfaceView: NSView {
                 MainActor.assumeIsolated { self?.windowChanged() }
             })
         }
+        // The app is done being put back: said after its windows are.
+        watches.append(NotificationCenter.default.addObserver(forName: NSApplication.didUnhideNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.windowChanged() }
+        })
         if let clip = enclosingScrollView?.contentView {
             clip.postsBoundsChangedNotifications = true
             clip.postsFrameChangedNotifications = true
@@ -589,6 +633,15 @@ final class LiveSurfaceView: NSView {
         if metal.drawableSize != pixels { metal.drawableSize = pixels }
         guard let drawable = metal.nextDrawable(), let commands = renderer.makeCommandBuffer() else {
             LiveHub.shared.counts.refused += 1
+            // The frame is still owed. Asked for again a few times, not
+            // left to the next sample: a window behind others gets none.
+            stale = true
+            refusals += 1
+            if refusals <= Self.retries {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    MainActor.assumeIsolated { self?.drawIfOwed() }
+                }
+            }
             return
         }
         let pass = MTLRenderPassDescriptor()
@@ -606,13 +659,15 @@ final class LiveSurfaceView: NSView {
             commands.commit()
         }
         holdsPictures = true
+        refusals = 0
         LiveHub.shared.counts.frames += 1
     }
 
     /// The state of the layer in a few words, for the measuring harness.
     var layerState: String {
         "layer \(canvas.isHidden ? "hidden" : "shown") \(Int(canvas.frame.width))x\(Int(canvas.frame.height)), "
-            + "\(holdsPictures ? "holds pictures" : "holds nothing")\(stale ? ", stale" : "")"
+            + "\(holdsPictures ? "holds pictures" : "holds nothing")\(stale ? ", stale" : ""), "
+            + "\(items.count) slots, \(Int(inSight.width))x\(Int(inSight.height)) in sight"
     }
 
     /// What the layer shows, drawn off screen, and where in this view it is:
