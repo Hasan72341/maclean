@@ -134,34 +134,38 @@ enum MenuBarIcon {
 
 struct MenuBarLabel: View {
     @Environment(\.openWindow) private var openWindow
-    @ObservedObject var updater = Updater.shared
-    @ObservedObject var readout = MenuBarReadout.shared
-    @ObservedObject var settings = MenuBarSettings.shared
-    @ObservedObject var protection = ProtectionStore.shared.monitor
+    // The one thing the item observes: see `MenuBarReadout` for why.
+    @ObservedObject var readout = MenuBarReadout.shared.attached()
 
     var body: some View {
+        let shown = readout.shown
         HStack(spacing: 3) {
-            if let alerts = protection.status?.alertCount, alerts > 0 {
+            if shown.alerts > 0 {
                 Image(systemName: "exclamationmark.shield.fill")
-                Text("\(alerts)").monospacedDigit()
+                Text("\(shown.alerts)").monospacedDigit()
             } else {
                 Image(nsImage: MenuBarIcon.image)
             }
-            switch settings.labelStyle {
+            switch shown.style {
             case .icon: EmptyView()
-            case .cpu, .memory: Text(MenuBarReadout.text(settings.labelStyle, readout.snapshot)).monospacedDigit()
-            case .free: Text(MenuBarReadout.text(.free, readout.snapshot))
+            case .cpu, .memory: Text(shown.text).monospacedDigit()
+            case .free: Text(shown.text)
             }
-            if updater.updateAvailable { Image(systemName: "arrow.down.circle.fill") }
+            if shown.updateAvailable { Image(systemName: "arrow.down.circle.fill") }
         }
         .onAppear { WindowOpener.action = openWindow }
     }
 }
 
 /// The popover shown from the menu bar.
+///
+/// What changes with a sample (the numbers, the graphs) is drawn in live
+/// slots by the panel's own surface; the view is worked out again only when
+/// something else about it changes.
 struct MenuBarPanel: View {
     @ObservedObject private var updater = Updater.shared
-    @ObservedObject private var monitor = SystemMonitor.shared
+    // Whether there is a battery, and what state it is in.
+    @ObservedObject private var shape = LiveShape.shared
     @ObservedObject private var cleanup = CleanupStore.shared
     @ObservedObject private var store = MonitorStore.shared
     @ObservedObject private var protection = ProtectionStore.shared.monitor
@@ -172,34 +176,29 @@ struct MenuBarPanel: View {
     @State private var note: String?
 
     var body: some View {
-        let s = monitor.latest
-        VStack(alignment: .leading, spacing: 10) {
-            header(s)
-            if updater.updateAvailable || updater.phase.busy { updateRow }
-            if settings.panelSections.contains(.protection) { protectionCard }
-            if settings.panelSections.contains(.metrics) {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                tile("CPU", value: percent(s.cpu.total), detail: "load \(String(format: "%.2f", s.loadAverage.first ?? 0))",
-                     tint: tint(s.cpu.total), history: monitor.cpuHistory, max: 1) { open(.dashboard, .monitor(.topCPU)) }
-                tile("Memory", value: Format.bytes(s.memory.used), detail: "\(s.memory.pressureTitle) · of \(Format.bytes(s.memory.total))",
-                     tint: tint(s.memory.usedFraction), history: monitor.memoryHistory, max: 1) { open(.dashboard, .monitor(.memoryOverview)) }
-                tile("Disk free", value: Format.bytes(free(s)), detail: "\(percent(s.disk.usedFraction)) used of \(Format.bytes(s.disk.total))",
-                     tint: tint(s.disk.usedFraction), history: monitor.diskWriteHistory, max: nil) { open(.space, nil) }
-                tile("Network", value: "↓ \(Format.rate(s.network.rxPerSec))", detail: "↑ \(Format.rate(s.network.txPerSec))",
-                     tint: Theme.info, history: monitor.netRxHistory, max: nil) { open(.dashboard, .monitor(.networkOverview)) }
+        LiveSurface {
+            VStack(alignment: .leading, spacing: 10) {
+                header
+                if updater.updateAvailable || updater.phase.busy { updateRow }
+                if settings.panelSections.contains(.protection) { protectionCard }
+                if settings.panelSections.contains(.metrics) { metrics }
+                if settings.panelSections.contains(.battery), shape.facts.hasBattery { batteryRow }
+                if settings.panelSections.contains(.actions) { actions }
+                if settings.panelSections.contains(.apps) {
+                    MenuBarBusiestApps(
+                        showAll: { open(.dashboard, .monitor(.processList)) },
+                        show: { open(.dashboard, .monitor(.processDetail(Int($0)))) }
+                    )
+                }
+                if let note {
+                    Text(note).font(Type.text(11)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                }
+                if showSettings { settingsCard }
+                footer
             }
-            }
-            if settings.panelSections.contains(.battery), let battery = s.battery { batteryRow(battery) }
-            if settings.panelSections.contains(.actions) { actions(s) }
-            if settings.panelSections.contains(.apps) { topApps }
-            if let note {
-                Text(note).font(Type.text(11)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-            }
-            if showSettings { settingsCard }
-            footer
+            .padding(14)
+            .frame(width: 360)
         }
-        .padding(14)
-        .frame(width: 360)
         .background(Theme.paper)
         .task {
             // Keep protection status fresh while the panel is open.
@@ -210,14 +209,14 @@ struct MenuBarPanel: View {
             }
         }
         .onAppear {
-            monitor.start()
+            SystemMonitor.shared.start()
             Task { await store.loadTrash(force: true) }
         }
     }
 
     // MARK: Sections
 
-    private func header(_ s: MetricsSnapshot) -> some View {
+    private var header: some View {
         HStack(spacing: 10) {
             HStack(spacing: 0) {
                 Text("maclean").font(.custom("Georgia", size: 20)).foregroundStyle(Theme.ink)
@@ -225,11 +224,40 @@ struct MenuBarPanel: View {
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 0) {
-                Text("\(s.healthScore)").font(Type.mono(16, weight: .semibold)).foregroundStyle(health(s.healthScore))
+                LiveText(
+                    .mono(16, weight: .semibold), color: { Self.health($0.s.healthScore) },
+                    width: .like("100"), align: .trailing, label: "Health"
+                ) { "\($0.s.healthScore)" }
                 Text("HEALTH").font(Type.mono(8)).tracking(0.8).foregroundStyle(Theme.faint)
             }
+            .contentShape(Rectangle())
             .help("System health from CPU, memory pressure, disk space, thermal state and swap")
             .onTapGesture { open(.dashboard, .monitor(.healthScore)) }
+        }
+    }
+
+    private var metrics: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+            tile(
+                "CPU", value: { Self.percent($0.s.cpu.total) },
+                detail: { "load \(String(format: "%.2f", $0.s.loadAverage.first ?? 0))" },
+                tint: { Self.tint($0.s.cpu.total) }, history: { $0.monitor.cpuHistory }, max: 1
+            ) { open(.dashboard, .monitor(.topCPU)) }
+            tile(
+                "Memory", value: { Format.bytes($0.s.memory.used) },
+                detail: { "\($0.s.memory.pressureTitle) · of \(Format.bytes($0.s.memory.total))" },
+                tint: { Self.tint($0.s.memory.usedFraction) }, history: { $0.monitor.memoryHistory }, max: 1
+            ) { open(.dashboard, .monitor(.memoryOverview)) }
+            tile(
+                "Disk free", value: { Format.bytes(Self.free($0.s)) },
+                detail: { "\(Self.percent($0.s.disk.usedFraction)) used of \(Format.bytes($0.s.disk.total))" },
+                tint: { Self.tint($0.s.disk.usedFraction) }, history: { $0.monitor.diskWriteHistory }, max: nil
+            ) { open(.space, nil) }
+            tile(
+                "Network", value: { "↓ \(Format.rate($0.s.network.rxPerSec))" },
+                detail: { "↑ \(Format.rate($0.s.network.txPerSec))" },
+                tint: { _ in Theme.info }, history: { $0.monitor.netRxHistory }, max: nil
+            ) { open(.dashboard, .monitor(.networkOverview)) }
         }
     }
 
@@ -262,14 +290,25 @@ struct MenuBarPanel: View {
         .overlay(RoundedRectangle(cornerRadius: 9).stroke(alerts > 0 ? Theme.danger.opacity(0.6) : Theme.line))
     }
 
-    private func tile(_ title: String, value: String, detail: String, tint: Color, history: [Double], max: Double?, action: @escaping () -> Void) -> some View {
+    /// The graph keeps the last minute, against `max` or, without one, its own largest value.
+    private func tile(
+        _ title: String, value: @escaping LiveValue<String>, detail: @escaping LiveValue<String>,
+        tint: @escaping LiveValue<Color>, history: @escaping LiveValue<[Double]>, max: Double?,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title.uppercased()).font(Type.mono(9)).tracking(0.8).foregroundStyle(Theme.muted)
-                Text(value).font(Type.mono(15, weight: .semibold)).foregroundStyle(Theme.ink).lineLimit(1).minimumScaleFactor(0.7)
-                    .contentTransition(.numericText())
-                Text(detail).font(Type.text(10)).foregroundStyle(Theme.muted).lineLimit(1)
-                Sparkline(values: Array(history.suffix(60)), tint: tint, maxValue: max).frame(height: 22)
+                LiveText(.mono(15, weight: .semibold), fit: .shrink(0.7), label: title, text: value)
+                LiveText(.text(10), color: { _ in Theme.muted }, text: detail)
+                LiveSlot(content: .draw { rect, source, canvas in
+                    let values = Array(history(source).suffix(60))
+                    canvas.plot(
+                        values, in: rect, slots: values.count, peak: max ?? (values.max() ?? 1), color: tint(source),
+                        lineWidth: 1.2, fillTop: 0.15, fillBottom: 0.15
+                    )
+                })
+                .frame(height: 22)
             }
             .padding(9)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -278,25 +317,48 @@ struct MenuBarPanel: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .animation(.easeOut(duration: 0.3), value: value)
     }
 
-    private func batteryRow(_ b: BatterySample) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: b.isCharging ? "battery.100.bolt" : (b.percent > 50 ? "battery.75" : (b.percent > 20 ? "battery.25" : "battery.0")))
-                .foregroundStyle(b.percent <= 20 && !b.onAC ? Theme.danger : Theme.success)
-            Text("\(b.percent)%").font(Type.mono(12, weight: .semibold)).foregroundStyle(Theme.ink)
-            Text(b.isCharging ? "charging" : (b.onAC ? "on power" : (b.minutesRemaining.map { "\($0 / 60)h \($0 % 60)m left" } ?? "on battery")))
-                .font(Type.text(11)).foregroundStyle(Theme.muted)
-            Spacer()
-            if let health = b.healthFraction {
-                Text("health \(Int((health * 100).rounded()))%\(b.cycleCount.map { " · \($0) cycles" } ?? "")").font(Type.mono(10)).foregroundStyle(Theme.muted)
+    private static let batteryNumeral = LiveFont.mono(12, weight: .semibold)
+
+    /// The icon and its colour change with the state of the battery, which
+    /// is seldom; the charge and what follows it are drawn live.
+    private var batteryRow: some View {
+        let facts = shape.facts
+        return HStack(spacing: 8) {
+            Image(systemName: facts.charging ? "battery.100.bolt" : ["battery.0", "battery.25", "battery.75"][min(2, max(0, facts.batteryBand))])
+                .foregroundStyle(facts.batteryBand == 0 && !facts.onAC ? Theme.danger : Theme.success)
+            // One slot, so that the words follow the number wherever it ends.
+            Text("0").font(Self.batteryNumeral.font).lineLimit(1).hidden()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .overlay {
+                    LiveSlot(content: .draw(label: "Battery", spoken: { $0.s.battery.map(Self.batteryWords) ?? "" }) { rect, source, canvas in
+                        guard let battery = source.s.battery else { return }
+                        canvas.run([
+                            LivePiece("\(battery.percent)%", Self.batteryNumeral, Theme.ink, gap: 8),
+                            LivePiece(Self.batteryState(battery), .text(11), Theme.muted),
+                        ], in: rect, onBaselineOf: Self.batteryNumeral)
+                    })
+                }
+            if facts.batteryHasHealth {
+                LiveText(.mono(10), color: { _ in Theme.muted }, width: .like("health 100% · 1000 cycles"), align: .trailing) { source in
+                    guard let battery = source.s.battery, let health = battery.healthFraction else { return "" }
+                    return "health \(Int((health * 100).rounded()))%\(battery.cycleCount.map { " · \($0) cycles" } ?? "")"
+                }
             }
         }
         .padding(.horizontal, 4)
     }
 
-    private func actions(_ s: MetricsSnapshot) -> some View {
+    private static func batteryState(_ b: BatterySample) -> String {
+        b.isCharging ? "charging" : (b.onAC ? "on power" : (b.minutesRemaining.map { "\($0 / 60)h \($0 % 60)m left" } ?? "on battery"))
+    }
+
+    private static func batteryWords(_ b: BatterySample) -> String {
+        "\(b.percent)%, \(batteryState(b))"
+    }
+
+    private var actions: some View {
         VStack(spacing: 6) {
             actionRow(icon: "archivebox", title: junkTitle, detail: junkDetail,
                       button: cleanup.scanState.isLoading ? "Stop" : (cleanup.recommendedBytes > 0 ? "Clean" : "Scan"),
@@ -305,8 +367,8 @@ struct MenuBarPanel: View {
                 else if cleanup.recommendedBytes > 0 { cleanJunk() }
                 else { cleanup.scan() }
             }
-            actionRow(icon: "memorychip", title: "Free up memory",
-                      detail: "\(Format.bytes(s.memory.cached)) cached · \(Format.bytes(s.memory.swapUsed)) swap",
+            actionRow(icon: "memorychip", title: "Free up memory", detail: "",
+                      liveDetail: { "\(Format.bytes($0.s.memory.cached)) cached · \(Format.bytes($0.s.memory.swapUsed)) swap" },
                       button: "Free", busy: busy == "ram") {
                 busy = "ram"
                 Task {
@@ -363,12 +425,19 @@ struct MenuBarPanel: View {
         }
     }
 
-    private func actionRow(icon: String, title: String, detail: String, button: String, busy: Bool, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+    private func actionRow(
+        icon: String, title: String, detail: String, liveDetail: LiveValue<String>? = nil,
+        button: String, busy: Bool, disabled: Bool = false, action: @escaping () -> Void
+    ) -> some View {
         HStack(spacing: 10) {
             Image(systemName: icon).frame(width: 18).foregroundStyle(Theme.accent)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(Type.text(12, weight: .semibold)).foregroundStyle(Theme.ink)
-                Text(detail).font(Type.mono(10)).foregroundStyle(Theme.muted).lineLimit(1)
+                if let liveDetail {
+                    LiveText(.mono(10), color: { _ in Theme.muted }, label: title, text: liveDetail)
+                } else {
+                    Text(detail).font(Type.mono(10)).foregroundStyle(Theme.muted).lineLimit(1)
+                }
             }
             Spacer()
             if busy {
@@ -378,35 +447,6 @@ struct MenuBarPanel: View {
             }
         }
         .padding(.vertical, 2)
-    }
-
-    private var topApps: some View {
-        let top = Array(monitor.processes.sorted { $0.cpu > $1.cpu }.prefix(3))
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("BUSIEST APPS").font(Type.mono(9)).tracking(0.8).foregroundStyle(Theme.muted)
-                Spacer()
-                Button("All") { open(.dashboard, .monitor(.processList)) }.buttonStyle(.plain).font(Type.mono(9)).foregroundStyle(Theme.accent)
-            }
-            if top.isEmpty {
-                Text("Sampling processes…").font(Type.text(11)).foregroundStyle(Theme.faint)
-            }
-            ForEach(top) { process in
-                HStack(spacing: 8) {
-                    if let bundle = NSRunningApplication(processIdentifier: process.pid)?.bundleURL?.path {
-                        AppsIcon(path: bundle, size: 16)
-                    } else {
-                        Image(systemName: "gearshape").font(.system(size: 10)).foregroundStyle(Theme.faint).frame(width: 16, height: 16)
-                    }
-                    Text(process.name).font(Type.text(11)).foregroundStyle(Theme.ink).lineLimit(1)
-                    Spacer()
-                    Text(String(format: "%.0f%%", process.cpu)).font(Type.mono(10, weight: .semibold)).foregroundStyle(process.cpu > 80 ? Theme.danger : Theme.ink)
-                    Text(Format.bytes(process.memory)).font(Type.mono(10)).foregroundStyle(Theme.muted).frame(width: 64, alignment: .trailing)
-                }
-                .contentShape(Rectangle())
-                .onTapGesture { open(.dashboard, .monitor(.processDetail(Int(process.pid)))) }
-            }
-        }
     }
 
     private var settingsCard: some View {
@@ -483,10 +523,10 @@ struct MenuBarPanel: View {
 
     // MARK: Helpers
 
-    private func free(_ s: MetricsSnapshot) -> Int64 { s.disk.availableImportant > 0 ? s.disk.availableImportant : s.disk.available }
-    private func percent(_ v: Double) -> String { "\(Int((v * 100).rounded()))%" }
-    private func tint(_ v: Double) -> Color { v > 0.85 ? Theme.danger : (v > 0.65 ? Theme.warning : Theme.success) }
-    private func health(_ score: Int) -> Color { score >= 75 ? Theme.success : (score >= 50 ? Theme.warning : Theme.danger) }
+    private static func free(_ s: MetricsSnapshot) -> Int64 { s.disk.availableImportant > 0 ? s.disk.availableImportant : s.disk.available }
+    private static func percent(_ v: Double) -> String { "\(Int((v * 100).rounded()))%" }
+    private static func tint(_ v: Double) -> Color { v > 0.85 ? Theme.danger : (v > 0.65 ? Theme.warning : Theme.success) }
+    private static func health(_ score: Int) -> Color { score >= 75 ? Theme.success : (score >= 50 ? Theme.warning : Theme.danger) }
 
     private func open(_ section: AppSection, _ route: Route?) {
         Navigator.shared.go(section, route)
@@ -506,6 +546,78 @@ struct MenuBarPanel: View {
         } else {
             WindowOpener.action?(id: "main")
         }
+    }
+}
+
+/// The three busiest processes in the menu bar panel.
+///
+/// Taken from the monitor's process list each time there is a new one, and
+/// asked for at the pace of a summary: the list costs a run of `ps`, and
+/// three rows do not need one every three seconds.
+struct MenuBarBusiestApps: View {
+    struct Row: Identifiable, Equatable {
+        var pid: Int32
+        var name: String
+        var cpu: Double
+        var memory: Int64
+        /// The app the process belongs to, for its icon.
+        var bundle: String?
+        var id: Int32 { pid }
+    }
+
+    let showAll: () -> Void
+    let show: (Int32) -> Void
+    @State private var rows: [Row] = []
+
+    /// The `count` busiest of `list`, busiest first; equally busy ones in the order of their pids.
+    nonisolated static func busiest(_ list: [ProcessSample], count: Int = 3) -> [ProcessSample] {
+        Array(list.sorted { ($0.cpu, $1.pid) > ($1.cpu, $0.pid) }.prefix(count))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("BUSIEST APPS").font(Type.mono(9)).tracking(0.8).foregroundStyle(Theme.muted)
+                Spacer()
+                Button("All", action: showAll).buttonStyle(.plain).font(Type.mono(9)).foregroundStyle(Theme.accent)
+            }
+            if rows.isEmpty {
+                Text("Sampling processes…").font(Type.text(11)).foregroundStyle(Theme.faint)
+            }
+            ForEach(rows) { row in
+                HStack(spacing: 8) {
+                    if let bundle = row.bundle {
+                        AppsIcon(path: bundle, size: 16)
+                    } else {
+                        Image(systemName: "gearshape").font(.system(size: 10)).foregroundStyle(Theme.faint).frame(width: 16, height: 16)
+                    }
+                    Text(row.name).font(Type.text(11)).foregroundStyle(Theme.ink).lineLimit(1)
+                    Spacer()
+                    Text(String(format: "%.0f%%", row.cpu)).font(Type.mono(10, weight: .semibold)).foregroundStyle(row.cpu > 80 ? Theme.danger : Theme.ink)
+                    Text(Format.bytes(row.memory)).font(Type.mono(10)).foregroundStyle(Theme.muted).frame(width: 64, alignment: .trailing)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { show(row.pid) }
+            }
+        }
+        // Reading the summary is what asks the monitor for the next list.
+        .onAppear { take(SystemMonitor.shared.processSummary) }
+        .onReceive(SystemMonitor.shared.processUpdates) { list in
+            take(list)
+            _ = SystemMonitor.shared.processSummary
+        }
+    }
+
+    private func take(_ list: [ProcessSample]) {
+        let known = Dictionary(rows.map { ($0.pid, $0.bundle) }, uniquingKeysWith: { first, _ in first })
+        let next = Self.busiest(list).map { process in
+            Row(
+                pid: process.pid, name: process.name, cpu: process.cpu, memory: process.memory,
+                // Looked up once for a process, not with every list.
+                bundle: known[process.pid] ?? NSRunningApplication(processIdentifier: process.pid)?.bundleURL?.path
+            )
+        }
+        if next != rows { rows = next }
     }
 }
 

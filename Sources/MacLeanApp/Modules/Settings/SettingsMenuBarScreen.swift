@@ -92,7 +92,7 @@ struct SettingsMenuBarScreen: View {
             }
 
             NavRow(icon: "waveform.path.ecg", title: "Refresh interval", subtitle: "How often live numbers update (shared with the whole app)", value: SettingsMonitoringScreen.label(shape.intervalSeconds), route: .settings(.monitoring))
-            Text("The number next to the menu bar icon refreshes every \(Int(MenuBarReadout.shared.refreshSeconds)) s. macOS redraws it once for every Space and display, so a faster number would cost far more CPU than it is worth.")
+            Text("The number next to the menu bar icon moves when it has changed by enough to notice (5 points of CPU or memory, 2% of the free space), at most every \(Int(MenuBarReadout.shared.refreshSeconds)) s; a smaller change is shown after \(Int(MenuBarReadout.settleSeconds / 60)) minutes. macOS redraws the item once for every Space and display, so a number that followed every sample would cost more CPU than the rest of MacLean.")
                 .font(Type.text(11)).foregroundStyle(Theme.muted)
             Text("The realtime protection agent is a separate background process managed by macOS; it keeps watching even when MacLean is quit.")
                 .font(Type.text(11)).foregroundStyle(Theme.muted)

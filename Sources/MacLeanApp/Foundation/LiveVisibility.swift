@@ -101,7 +101,27 @@ final class LiveVisibility {
         // bar copies, which set the pace of the number shown there.
         let seen = observed()
         let next = forced ?? seen
-        if next != demandChanges.value { demandChanges.send(next) }
+        let before = demandChanges.value
+        if next != before { demandChanges.send(next) }
+        if before.showsWindow, !next.showsWindow { trimMemorySoon() }
+    }
+
+    private var trim: DispatchWorkItem?
+
+    /// The last window has gone. Much of what it used is free again but still
+    /// held by the allocator (some 15 MB after a look at the dashboard), and
+    /// MacLean may now sit in the menu bar for days: hand it back, once the
+    /// window has had time to finish closing.
+    private func trimMemorySoon() {
+        trim?.cancel()
+        let work = DispatchWorkItem {
+            MainActor.assumeIsolated {
+                guard !LiveVisibility.shared.demand.showsWindow else { return }
+                malloc_zone_pressure_relief(nil, 0)
+            }
+        }
+        trim = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
     }
 
     /// What the windows say, ignoring `forced`.
@@ -129,18 +149,37 @@ final class LiveVisibility {
     }
 }
 
-/// The number next to the menu bar icon.
+/// What the menu bar item shows: its icon, the number beside it, how many
+/// threats were found and whether an update is waiting.
 ///
 /// macOS keeps a copy of every menu bar item for each Space and display, and
-/// redraws all of them whenever the item changes: measured at 20 to 60 ms of
-/// CPU per change with nine copies, for a plain AppKit item as much as for
-/// this SwiftUI one. A number that moved every second therefore cost more
-/// than the rest of the app put together. So the item observes this object
-/// instead of the whole monitor, is redrawn only when its own text changes,
-/// and no more often than `refreshSeconds`.
+/// redraws all of them whenever the item changes: measured at some 55 ms of
+/// CPU per change with nine copies, half of it SwiftUI working the item out
+/// again for each copy. With no window open that is all MacLean spends, so
+/// the item is given as little reason to change as can be:
+///
+/// - it observes this object and nothing else, and this object announces
+///   only what is seen to change. (It used to observe the protection client,
+///   which announced every answer from its agent: the item was redrawn every
+///   twenty seconds even as a bare icon.)
+/// - the number moves when it has changed by enough to tell at a glance
+///   (`isNoticeable`), no more often than `refreshSeconds`; a smaller change
+///   waits for `settleSeconds`. A number that followed every sample cost
+///   more than the rest of the app put together.
 @MainActor
 final class MenuBarReadout: ObservableObject {
     static let shared = MenuBarReadout()
+
+    struct Shown: Equatable {
+        var style = MenuBarSettings.LabelStyle.icon
+        /// The number as it is written; empty when the item is only an icon.
+        var text = ""
+        var alerts = 0
+        var updateAvailable = false
+    }
+
+    /// The item is redrawn when this changes, and at no other time.
+    @Published private(set) var shown = Shown()
 
     /// One second per copy macOS keeps, within 3 to 10 seconds: the usual one
     /// or two menu bars get a brisk number, a Mac with many Spaces a calmer
@@ -153,11 +192,14 @@ final class MenuBarReadout: ObservableObject {
         Self.refreshSeconds(copies: LiveVisibility.shared.menuBarCopies)
     }
 
-    /// The sample the menu bar item is drawn from.
-    @Published private(set) var snapshot = MetricsSnapshot()
+    /// How long a change too small to tell at a glance waits to be shown.
+    nonisolated static let settleSeconds: TimeInterval = 300
 
-    private var shown: String?
+    /// The reading the number is taken from, and what the next one is
+    /// compared with. Nil until there has been a reading to show.
+    private var shownValue: Double?
     private var shownAt: TimeInterval = -.infinity
+    private var watches: Set<AnyCancellable> = []
 
     nonisolated static func text(_ style: MenuBarSettings.LabelStyle, _ s: MetricsSnapshot) -> String {
         switch style {
@@ -168,14 +210,85 @@ final class MenuBarReadout: ObservableObject {
         }
     }
 
-    func offer(_ s: MetricsSnapshot) {
-        let text = Self.text(MenuBarSettings.shared.labelStyle, s)
-        guard text != shown else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        // A tenth of slack: samples never land exactly on the second.
-        if now - shownAt < refreshSeconds - 0.1 { return }
-        shown = text
-        shownAt = now
-        snapshot = s
+    /// The reading behind the number: per cent for CPU and memory, bytes of free space.
+    nonisolated static func value(_ style: MenuBarSettings.LabelStyle, _ s: MetricsSnapshot) -> Double {
+        switch style {
+        case .icon: return 0
+        case .cpu: return s.cpu.total * 100
+        case .memory: return s.memory.usedFraction * 100
+        case .free: return Double(s.disk.availableImportant > 0 ? s.disk.availableImportant : s.disk.available)
+        }
+    }
+
+    /// Whether a reading differs from the one shown by enough to tell at a
+    /// glance: five points of CPU or memory, a fiftieth of the free space.
+    nonisolated static func isNoticeable(_ style: MenuBarSettings.LabelStyle, from shown: Double, to value: Double) -> Bool {
+        switch style {
+        case .icon: return false
+        case .cpu, .memory: return abs(value - shown) >= 5
+        case .free: return abs(value - shown) >= max(abs(shown), abs(value)) * 0.02
+        }
+    }
+
+    /// Whether a number that reads differently is redrawn `elapsed` seconds
+    /// after it last was. A tenth of slack: samples never land on the second.
+    nonisolated static func redraws(noticeable: Bool, after elapsed: TimeInterval, pace: TimeInterval) -> Bool {
+        elapsed >= pace - 0.1 && (noticeable || elapsed >= settleSeconds - 0.1)
+    }
+
+    /// Follows the choice of number, the protection agent's alerts and the
+    /// updater. Left to whoever shows the item, so that taking a sample does
+    /// not bring those up.
+    func attached() -> MenuBarReadout {
+        guard watches.isEmpty else { return self }
+        MenuBarSettings.shared.$labelStyle
+            .sink { [weak self] style in MainActor.assumeIsolated { self?.restyle(style) } }
+            .store(in: &watches)
+        ProtectionStore.shared.monitor.$status
+            .map { $0?.alertCount ?? 0 }
+            .removeDuplicates()
+            .sink { [weak self] count in MainActor.assumeIsolated { self?.change { $0.alerts = count } } }
+            .store(in: &watches)
+        Updater.shared.$release
+            .map { $0.map { Updater.isNewer($0.version, than: Updater.currentVersion) } ?? false }
+            .removeDuplicates()
+            .sink { [weak self] waiting in MainActor.assumeIsolated { self?.change { $0.updateAvailable = waiting } } }
+            .store(in: &watches)
+        return self
+    }
+
+    /// A sample, taken at `now`: redraws the number if it should be.
+    func offer(_ s: MetricsSnapshot, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        let style = MenuBarSettings.shared.labelStyle
+        guard style == shown.style else { return show(style, s, at: now) }
+        let text = Self.text(style, s)
+        guard text != shown.text else { return }
+        if let shownValue {
+            let noticeable = Self.isNoticeable(style, from: shownValue, to: Self.value(style, s))
+            guard Self.redraws(noticeable: noticeable, after: now - shownAt, pace: refreshSeconds) else { return }
+        }
+        show(style, s, at: now)
+    }
+
+    private func restyle(_ style: MenuBarSettings.LabelStyle) {
+        show(style, SystemMonitor.shared.latest, at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    private func show(_ style: MenuBarSettings.LabelStyle, _ s: MetricsSnapshot, at now: TimeInterval) {
+        // Before the first sample there is nothing to compare the next one
+        // with. Only a sample counts the processes.
+        let read = s.processCount > 0
+        shownValue = read ? Self.value(style, s) : nil
+        shownAt = read ? now : -.infinity
+        change {
+            $0.style = style
+            $0.text = Self.text(style, s)
+        }
+    }
+
+    private func change(_ body: (inout Shown) -> Void) {
+        var next = shown
+        body(&next)
+        if next != shown { shown = next }
     }
 }

@@ -31,6 +31,10 @@ final class LiveShape: ObservableObject {
         /// The battery reports its design and full-charge capacities.
         var batteryHasCapacity = false
         var batteryHasTemperature = false
+        /// The battery reports how much of its design capacity it still holds.
+        var batteryHasHealth = false
+        /// 0 up to a fifth full, 1 up to half, 2 above: the icons it is shown with.
+        var batteryBand = 2
         var memoryTotal: Int64 = 0
         var diskTotal: Int64 = 0
         /// The network interfaces with traffic, in the order they are reported.
@@ -47,6 +51,8 @@ final class LiveShape: ObservableObject {
             onAC = s.battery?.onAC ?? false
             batteryHasCapacity = s.battery?.designCapacity != nil && s.battery?.maxCapacity != nil
             batteryHasTemperature = s.battery?.temperatureC != nil
+            batteryHasHealth = s.battery?.healthFraction != nil
+            batteryBand = s.battery.map { $0.percent > 50 ? 2 : ($0.percent > 20 ? 1 : 0) } ?? 2
             memoryTotal = s.memory.total
             diskTotal = s.disk.total
             interfaces = s.network.interfaces.map(\.name)
