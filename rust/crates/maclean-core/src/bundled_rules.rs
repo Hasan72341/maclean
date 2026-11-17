@@ -9,8 +9,9 @@ const RULE_DIR: &str = "rules/signature-base-macos";
 ///
 /// `MACLEAN_RESOURCES` points at a `Resources` directory during development.
 /// Otherwise the search mirrors the packaged layouts: next to the executable,
-/// `../Resources` (a `.app` bundle's Contents/Resources), and the SwiftPM
-/// `maclean_MacLeanCore.bundle` forms inside those directories.
+/// `../Resources` (a `.app` bundle's Contents/Resources), the SwiftPM
+/// `maclean_MacLeanCore.bundle` forms inside those directories, and last the
+/// source tree a development build sits in.
 pub fn resource_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Ok(value) = env::var("MACLEAN_RESOURCES") {
@@ -26,6 +27,9 @@ pub fn resource_roots() -> Vec<PathBuf> {
         roots.push(directory.clone());
         roots.push(directory.join("../Resources"));
         roots.push(directory.join("../../Resources"));
+        // A build in the source tree (rust/target/<profile>/): the tree's own
+        // resources.
+        roots.push(directory.join("../../../Sources/MacLeanCore/Resources"));
     }
     roots
 }

@@ -17,14 +17,16 @@ struct ProtectionQuarantineScreen: View {
         let list = query.isEmpty ? all : all.filter {
             $0.record.originalPath.localizedCaseInsensitiveContains(query) || $0.record.reason.localizedCaseInsensitiveContains(query)
         }
-        ScreenScaffold("Quarantine", subtitle: Format.abbreviated(QuarantineManager.root.path)) {
+        ScreenScaffold("Quarantine", subtitle: store.quarantineRoot.map { Format.abbreviated($0) } ?? "Items moved out of harm's way") {
             HStack(spacing: 8) {
                 RefreshLine(state: store.quarantineState) { Task { await store.loadQuarantine() } }
                 Button("Open Folder") {
-                    try? FileManager.default.createDirectory(at: QuarantineManager.root, withIntermediateDirectories: true)
-                    EngineActions.open(QuarantineManager.root.path)
+                    guard let root = store.quarantineRoot else { return }
+                    try? FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+                    EngineActions.open(root)
                 }
                 .buttonStyle(EditorialButtonStyle(kind: .ghost))
+                .disabled(store.quarantineRoot == nil)
             }
         } content: {
             TileGrid {
@@ -532,7 +534,7 @@ struct ProtectionCorpusScreen: View {
                 KeyValueRow(key: "ETag", value: status?.meta?.etag ?? "—", mono: true)
                 KeyValueRow(key: "Last-Modified", value: status?.meta?.lastModified ?? "—")
                 KeyValueRow(key: "SHA-256", value: status?.meta?.sha256 ?? "—", mono: true)
-                KeyValueRow(key: "Cache lifetime", value: Format.duration(CorpusFetcher.cacheLifetime))
+                KeyValueRow(key: "Cache lifetime", value: status.map { Format.duration($0.cacheLifetime) } ?? "—")
                 HStack {
                     if let path = status?.cachePath, status?.cached == true {
                         Button("Reveal Cache") { EngineActions.reveal(path) }.buttonStyle(EditorialButtonStyle(kind: .secondary))

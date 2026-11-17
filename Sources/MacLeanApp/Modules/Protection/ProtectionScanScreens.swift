@@ -92,14 +92,14 @@ struct ProtectionProfilesScreen: View {
         ScreenScaffold("Scan Profiles", subtitle: "Six engine configurations, from seconds to exhaustive") {
             TileGrid {
                 StatTile(label: "Profiles", value: "\(ProtectionProfile.all.count)", icon: "slider.horizontal.3")
-                StatTile(label: "Detectors", value: "\(ScanOption.all.names.count)", detail: "available in the engine", icon: "sensor")
+                StatTile(label: "Detectors", value: "\(EngineProtection.detectors().count)", detail: "available in the engine", icon: "sensor")
                 StatTile(label: "Selected", value: ProtectionProfile.find(store.selectedProfile)?.title ?? "—", icon: "checkmark.circle")
                 StatTile(label: "Last profile", value: store.reportProfile.flatMap { ProtectionProfile.find($0)?.title } ?? "—", icon: "clock")
             }
             Card("Detector coverage") {
                 ForEach(ProtectionProfile.all) { profile in
                     let config = profile.configuration(paths: store.folderPaths)
-                    BarRow(label: profile.title, value: Double(config.scanOption.names.count), total: Double(ScanOption.all.names.count),
+                    BarRow(label: profile.title, value: Double(config.scanOption.names.count), total: Double(EngineProtection.detectors().count),
                            valueText: "\(config.scanOption.names.count) detectors · depth \(config.maxEnumerationDepth < 0 ? "∞" : String(config.maxEnumerationDepth))")
                 }
             }
@@ -134,7 +134,7 @@ struct ProtectionProfileDetailScreen: View {
             } content: {
                 TileGrid {
                     StatTile(label: "Mode", value: config.scanMode.title, detail: "engine mode \(config.scanMode.rawValue)", icon: profile.icon)
-                    StatTile(label: "Detectors", value: "\(enabled.count)", unit: "/ \(ScanOption.all.names.count)", icon: "sensor")
+                    StatTile(label: "Detectors", value: "\(enabled.count)", unit: "/ \(EngineProtection.detectors().count)", icon: "sensor")
                     StatTile(label: "Depth", value: config.maxEnumerationDepth < 0 ? "Unlimited" : "\(config.maxEnumerationDepth)", detail: "folder enumeration", icon: "arrow.down.to.line")
                     StatTile(label: "Archives", value: config.isArchiveScanEnabled ? "On" : "Off",
                              detail: "nesting \(config.maxArchiveNestingDepth)", icon: "doc.zipper")
@@ -144,7 +144,7 @@ struct ProtectionProfileDetailScreen: View {
                     Text(profile.detail).font(Type.text(12)).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true)
                 }
                 Card("Detectors", trailing: "\(enabled.count) enabled") {
-                    ForEach(ScanOption.all.names, id: \.self) { name in
+                    ForEach(EngineProtection.detectors(), id: \.self) { name in
                         HStack {
                             Image(systemName: enabled.contains(name) ? "checkmark.circle.fill" : "circle")
                                 .foregroundStyle(enabled.contains(name) ? Theme.success : Theme.faint)

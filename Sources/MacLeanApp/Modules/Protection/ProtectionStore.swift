@@ -13,16 +13,9 @@ struct ProtectionProfile: Identifiable, Hashable, Sendable {
     let detail: String
     let needsPaths: Bool
 
+    /// What the engine runs this profile with.
     func configuration(paths: [String]) -> ScanConfiguration {
-        let urls = paths.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
-        switch id {
-        case "fast": return .fast()
-        case "default": return .standard()
-        case "smart": return .smart()
-        case "protected-dirs": return .protectedWithDirectories(urls)
-        case "paranoid": return .paranoid()
-        default: return .protectedScan()
-        }
+        EngineProtection.configuration(profile: id, paths: paths)
     }
 
     static let all: [ProtectionProfile] = [
@@ -113,12 +106,14 @@ struct ProtectionCorpusStatus: Sendable {
     let cachePath: String?
     let cached: Bool
     let cacheBytes: Int64
+    /// How long a downloaded copy counts as fresh.
+    let cacheLifetime: TimeInterval
     let meta: ProtectionCorpusMeta?
     let info: CorpusInfo?
     let infoError: String?
 
     var age: TimeInterval? { meta.map { Date().timeIntervalSince($0.downloadedAt) } }
-    var isFresh: Bool { (age ?? .infinity) < CorpusFetcher.cacheLifetime }
+    var isFresh: Bool { (age ?? .infinity) < cacheLifetime }
 }
 
 struct ProtectionAdminResult: Sendable {
@@ -215,6 +210,8 @@ final class ProtectionStore: ObservableObject {
     // Quarantine
     @Published private(set) var quarantine: [ProtectionQuarantineEntry] = []
     @Published private(set) var quarantineState: LoadState = .idle
+    /// Where the engine keeps quarantined items, once it has been asked.
+    @Published private(set) var quarantineRoot: String?
 
     // Rules + corpus
     @Published private(set) var ruleFiles: [ProtectionRuleFile] = []
@@ -318,14 +315,7 @@ final class ProtectionStore: ObservableObject {
             scanState = .failed("Add at least one folder for the \(profile.title) profile.")
             return
         }
-        let paths = folderPaths
-        var configuration = profile.configuration(paths: paths)
-        let extra = paths.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
-        if !extra.isEmpty {
-            configuration.scanOption.insert(.diskURLs)
-            configuration.diskScanURLs = extra.map(\.path)
-        }
-        let config = configuration
+        let paths = folderPaths.map { ($0 as NSString).expandingTildeInPath }
         let source: String? = useCorpus && !corpusSource.trimmingCharacters(in: .whitespaces).isEmpty
             ? corpusSource.trimmingCharacters(in: .whitespaces) : nil
         let yara: Bool? = source == nil ? nil : corpusYara
@@ -337,20 +327,13 @@ final class ProtectionStore: ObservableObject {
 
         Task {
             do {
-                let result = try await engine(priority: .userInitiated) { () throws -> ProtectionReport in
-                    var corpus: PantherCorpus?
-                    if let source {
-                        let resolved = try CorpusFetcher.resolve(source)
-                        corpus = try PantherCorpus(path: resolved.path, includeExtended: config.extendedRulesUsageEnabled)
-                    }
-                    let rules = bundled ? BundledRules.directory() : nil
-                    return ProtectionScanner(configuration: config).scan(
-                        extraPaths: extra,
-                        yaraRules: rules,
-                        corpus: corpus,
-                        corpusYara: yara
-                    )
-                }
+                let result = try await EngineProtection.scan(
+                    profile: profile.id,
+                    paths: paths,
+                    corpus: source,
+                    corpusYara: yara,
+                    bundledRules: bundled
+                )
                 let finished = Date()
                 report = result
                 reportDate = finished
@@ -389,29 +372,24 @@ final class ProtectionStore: ObservableObject {
 
     func loadQuarantine() async {
         quarantineState = .loading("Reading quarantine…")
-        let entries = await engine { () -> [ProtectionQuarantineEntry] in
-            let fm = FileManager.default
-            return QuarantineManager.records().map { record in
-                let present = fm.fileExists(atPath: record.quarantinedPath)
-                let bytes = present ? FileSizer.measure(URL(fileURLWithPath: record.quarantinedPath)).bytes : 0
-                return ProtectionQuarantineEntry(
-                    record: record,
-                    bytes: bytes,
-                    present: present,
-                    originalOccupied: fm.fileExists(atPath: record.originalPath)
-                )
+        do {
+            let listed = try await EngineProtection.quarantine()
+            quarantineRoot = listed.root
+            quarantine = listed.entries.map {
+                ProtectionQuarantineEntry(record: $0.record, bytes: $0.bytes, present: $0.present, originalOccupied: $0.originalOccupied)
             }
+            quarantineState = .loaded(Date())
+        } catch {
+            quarantineState = .failed(error.localizedDescription)
         }
-        quarantine = entries
-        quarantineState = .loaded(Date())
     }
 
     func quarantineEntry(_ id: String) -> ProtectionQuarantineEntry? { quarantine.first { $0.id == id } }
 
-    /// Quarantines a path through QuarantineManager (validated against home and /Applications).
+    /// Quarantines a path; the engine takes only what is in home or /Applications.
     func quarantinePath(_ path: String, reason: String, findingID: String? = nil) async -> String? {
         do {
-            let record = try await engine { try QuarantineManager.quarantine(path: path, reason: reason) }
+            let record = try await EngineProtection.quarantine(path: path, reason: reason)
             var summary = RemovalSummary()
             summary.removed = 1
             ActivityLog.shared.record("Protection", "Quarantined \(URL(fileURLWithPath: path).lastPathComponent)", summary, detail: record.quarantinedPath)
@@ -426,26 +404,11 @@ final class ProtectionStore: ObservableObject {
 
     func restore(_ entry: ProtectionQuarantineEntry) async -> String? {
         let record = entry.record
-        let root = QuarantineManager.root.standardizedFileURL.path
-        let result = await engine { () -> String? in
-            let fm = FileManager.default
-            let quarantined = URL(fileURLWithPath: record.quarantinedPath).standardizedFileURL
-            let container = quarantined.deletingLastPathComponent()
-            guard container.deletingLastPathComponent().path == root else { return "record is outside the quarantine folder" }
-            guard fm.fileExists(atPath: quarantined.path) else { return "quarantined file is missing" }
-            guard !fm.fileExists(atPath: record.originalPath) else { return "a file already exists at the original location" }
-            let home = fm.homeDirectoryForCurrentUser.path
-            guard record.originalPath.hasPrefix(home + "/") || record.originalPath.hasPrefix("/Applications/") else {
-                return "original location is outside home and /Applications"
-            }
-            do {
-                try fm.createDirectory(at: URL(fileURLWithPath: record.originalPath).deletingLastPathComponent(), withIntermediateDirectories: true)
-                try fm.moveItem(atPath: quarantined.path, toPath: record.originalPath)
-                try? fm.removeItem(at: container)
-                return nil
-            } catch {
-                return error.localizedDescription
-            }
+        var result: String?
+        do {
+            try await EngineProtection.restore(id: record.id.uuidString)
+        } catch {
+            result = error.localizedDescription
         }
         var summary = RemovalSummary()
         if let result {
@@ -459,27 +422,15 @@ final class ProtectionStore: ObservableObject {
     }
 
     func deleteQuarantined(_ entries: [ProtectionQuarantineEntry]) async -> RemovalSummary {
-        let records = entries.map { ($0.record, $0.bytes) }
-        let root = QuarantineManager.root.standardizedFileURL.path
-        let summary = await engine { () -> RemovalSummary in
-            var summary = RemovalSummary()
-            let fm = FileManager.default
-            for (record, bytes) in records {
-                let container = URL(fileURLWithPath: record.quarantinedPath).standardizedFileURL.deletingLastPathComponent()
-                guard container.deletingLastPathComponent().path == root,
-                      container.lastPathComponent == record.id.uuidString else {
-                    summary.failures.append((record.quarantinedPath, "outside the quarantine folder"))
-                    continue
-                }
-                do {
-                    try fm.removeItem(at: container)
-                    summary.removed += 1
-                    summary.bytes += bytes
-                } catch {
-                    summary.failures.append((record.quarantinedPath, error.localizedDescription))
-                }
-            }
-            return summary
+        var summary: RemovalSummary
+        do {
+            summary = try await EngineProtection.deleteQuarantined(ids: entries.map(\.id))
+            // The engine names what it could not delete by its record.
+            let paths = Dictionary(entries.map { ($0.id.lowercased(), $0.record.quarantinedPath) }, uniquingKeysWith: { a, _ in a })
+            summary.failures = summary.failures.map { (paths[$0.0.lowercased()] ?? $0.0, $0.1) }
+        } catch {
+            summary = RemovalSummary()
+            summary.failures = entries.map { ($0.record.quarantinedPath, error.localizedDescription) }
         }
         ActivityLog.shared.record("Protection", "Deleted quarantined items", summary)
         await loadQuarantine()
@@ -490,30 +441,18 @@ final class ProtectionStore: ObservableObject {
 
     func loadRules() async {
         rulesState = .loading("Reading bundled YARA rules…")
-        let (dir, files) = await engine { () -> (String?, [ProtectionRuleFile]) in
-            guard let directory = BundledRules.directory() else { return (nil, []) }
-            let regex = try? NSRegularExpression(pattern: #"(?m)^\s*(?:(?:private|global)\s+)*rule\s+([A-Za-z0-9_]+)"#)
-            let files = YaraScanner.ruleFiles(at: directory).map { url -> ProtectionRuleFile in
-                let text = (try? String(contentsOf: url, encoding: .utf8)) ?? (try? String(contentsOf: url, encoding: .isoLatin1)) ?? ""
-                let range = NSRange(text.startIndex..., in: text)
-                let names = regex?.matches(in: text, range: range).compactMap { match -> String? in
-                    guard let r = Range(match.range(at: 1), in: text) else { return nil }
-                    return String(text[r])
-                } ?? []
-                let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-                return ProtectionRuleFile(
-                    name: url.lastPathComponent,
-                    path: url.path,
-                    bytes: Int64(values?.fileSize ?? 0),
-                    modified: values?.contentModificationDate,
-                    rules: names
-                )
+        do {
+            let listed = try await EngineProtection.ruleFiles()
+            rulesDirectory = listed.directory
+            ruleFiles = listed.files.map {
+                ProtectionRuleFile(name: $0.name, path: $0.path, bytes: $0.bytes, modified: $0.modified, rules: $0.rules)
             }
-            return (directory.path, files)
+            rulesState = listed.directory == nil ? .failed("Bundled rules were not found in the app bundle.") : .loaded(Date())
+        } catch {
+            rulesDirectory = nil
+            ruleFiles = []
+            rulesState = .failed(error.localizedDescription)
         }
-        rulesDirectory = dir
-        ruleFiles = files
-        rulesState = dir == nil ? .failed("Bundled rules were not found in the app bundle.") : .loaded(Date())
     }
 
     // MARK: Corpus
@@ -521,42 +460,21 @@ final class ProtectionStore: ObservableObject {
     func loadCorpus(refresh: Bool = false) async {
         let source = corpusSource.trimmingCharacters(in: .whitespaces)
         corpusState = .loading(refresh ? "Downloading corpus…" : "Reading corpus cache…")
-        let status = await engine { () -> (ProtectionCorpusStatus, String?) in
-            let fm = FileManager.default
-            let remote = CorpusFetcher.isRemote(source)
-            var fetchError: String?
-            if refresh {
-                do { _ = try CorpusFetcher.resolve(source, refresh: true) } catch { fetchError = error.localizedDescription }
+        do {
+            let status = try await EngineProtection.corpusStatus(source: source, refresh: refresh)
+            corpus = ProtectionCorpusStatus(
+                source: status.source, remote: status.remote, cachePath: status.cachePath, cached: status.cached,
+                cacheBytes: status.cacheBytes, cacheLifetime: status.cacheLifetime,
+                meta: status.meta, info: status.info, infoError: status.infoError
+            )
+            if let error = status.fetchError {
+                corpusState = .failed(error)
+            } else {
+                corpusState = .loaded(Date())
+                if refresh { ToastCenter.shared.show("Corpus refreshed") }
             }
-            let cacheURL = remote ? CorpusFetcher.cacheLocation(for: source) : URL(fileURLWithPath: (source as NSString).expandingTildeInPath)
-            var meta: ProtectionCorpusMeta?
-            if remote, let cacheURL {
-                let metaURL = cacheURL.deletingPathExtension().appendingPathExtension("json")
-                if let data = try? Data(contentsOf: metaURL) {
-                    let decoder = JSONDecoder()
-                    decoder.dateDecodingStrategy = .iso8601
-                    meta = try? decoder.decode(ProtectionCorpusMeta.self, from: data)
-                }
-            }
-            let cached = cacheURL.map { fm.fileExists(atPath: $0.path) } ?? false
-            var bytes: Int64 = 0
-            var info: CorpusInfo?
-            var infoError: String?
-            if let cacheURL, cached {
-                bytes = (try? fm.attributesOfItem(atPath: cacheURL.path)[.size] as? NSNumber)?.int64Value ?? 0
-                do { info = try PantherCorpus(path: cacheURL.path).info } catch { infoError = error.localizedDescription }
-            }
-            return (ProtectionCorpusStatus(
-                source: source, remote: remote, cachePath: cacheURL?.path, cached: cached,
-                cacheBytes: bytes, meta: meta, info: info, infoError: infoError
-            ), fetchError)
-        }
-        corpus = status.0
-        if let error = status.1 {
-            corpusState = .failed(error)
-        } else {
-            corpusState = .loaded(Date())
-            if refresh { ToastCenter.shared.show("Corpus refreshed") }
+        } catch {
+            corpusState = .failed(error.localizedDescription)
         }
     }
 
@@ -644,6 +562,17 @@ final class ProtectionStore: ObservableObject {
 
     // MARK: Deep cleaning
 
+    /// What a deep cleaner did, or why it could not run at all.
+    private static func cleaned(_ what: String, _ work: () async throws -> DeepCleanResult) async -> DeepCleanResult {
+        do {
+            return try await work()
+        } catch {
+            var result = DeepCleanResult()
+            result.failed = [DeepCleanFailure(path: what, reason: error.localizedDescription)]
+            return result
+        }
+    }
+
     func cleanMail(_ selected: [MailTrashMailbox]) async -> RemovalSummary {
         if ProtectionUI.isRunning("com.apple.mail") {
             var summary = RemovalSummary()
@@ -655,7 +584,7 @@ final class ProtectionStore: ObservableObject {
         defer { busy = false }
         let before = selected.reduce(Int64(0)) { $0 + $1.bytes }
         let report = MailTrashReport(mailboxes: selected, totalBytes: before, error: nil)
-        let result = await engine { DeepCleaner.cleanMailTrash(report: report, apply: true, permanent: false) }
+        let result = await Self.cleaned("Mail") { try await EngineProtection.cleanMailTrash(report) }
         await scanMail()
         let paths = Set(selected.map(\.path))
         let after = (mail?.mailboxes ?? []).filter { paths.contains($0.path) }.reduce(Int64(0)) { $0 + $1.bytes }
@@ -682,7 +611,7 @@ final class ProtectionStore: ObservableObject {
             error: nil
         )
         let sizes = Dictionary(groups.flatMap { g in g.paths.map { (PathCanon.resolve($0), g.size) } }, uniquingKeysWith: { a, _ in a })
-        let result = await engine { DeepCleaner.cleanPhotosDuplicates(report: report, apply: true, permanent: false) }
+        let result = await Self.cleaned("Photos") { try await EngineProtection.cleanPhotoDuplicates(report) }
         let bytes = (result.movedToTrash + result.deleted).reduce(Int64(0)) { $0 + (sizes[$1] ?? 0) }
         let summary = ProtectionUI.summary(result, bytes: bytes)
         ActivityLog.shared.record("Protection", "Photos duplicates", summary, detail: "\(groups.count) groups")
@@ -700,7 +629,7 @@ final class ProtectionStore: ObservableObject {
             error: nil
         )
         let sizes = Dictionary(files.flatMap { $0.versions.map { ($0.versionPath, $0.bytes) } }, uniquingKeysWith: { a, _ in a })
-        let result = await engine { DocumentVersionCleaner.clean(report: report, apply: true) }
+        let result = await Self.cleaned("Document versions") { try await EngineProtection.cleanDocumentVersions(report) }
         let bytes = result.deleted.reduce(Int64(0)) { $0 + (sizes[$1] ?? 0) }
         let summary = ProtectionUI.summary(result, bytes: bytes)
         ActivityLog.shared.record("Protection", "Document versions", summary, detail: "\(files.count) documents")

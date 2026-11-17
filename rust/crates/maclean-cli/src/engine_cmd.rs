@@ -607,6 +607,403 @@ pub fn measure(args: &ParsedArgs) -> Result<i32, CliError> {
     Ok(0)
 }
 
+// MARK: - Protection
+
+/// One bundled YARA rule file and the rules it defines.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RuleFileWire {
+    name: String,
+    path: String,
+    bytes: i64,
+    /// The room the file takes on disk.
+    allocated: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    modified: Option<maclean_core::date::Date>,
+    rules: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RuleFilesWire {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    directory: Option<String>,
+    /// The folder the bundled rules, tools and licences sit in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resources: Option<String>,
+    files: Vec<RuleFileWire>,
+    /// The tools bundled beside the rules.
+    binaries: Vec<BinaryWire>,
+}
+
+#[derive(Serialize)]
+struct BinaryWire {
+    name: String,
+    bytes: i64,
+}
+
+/// The names of the rules a YARA source defines: `rule name`, after any
+/// `private` or `global`, at the start of a line.
+pub fn yara_rule_names(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for line in text.lines() {
+        let mut rest = line.trim_start();
+        loop {
+            let stripped = ["private", "global"].iter().find_map(|word| {
+                rest.strip_prefix(word)
+                    .filter(|tail| tail.starts_with(char::is_whitespace))
+            });
+            match stripped {
+                Some(tail) => rest = tail.trim_start(),
+                None => break,
+            }
+        }
+        let Some(tail) = rest.strip_prefix("rule") else {
+            continue;
+        };
+        if !tail.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let name: String = tail
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if !name.is_empty() {
+            names.push(name);
+        }
+    }
+    names
+}
+
+fn rule_files() -> RuleFilesWire {
+    let Some(directory) = maclean_core::bundled_rules::rules_directory() else {
+        return RuleFilesWire {
+            directory: None,
+            resources: None,
+            files: Vec::new(),
+            binaries: Vec::new(),
+        };
+    };
+    let directory = std::path::PathBuf::from(maclean_core::safety::standardized(
+        &directory.to_string_lossy(),
+    ));
+    let files = maclean_core::yara::rule_files(&directory)
+        .into_iter()
+        .map(|path| {
+            let text = std::fs::read(&path)
+                .map(|data| String::from_utf8_lossy(&data).into_owned())
+                .unwrap_or_default();
+            let size = maclean_core::file_sizer::measure(&path);
+            RuleFileWire {
+                name: path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                path: path.to_string_lossy().into_owned(),
+                bytes: std::fs::metadata(&path)
+                    .map(|meta| meta.len() as i64)
+                    .unwrap_or(size.bytes),
+                allocated: size.bytes,
+                modified: size.modified,
+                rules: yara_rule_names(&text),
+            }
+        })
+        .collect();
+    let resources = directory.parent().and_then(|parent| parent.parent());
+    let mut binaries: Vec<BinaryWire> = resources
+        .map(|resources| resources.join("bin"))
+        .and_then(|bin| std::fs::read_dir(bin).ok())
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| BinaryWire {
+                    name: entry.file_name().to_string_lossy().into_owned(),
+                    bytes: maclean_core::file_sizer::measure(&entry.path()).bytes,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    binaries.sort_by(|a, b| a.name.cmp(&b.name));
+    RuleFilesWire {
+        resources: resources.map(|path| path.to_string_lossy().into_owned()),
+        directory: Some(directory.to_string_lossy().into_owned()),
+        files,
+        binaries,
+    }
+}
+
+/// What is known about a malware corpus: where it comes from, whether a copy
+/// is on disk, and what that copy holds.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CorpusStatusWire {
+    source: String,
+    remote: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cache_path: Option<String>,
+    cached: bool,
+    cache_bytes: i64,
+    /// Seconds a downloaded copy counts as fresh.
+    cache_lifetime: i64,
+    /// What the download recorded beside the copy, as it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    meta: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    info: Option<maclean_core::panther_corpus::CorpusInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    info_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fetch_error: Option<String>,
+}
+
+fn corpus_status(source: &str, refresh: bool) -> CorpusStatusWire {
+    use maclean_core::corpus_fetcher;
+    let remote = corpus_fetcher::is_remote(source);
+    let fetch_error = if refresh {
+        corpus_fetcher::resolve(source, None, true)
+            .err()
+            .map(|error| error.to_string())
+    } else {
+        None
+    };
+    let cache = if remote {
+        corpus_fetcher::cache_location(source, None)
+    } else {
+        Some(std::path::PathBuf::from(rules::expand_tilde(source)))
+    };
+    let meta = cache
+        .as_ref()
+        .filter(|_| remote)
+        .and_then(|path| std::fs::read(path.with_extension("json")).ok())
+        .and_then(|data| serde_json::from_slice(&data).ok());
+    let cached = cache.as_ref().is_some_and(|path| path.is_file());
+    let mut status = CorpusStatusWire {
+        source: source.to_string(),
+        remote,
+        cache_path: cache
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
+        cached,
+        cache_bytes: 0,
+        cache_lifetime: corpus_fetcher::CACHE_LIFETIME,
+        meta,
+        info: None,
+        info_error: None,
+        fetch_error,
+    };
+    if let (true, Some(path)) = (cached, cache.as_ref()) {
+        status.cache_bytes = std::fs::metadata(path).map(|meta| meta.len() as i64).unwrap_or(0);
+        match maclean_core::panther_corpus::PantherCorpus::load(
+            &path.to_string_lossy(),
+            &home_directory(),
+            false,
+        ) {
+            Ok(corpus) => status.info = Some(corpus.info),
+            Err(error) => status.info_error = Some(error.to_string()),
+        }
+    }
+    status
+}
+
+/// The profiles a protection scan can run with, as the app names them.
+pub const PROFILES: [&str; 7] = [
+    "fast",
+    "default",
+    "smart",
+    "protected",
+    "protected-dirs",
+    "paranoid",
+    "paranoid-dirs",
+];
+
+/// What a scan with this profile and these extra folders runs with.
+pub fn profile_configuration(
+    profile: &str,
+    extra: &[String],
+) -> Option<maclean_core::protection_config::ScanConfiguration> {
+    use maclean_core::protection_config::{ScanConfiguration, ScanOption};
+    let mut configuration = match profile {
+        "fast" => ScanConfiguration::fast(),
+        "default" | "standard" => ScanConfiguration::standard(),
+        "smart" => ScanConfiguration::smart(),
+        "protected" => ScanConfiguration::protected_scan(),
+        "protected-dirs" => ScanConfiguration::protected_with_directories(extra),
+        "paranoid" => ScanConfiguration::paranoid(),
+        "paranoid-dirs" => ScanConfiguration::paranoid_with_directories(extra),
+        _ => return None,
+    };
+    if !extra.is_empty() {
+        configuration.scan_option.insert(ScanOption::DISK_URLS);
+        configuration.disk_scan_urls = extra.to_vec();
+    }
+    Some(configuration)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfilesWire {
+    /// Every detector the engine has, by name.
+    detectors: Vec<&'static str>,
+    profiles: std::collections::BTreeMap<&'static str, maclean_core::protection_config::ScanConfiguration>,
+}
+
+/// What the app asks about protection besides the scan itself. `None` when
+/// the arguments ask for none of it.
+pub fn protection(args: &ParsedArgs) -> Result<Option<i32>, CliError> {
+    if args.has("--configurations") {
+        let extra: Vec<String> = args
+            .values
+            .get("--path")
+            .map(|values| values.iter().map(|value| rules::expand_tilde(value)).collect())
+            .unwrap_or_default();
+        print_json(&ProfilesWire {
+            detectors: maclean_core::protection_config::ScanOption::ALL.names(),
+            profiles: PROFILES
+                .iter()
+                .filter_map(|name| Some((*name, profile_configuration(name, &extra)?)))
+                .collect(),
+        })?;
+        return Ok(Some(0));
+    }
+    if args.has("--rule-files") {
+        print_json(&rule_files())?;
+        return Ok(Some(0));
+    }
+    if let Some(source) = args.last_value("--corpus-status") {
+        print_json(&corpus_status(source, args.has("--corpus-refresh")))?;
+        return Ok(Some(0));
+    }
+    Ok(None)
+}
+
+#[derive(Serialize)]
+struct QuarantineWire {
+    root: String,
+    entries: Vec<maclean_core::quarantine::QuarantineEntry>,
+}
+
+/// The quarantine, listed and undone. `None` when the arguments name a path
+/// to quarantine instead.
+pub fn quarantine(args: &ParsedArgs) -> Result<Option<i32>, CliError> {
+    use maclean_core::quarantine;
+    if args.has("--list") {
+        print_json(&QuarantineWire {
+            root: quarantine::root().to_string_lossy().into_owned(),
+            entries: quarantine::entries(None),
+        })?;
+        return Ok(Some(0));
+    }
+    if let Some(id) = args.last_value("--restore-id") {
+        let record = quarantine::restore(id, &home_directory(), None)
+            .map_err(|reason| CliError::new(reason, 1))?;
+        print_json(&record)?;
+        return Ok(Some(0));
+    }
+    if let Some(ids) = args.last_value("--delete-ids") {
+        let mut payload = RemoveItemsPayload {
+            apply: true,
+            removed: 0,
+            bytes: 0,
+            failures: Vec::new(),
+        };
+        for id in ids.split(',').map(str::trim).filter(|id| !id.is_empty()) {
+            match quarantine::delete(id, None) {
+                Ok(bytes) => {
+                    payload.removed += 1;
+                    payload.bytes += bytes;
+                }
+                Err(reason) => payload.failures.push(FailurePayload {
+                    path: id.to_string(),
+                    reason,
+                }),
+            }
+        }
+        print_json(&payload)?;
+        return Ok(Some(0));
+    }
+    Ok(None)
+}
+
+// MARK: - Deep cleaning
+
+/// What the user picked on a deep-clean screen, as the scan reported it.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum DeepCleanRequest {
+    MailTrash {
+        report: maclean_core::mail_trash::MailTrashReport,
+        #[serde(default)]
+        permanent: bool,
+    },
+    Photos {
+        report: maclean_core::photos::PhotosDuplicateReport,
+        #[serde(default)]
+        permanent: bool,
+    },
+    DocumentVersions {
+        report: maclean_core::document_versions::DocumentVersionsReport,
+    },
+}
+
+/// Whether a folder is inside one of the places Mail keeps its mailboxes.
+pub fn is_mailbox(path: &str, home: &std::path::Path) -> bool {
+    let resolved = maclean_core::safety::resolve(path);
+    let home = maclean_core::safety::resolve(&home.to_string_lossy());
+    [
+        "Library/Mail/",
+        "Library/Containers/com.apple.mail/Data/Library/Mail/",
+    ]
+    .iter()
+    .any(|root| {
+        resolved
+            .strip_prefix(&format!("{}/{}", home, root))
+            .is_some_and(|rest| !rest.is_empty())
+    })
+}
+
+/// Cleans what a deep scan found and the user picked (stdin). Without
+/// `--apply --yes` it only says what it would remove.
+pub fn deep_clean(args: &ParsedArgs) -> Result<i32, CliError> {
+    let apply = args.has("--apply");
+    if apply && !args.has("--yes") {
+        return Err(CliError::new("--apply requires --yes", 2));
+    }
+    let input = read_stdin()?;
+    let request: DeepCleanRequest = serde_json::from_str(&input)
+        .map_err(|error| CliError::new(format!("invalid selection: {}", error), 2))?;
+    let home = home_directory();
+    let result = match request {
+        DeepCleanRequest::MailTrash {
+            mut report,
+            permanent,
+        } => {
+            // Only mailboxes Mail keeps: the list comes from outside.
+            let (kept, refused): (Vec<_>, Vec<_>) = std::mem::take(&mut report.mailboxes)
+                .into_iter()
+                .partition(|mailbox| is_mailbox(&mailbox.path, &home));
+            report.mailboxes = kept;
+            let mut result =
+                maclean_core::deep_cleaner::clean_mail_trash(&report, apply, permanent, &home);
+            result.failed.extend(refused.into_iter().map(|mailbox| {
+                maclean_core::deep_cleaner::DeepCleanFailure {
+                    path: mailbox.path,
+                    reason: "not one of Mail's mailboxes".to_string(),
+                }
+            }));
+            result
+        }
+        DeepCleanRequest::Photos { report, permanent } => {
+            maclean_core::deep_cleaner::clean_photos_duplicates(&report, apply, permanent, &home)
+        }
+        DeepCleanRequest::DocumentVersions { report } => {
+            maclean_core::document_versions::clean(&report, apply)
+        }
+    };
+    print_json(&result)?;
+    Ok(0)
+}
+
 // MARK: - Removing files
 
 /// Whether a file the user picked may be moved to the Trash: inside the home
@@ -796,6 +1193,27 @@ mod tests {
         assert!(home.join(".Trash").exists());
         assert_eq!(fs::read_dir(home.join(".Trash")).unwrap().count(), 0);
         assert!(home.join("keep").exists());
+    }
+
+    #[test]
+    fn only_folders_inside_mail_count_as_mailboxes() {
+        let home = std::path::Path::new("/Users/someone");
+        assert!(is_mailbox("/Users/someone/Library/Mail/V10/A/Trash.mbox", home));
+        assert!(is_mailbox(
+            "/Users/someone/Library/Containers/com.apple.mail/Data/Library/Mail/V2/x.mbox",
+            home
+        ));
+        assert!(!is_mailbox("/Users/someone/Library/Mail", home));
+        assert!(!is_mailbox("/Users/someone/Library/Mail/", home));
+        assert!(!is_mailbox("/Users/someone/Library/Mail/../../Documents", home));
+        assert!(!is_mailbox("/Users/someone/Documents", home));
+        assert!(!is_mailbox("/Users/other/Library/Mail/V10/A/Trash.mbox", home));
+    }
+
+    #[test]
+    fn yara_rule_names_are_read_from_the_source() {
+        let text = "import \"pe\"\nrule First {\n  condition: true\n}\n  private rule Second_2: tag { }\nglobal private rule Third\n{\n}\n// rule Commented\nrules_are_fun\nrule\tTabbed {}\nruleX {}\n";
+        assert_eq!(yara_rule_names(text), vec!["First", "Second_2", "Third", "Tabbed"]);
     }
 
     #[test]

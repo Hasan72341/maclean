@@ -198,20 +198,14 @@ final class SettingsStore: ObservableObject {
             var byCategory: [String: Int] = [:]
             for rule in rules { byCategory[rule.category.title, default: 0] += 1 }
             info.rulesByCategory = byCategory.sorted { $0.value > $1.value }.map { ($0.key, $0.value) }
-            if let dir = BundledRules.directory() {
-                info.yaraDirectory = dir.path
-                let files = YaraScanner.ruleFiles(at: dir)
-                info.yaraRuleFiles = files.map(\.path).sorted()
-                info.yaraRuleBytes = files.reduce(Int64(0)) { $0 + FileSizer.measure($1).bytes }
-                let resources = dir.deletingLastPathComponent().deletingLastPathComponent()
-                info.resourcesDirectory = resources.path
-                let bin = resources.appendingPathComponent("bin")
-                let names = (try? FileManager.default.contentsOfDirectory(atPath: bin.path)) ?? []
-                info.bundledBinaries = names.sorted().map { name in
-                    (name, FileSizer.measure(bin.appendingPathComponent(name)).bytes)
-                }
-            }
             return info
+        }
+        if let bundled = try? await EngineProtection.ruleFiles() {
+            info.yaraDirectory = bundled.directory
+            info.yaraRuleFiles = bundled.files.map(\.path).sorted()
+            info.yaraRuleBytes = bundled.files.reduce(Int64(0)) { $0 + $1.allocated }
+            info.resourcesDirectory = bundled.resources
+            info.bundledBinaries = bundled.binaries.map { ($0.name, $0.bytes) }
         }
         do {
             let output = try await CLI.run(["version"], timeout: 15)
@@ -383,14 +377,17 @@ final class SettingsStore: ObservableObject {
 
     func loadLicenses() async {
         licenseState = .loading("Locating license files…")
-        licenses = await engine { Self.findLicenses() }
+        let bundled = try? await EngineProtection.ruleFiles()
+        licenses = await engine { Self.findLicenses(rules: bundled?.directory, resources: bundled?.resources) }
         licenseState = .loaded(Date())
     }
 
-    nonisolated static func findLicenses() -> [SettingsLicenseFile] {
+    /// The licence texts shipped with the bundled rules and tools.
+    nonisolated static func findLicenses(rules: String?, resources: String?) -> [SettingsLicenseFile] {
         var candidates: [(String, URL)] = []
-        if let dir = BundledRules.directory() {
-            let resources = dir.deletingLastPathComponent().deletingLastPathComponent()
+        if let rules, let resources {
+            let dir = URL(fileURLWithPath: rules)
+            let resources = URL(fileURLWithPath: resources)
             candidates.append(("YARA-COPYING", resources.appendingPathComponent("YARA-COPYING")))
             candidates.append(("OPENSSL-COPYING", resources.appendingPathComponent("OPENSSL-COPYING")))
             candidates.append(("YARA-BUILD.txt", resources.appendingPathComponent("YARA-BUILD.txt")))

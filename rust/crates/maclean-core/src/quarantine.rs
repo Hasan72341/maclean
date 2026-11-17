@@ -145,6 +145,114 @@ pub fn quarantine(
     outcome
 }
 
+/// A quarantined item and what is on disk for it now.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuarantineEntry {
+    pub record: QuarantineRecord,
+    pub bytes: i64,
+    /// The quarantined copy is still there.
+    pub present: bool,
+    /// Something is at the original location again.
+    pub original_occupied: bool,
+}
+
+pub fn entries(root_override: Option<&Path>) -> Vec<QuarantineEntry> {
+    records(root_override)
+        .into_iter()
+        .map(|record| {
+            let quarantined = Path::new(&record.quarantined_path);
+            let present = fs::symlink_metadata(quarantined).is_ok();
+            QuarantineEntry {
+                bytes: if present {
+                    crate::file_sizer::measure(quarantined).bytes
+                } else {
+                    0
+                },
+                present,
+                original_occupied: fs::symlink_metadata(&record.original_path).is_ok(),
+                record,
+            }
+        })
+        .collect()
+}
+
+/// The folder that holds one quarantined item, if the record really is one
+/// of this quarantine's: its folder sits directly in the quarantine and is
+/// named after the record.
+fn container_of(record: &QuarantineRecord, root: &Path) -> Option<PathBuf> {
+    let quarantined = PathBuf::from(safety::standardized(&record.quarantined_path));
+    let container = quarantined.parent()?.to_path_buf();
+    let inside = container.parent()? == Path::new(&safety::standardized(&root.to_string_lossy()));
+    let named = container
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(&record.id));
+    (inside && named).then_some(container)
+}
+
+fn record_with(id: &str, root: &Path) -> Option<QuarantineRecord> {
+    records(Some(root))
+        .into_iter()
+        .find(|record| record.id.eq_ignore_ascii_case(id))
+}
+
+/// Puts a quarantined item back where it was taken from.
+pub fn restore(
+    id: &str,
+    home: &Path,
+    root_override: Option<&Path>,
+) -> Result<QuarantineRecord, String> {
+    let root = root_override.map(Path::to_path_buf).unwrap_or_else(root);
+    let Some(record) = record_with(id, &root) else {
+        return Err("no such quarantined item".to_string());
+    };
+    let Some(container) = container_of(&record, &root) else {
+        return Err("record is outside the quarantine folder".to_string());
+    };
+    let quarantined = PathBuf::from(&record.quarantined_path);
+    if fs::symlink_metadata(&quarantined).is_err() {
+        return Err("quarantined file is missing".to_string());
+    }
+    let original = PathBuf::from(&record.original_path);
+    if fs::symlink_metadata(&original).is_ok() {
+        return Err("a file already exists at the original location".to_string());
+    }
+    let allowed = [
+        format!("{}/", safety::resolve(&home.to_string_lossy())),
+        format!("{}/", home.to_string_lossy()),
+        "/Applications/".to_string(),
+    ];
+    if !allowed
+        .iter()
+        .any(|prefix| record.original_path.starts_with(prefix.as_str()))
+    {
+        return Err("original location is outside home and /Applications".to_string());
+    }
+    if let Some(parent) = original.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    if fs::rename(&quarantined, &original).is_err() {
+        // Another volume: copy, and the quarantined copy goes with its folder.
+        copy_recursive(&quarantined, &original).map_err(|error| error.to_string())?;
+    }
+    let _ = fs::remove_dir_all(&container);
+    Ok(record)
+}
+
+/// Deletes a quarantined item for good. Returns the bytes it held.
+pub fn delete(id: &str, root_override: Option<&Path>) -> Result<i64, String> {
+    let root = root_override.map(Path::to_path_buf).unwrap_or_else(root);
+    let Some(record) = record_with(id, &root) else {
+        return Err("no such quarantined item".to_string());
+    };
+    let Some(container) = container_of(&record, &root) else {
+        return Err("outside the quarantine folder".to_string());
+    };
+    let bytes = crate::file_sizer::measure(Path::new(&record.quarantined_path)).bytes;
+    fs::remove_dir_all(&container).map_err(|error| error.to_string())?;
+    Ok(bytes)
+}
+
 pub fn records(root_override: Option<&Path>) -> Vec<QuarantineRecord> {
     let directory = root_override
         .map(|value| value.to_path_buf())
@@ -185,4 +293,73 @@ pub fn records(root_override: Option<&Path>) -> Vec<QuarantineRecord> {
             .then_with(|| lhs.id.cmp(&rhs.id))
     });
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_quarantined_file_is_put_back_or_deleted_and_nothing_else_is_touched() {
+        let base = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(base.path()).unwrap().join("home");
+        let store = fs::canonicalize(base.path()).unwrap().join("quarantine");
+        fs::create_dir_all(home.join("Downloads")).unwrap();
+        fs::write(home.join("Downloads/bad.bin"), vec![7u8; 3000]).unwrap();
+        fs::write(home.join("Downloads/worse.bin"), vec![7u8; 2000]).unwrap();
+        let bad = home.join("Downloads/bad.bin").to_string_lossy().into_owned();
+        let worse = home.join("Downloads/worse.bin").to_string_lossy().into_owned();
+
+        let first = quarantine(&bad, "test", &home, Some(&store)).unwrap();
+        let second = quarantine(&worse, "test", &home, Some(&store)).unwrap();
+        let listed = entries(Some(&store));
+        assert_eq!(listed.len(), 2);
+        assert!(listed
+            .iter()
+            .all(|entry| entry.present && !entry.original_occupied && entry.bytes >= 2000));
+
+        // Something took the original place: the item stays quarantined.
+        fs::write(&bad, b"new").unwrap();
+        assert_eq!(
+            restore(&first.id, &home, Some(&store)).unwrap_err(),
+            "a file already exists at the original location"
+        );
+        fs::remove_file(&bad).unwrap();
+        restore(&first.id.to_lowercase(), &home, Some(&store)).unwrap();
+        assert_eq!(fs::read(&bad).unwrap().len(), 3000);
+        assert_eq!(entries(Some(&store)).len(), 1);
+
+        assert!(delete(&second.id, Some(&store)).unwrap() >= 2000);
+        assert!(entries(Some(&store)).is_empty());
+        assert!(!Path::new(&worse).exists());
+        assert!(delete(&second.id, Some(&store)).is_err());
+        assert!(restore("no-such-id", &home, Some(&store)).is_err());
+        assert!(store.exists());
+    }
+
+    #[test]
+    fn a_record_that_points_outside_the_quarantine_is_refused() {
+        let base = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(base.path()).unwrap();
+        let store = root.join("quarantine");
+        let victim = root.join("victim/file.bin");
+        fs::create_dir_all(victim.parent().unwrap()).unwrap();
+        fs::write(&victim, b"keep me").unwrap();
+        // A forged record: its folder is in the quarantine, its file is not.
+        let id = "11111111-2222-3333-4444-555555555555";
+        fs::create_dir_all(store.join(id)).unwrap();
+        let forged = format!(
+            r#"{{"id":"{}","date":0,"originalPath":"{}/home/x","quarantinedPath":"{}","reason":"forged"}}"#,
+            id,
+            root.display(),
+            victim.display()
+        );
+        fs::write(store.join(id).join("metadata.json"), forged).unwrap();
+        assert_eq!(
+            delete(id, Some(&store)).unwrap_err(),
+            "outside the quarantine folder"
+        );
+        assert!(restore(id, &root.join("home"), Some(&store)).is_err());
+        assert!(victim.exists());
+    }
 }

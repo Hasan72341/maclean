@@ -14,7 +14,6 @@ use maclean_core::bundled_rules;
 use maclean_core::cleaner::{CleanOptions, CleanResult, Cleaner};
 use maclean_core::corpus_fetcher;
 use maclean_core::panther_corpus::PantherCorpus;
-use maclean_core::protection_config::{ScanConfiguration, ScanOption};
 use maclean_core::protection_scanner::{ProtectionFinding, ProtectionScanner, Severity};
 use maclean_core::date::Date;
 use maclean_core::deep_cleaner::{self, DeepCleanResult};
@@ -69,7 +68,7 @@ struct ParsedArgs {
     positionals: Vec<String>,
 }
 
-const VALUE_FLAGS: [&str; 36] = [
+const VALUE_FLAGS: [&str; 39] = [
     "--cache-dir",
     "--category",
     "--mode",
@@ -106,6 +105,9 @@ const VALUE_FLAGS: [&str; 36] = [
     "--rule-disable",
     "--rule-delete",
     "--rule-roots",
+    "--corpus-status",
+    "--restore-id",
+    "--delete-ids",
 ];
 
 impl ParsedArgs {
@@ -2145,6 +2147,9 @@ fn document_versions_command(args: &ParsedArgs) -> Result<i32, CliError> {
 }
 
 fn protection_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    if let Some(code) = engine_cmd::protection(args)? {
+        return Ok(code);
+    }
     let profile = args
         .last_value("--profile")
         .unwrap_or("protected")
@@ -2164,29 +2169,15 @@ fn protection_command(args: &ParsedArgs) -> Result<i32, CliError> {
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
 
-    let mut configuration = match profile.as_str() {
-        "fast" => ScanConfiguration::fast(),
-        "default" | "standard" => ScanConfiguration::standard(),
-        "smart" => ScanConfiguration::smart(),
-        "protected" => ScanConfiguration::protected_scan(),
-        "protected-dirs" => ScanConfiguration::protected_with_directories(&extra_strings),
-        "paranoid" => ScanConfiguration::paranoid(),
-        "paranoid-dirs" => ScanConfiguration::paranoid_with_directories(&extra_strings),
-        _ => {
-            return Err(CliError::new(
-                format!(
-                    "unknown profile '{}'. Use fast, default, smart, protected, protected-dirs, paranoid, or paranoid-dirs.",
-                    profile
-                ),
-                2,
-            ))
-        }
+    let Some(configuration) = engine_cmd::profile_configuration(&profile, &extra_strings) else {
+        return Err(CliError::new(
+            format!(
+                "unknown profile '{}'. Use fast, default, smart, protected, protected-dirs, paranoid, or paranoid-dirs.",
+                profile
+            ),
+            2,
+        ));
     };
-
-    if !extra_paths.is_empty() {
-        configuration.scan_option.insert(ScanOption::DISK_URLS);
-        configuration.disk_scan_urls = extra_strings;
-    }
 
     let explicit_yara = args
         .last_value("--yara-rules")
@@ -2426,6 +2417,9 @@ fn print_finding(finding: &ProtectionFinding, home: &Path) {
 }
 
 fn quarantine_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    if let Some(code) = engine_cmd::quarantine(args)? {
+        return Ok(code);
+    }
     let Some(path) = args.positionals.first() else {
         return Err(CliError::new(
             "usage: maclean quarantine <path> [--reason <text>]",
@@ -4104,6 +4098,7 @@ fn run(raw: &[String]) -> Result<i32, CliError> {
         Some("cloud") => cloud_command(&args)?,
         Some("updates") => updates_command(&args)?,
         Some("protection") => protection_command(&args)?,
+        Some("deep-clean") => engine_cmd::deep_clean(&args)?,
         Some("status") => status_command(&args)?,
         Some("history") => history_command(&args)?,
         Some("installer") => installer_command(&args)?,
