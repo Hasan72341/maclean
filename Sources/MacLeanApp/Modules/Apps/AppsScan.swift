@@ -119,7 +119,7 @@ enum AppsScan {
         result.hasReceipt = fm.fileExists(atPath: url.appendingPathComponent("Contents/_MASReceipt/receipt").path)
         if let exe = executablePath(appPath: path) {
             result.executablePath = exe
-            result.executableBytes = FileSizer.measure(URL(fileURLWithPath: exe)).bytes
+            result.executableBytes = EngineFiles.measure(URL(fileURLWithPath: exe)).bytes
             result.architectures = architectures(executable: exe)
         }
 
@@ -172,11 +172,13 @@ enum AppsScan {
         }
 
         let contents = url.appendingPathComponent("Contents")
-        if let entries = try? fm.contentsOfDirectory(at: contents, includingPropertiesForKeys: nil) {
-            for entry in entries {
-                let size = FileSizer.measure(entry)
-                result.parts.append(AppsPart(name: entry.lastPathComponent, path: entry.path, bytes: size.bytes, files: size.files))
-                result.files += size.files
+        // The bundle's top level and its plug-in folders, measured in one call.
+        let pluginFolders = ["PlugIns", "Library/QuickLook", "Library/Spotlight", "Extensions", "XPCServices", "Helpers"]
+        let measured = EngineFiles.entries(of: [contents.path] + pluginFolders.map { contents.appendingPathComponent($0).path })
+        if let top = measured.first, top.readable {
+            for entry in top.entries {
+                result.parts.append(AppsPart(name: entry.name, path: entry.path, bytes: entry.bytes, files: entry.files))
+                result.files += entry.files
             }
             result.parts.sort { $0.bytes > $1.bytes }
         }
@@ -185,12 +187,9 @@ enum AppsScan {
                 .map { ($0 as NSString).deletingPathExtension }
                 .sorted()
         }
-        for folder in ["PlugIns", "Library/QuickLook", "Library/Spotlight", "Extensions", "XPCServices", "Helpers"] {
-            let dir = contents.appendingPathComponent(folder)
-            guard let entries = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
-            for entry in entries {
-                let size = FileSizer.measure(entry)
-                result.plugins.append(AppsPart(name: "\(folder)/\(entry.lastPathComponent)", path: entry.path, bytes: size.bytes, files: size.files))
+        for (folder, listed) in zip(pluginFolders, measured.dropFirst()) where listed.readable {
+            for entry in listed.entries {
+                result.plugins.append(AppsPart(name: "\(folder)/\(entry.name)", path: entry.path, bytes: entry.bytes, files: entry.files))
             }
         }
         result.plugins.sort { $0.bytes > $1.bytes }
@@ -218,11 +217,8 @@ enum AppsScan {
     }
 
     static func listChildren(path: String, limit: Int = 200) -> [AppsPart] {
-        let url = URL(fileURLWithPath: path)
-        guard let entries = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil) else { return [] }
-        return entries.prefix(limit).map { entry in
-            let size = FileSizer.measure(entry)
-            return AppsPart(name: entry.lastPathComponent, path: entry.path, bytes: size.bytes, files: size.files)
+        EngineFiles.entries(of: URL(fileURLWithPath: path), top: limit).entries.map { entry in
+            AppsPart(name: entry.name, path: entry.path, bytes: entry.bytes, files: entry.files)
         }.sorted { $0.bytes > $1.bytes }
     }
 
@@ -256,10 +252,11 @@ enum AppsScan {
         }
         let frozen = found
         let box = AppsBox<[AppsExtension?]>(Array(repeating: nil, count: frozen.count))
+        let sizes = EngineFiles.measure(frozen.map(\.0))
         DispatchQueue.concurrentPerform(iterations: frozen.count) { index in
             let (path, kind, isSystem) = frozen[index]
             let url = URL(fileURLWithPath: path)
-            let size = FileSizer.measure(url)
+            let size = sizes[index].size
             guard !size.isSymbolicLink else { return }
             let info = PlistReader.dictionary(at: url.appendingPathComponent("Contents/Info.plist")) ?? [:]
             let item = AppsExtension(

@@ -16,7 +16,9 @@ enum RustBackendError: LocalizedError, Sendable {
         case .launch(let message):
             return "Could not start the maclean backend: \(message)"
         case .failed(let code, let message):
-            let detail = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            // The binary names itself before what went wrong; here that is noise.
+            var detail = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            if detail.hasPrefix("maclean: ") { detail.removeFirst("maclean: ".count) }
             return detail.isEmpty ? "The maclean backend exited with status \(code)." : detail
         case .decode(let message):
             return "Could not read the maclean backend output: \(message)"
@@ -179,13 +181,66 @@ enum RustBackend {
         }
     }
 
+    /// Runs the binary and hands over its output a line at a time, as each
+    /// line arrives: for work that reports what it is doing while it does it.
+    /// Cancelling the task ends the process; the lines already handed over
+    /// stand.
+    static func lines(
+        _ arguments: [String],
+        stdin: Data? = nil,
+        timeout: TimeInterval = scanTimeout,
+        binary override: URL? = nil,
+        onLine: @escaping @Sendable (Data) -> Void
+    ) async throws {
+        let binary = try override ?? binaryPath()
+        let handle = ProcessHandle()
+        let flags = RunFlags()
+
+        _ = try await withTaskCancellationHandler {
+            try await Task.detached(priority: .userInitiated) {
+                try runSync(
+                    binary: binary,
+                    arguments: arguments,
+                    stdin: stdin,
+                    timeout: timeout,
+                    handle: handle,
+                    flags: flags,
+                    onLine: onLine
+                )
+            }.value
+        } onCancel: {
+            flags.cancel()
+            handle.terminate()
+        }
+    }
+
+    /// Runs the binary and waits for it, on the calling thread. Only for
+    /// calls that answer in milliseconds and whose answer the caller cannot
+    /// go on without, such as reading or changing the rule book.
+    static func blocking(
+        _ arguments: [String],
+        stdin: Data? = nil,
+        timeout: TimeInterval = 30,
+        binary override: URL? = nil
+    ) throws -> Data {
+        try runSync(
+            binary: try override ?? binaryPath(),
+            arguments: arguments,
+            stdin: stdin,
+            timeout: timeout,
+            handle: ProcessHandle(),
+            flags: RunFlags()
+        )
+    }
+
     private static func runSync(
         binary: URL,
         arguments: [String],
         stdin: Data?,
         timeout: TimeInterval,
         handle: ProcessHandle,
-        flags: RunFlags
+        flags: RunFlags,
+        onLine: (@Sendable (Data) -> Void)? = nil
     ) throws -> Data {
         if flags.isCancelled { throw RustBackendError.cancelled }
 
@@ -228,7 +283,26 @@ enum RustBackend {
         let group = DispatchGroup()
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
-            output.append(outputPipe.fileHandleForReading.readDataToEndOfFile())
+            let reader = outputPipe.fileHandleForReading
+            guard let onLine else {
+                output.append(reader.readDataToEndOfFile())
+                group.leave()
+                return
+            }
+            // Whole lines as they arrive; what follows the last newline waits
+            // for the rest of its line.
+            var pending = Data()
+            while true {
+                let chunk = reader.availableData
+                if chunk.isEmpty { break }
+                pending.append(chunk)
+                while let newline = pending.firstIndex(of: 0x0A) {
+                    let line = pending.subdata(in: pending.startIndex..<newline)
+                    pending.removeSubrange(pending.startIndex...newline)
+                    if !line.isEmpty { onLine(line) }
+                }
+            }
+            if !pending.isEmpty { onLine(pending) }
             group.leave()
         }
         group.enter()
@@ -374,6 +448,16 @@ struct RustRemoveArtifactRequest: Encodable, Sendable {
     let permanent: Bool
 }
 
+struct RustRemoveFilesRequest: Encodable, Sendable {
+    let kind = "files"
+    let paths: [String]
+    let bytes: [String: Int64]
+}
+
+struct RustEmptyTrashRequest: Encodable, Sendable {
+    let kind = "trash"
+}
+
 // MARK: - Feature calls
 
 extension RustBackend {
@@ -503,6 +587,29 @@ extension RustBackend {
             bytes: payload.bytes,
             failures: payload.failures.map { ($0.path, $0.reason) }
         )
+    }
+
+    /// Moves files the user picked to the Trash. The engine resolves each
+    /// path and refuses what lies outside the places files may be removed
+    /// from; `bytes` gives the sizes already known.
+    static func removeFiles(_ paths: [String], bytes: [String: Int64] = [:], binary: URL? = nil) async throws -> RemovalSummary {
+        try await remove(try makeEncoder().encode(RustRemoveFilesRequest(paths: paths, bytes: bytes)), binary: binary)
+    }
+
+    /// Deletes what is in the user's Trash.
+    static func emptyTrash(binary: URL? = nil) async throws -> RemovalSummary {
+        try await remove(try makeEncoder().encode(RustEmptyTrashRequest()), binary: binary)
+    }
+
+    private static func remove(_ request: Data, binary: URL?) async throws -> RemovalSummary {
+        let payload = try await json(
+            RustRemovePayload.self,
+            ["remove-items", "--apply", "--yes", "--json"],
+            stdin: request,
+            timeout: scanTimeout,
+            binary: binary
+        )
+        return RemovalSummary(removed: payload.removed, bytes: payload.bytes, failures: payload.failures.map { ($0.path, $0.reason) })
     }
 
     static func removeArtifacts(_ artifacts: [Artifact], permanent: Bool, binary: URL? = nil) async throws -> RemovalSummary {

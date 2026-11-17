@@ -158,7 +158,7 @@ final class SettingsStore: ObservableObject {
 
     func loadTrashSize() async {
         let trash = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
-        trashBytes = await engine { FileSizer.measure(trash).bytes }
+        trashBytes = await engine { EngineFiles.measure(trash).bytes }
     }
 
     // MARK: Monitoring
@@ -189,7 +189,7 @@ final class SettingsStore: ObservableObject {
         var info = await engine { () -> SettingsEngineInfo in
             var info = SettingsEngineInfo()
             info.cliPath = CLI.locate()?.path
-            let rules = Rules.all
+            let rules = EngineRules.all
             info.rulesCount = rules.count
             info.safeRules = rules.filter { $0.risk == .safe }.count
             info.cautionRules = rules.filter { $0.risk == .caution }.count
@@ -349,10 +349,9 @@ final class SettingsStore: ObservableObject {
         appDataEntries = await engine { () -> [SettingsFileEntry] in
             let fm = FileManager.default
             let names = (try? fm.contentsOfDirectory(atPath: root.path)) ?? []
-            return names.map { name in
-                let url = root.appendingPathComponent(name)
-                let info = FileSizer.measure(url)
-                return SettingsFileEntry(name: name, path: url.path, bytes: info.bytes, files: info.files, isDirectory: info.isDirectory, modified: info.modified)
+            let sizes = EngineFiles.measure(names.map { root.appendingPathComponent($0) })
+            return zip(names, sizes).map { name, info in
+                SettingsFileEntry(name: name, path: root.appendingPathComponent(name).path, bytes: info.bytes, files: info.files, isDirectory: info.isDirectory, modified: info.modified)
             }.sorted { $0.bytes > $1.bytes }
         }
         appDataState = .loaded(Date())

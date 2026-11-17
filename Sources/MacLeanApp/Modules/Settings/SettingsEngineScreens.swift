@@ -122,7 +122,7 @@ struct SettingsRulesScreen: View {
     @State private var risk = "All"
 
     var body: some View {
-        let all = Rules.all
+        let all = EngineRules.all
         let categories = ["All"] + Array(Set(all.map { $0.category.title })).sorted()
         let list = all.filter { rule in
             (category == "All" || rule.category.title == category)
@@ -166,7 +166,7 @@ struct SettingsRuleDetailScreen: View {
     @State private var measuring = false
 
     var body: some View {
-        let rule = Rules.all.first { $0.id == ruleID }
+        let rule = EngineRules.all.first { $0.id == ruleID }
         ScreenScaffold(rule?.title ?? ruleID, subtitle: rule.map { $0.category.title }) {
             if let rule {
                 let path = SettingsRuleText.resolvedPath(rule.location)
@@ -210,7 +210,7 @@ struct SettingsRuleDetailScreen: View {
 
     private func measure(_ path: String) async {
         measuring = true
-        size = await engine { FileSizer.measure(URL(fileURLWithPath: path)) }
+        size = await engine { EngineFiles.measure(URL(fileURLWithPath: path)) }
         measuring = false
     }
 }

@@ -73,7 +73,7 @@ enum CleanupModule {
         switch route {
         case .scanResults: return "Scan Results"
         case .category(let raw): return JunkCategory(rawValue: raw)?.title ?? raw
-        case .ruleGroup(let id): return Rules.rule(id: id)?.title ?? id
+        case .ruleGroup(let id): return EngineRules.rule(id: id)?.title ?? id
         case .itemDetail(let path): return (path as NSString).lastPathComponent
         case .reviewSelection: return "Review Selection"
         case .cleanResult: return "Cleanup Result"
@@ -87,13 +87,13 @@ enum CleanupModule {
         case .updateLeftovers: return "Update Leftovers"
         case .systemJunk: return "System Junk"
         case .rulesCatalog: return "Rules Catalog"
-        case .ruleDetail(let id): return Rules.rule(id: id)?.title ?? id
+        case .ruleDetail(let id): return EngineRules.rule(id: id)?.title ?? id
         case .scanOptions: return "Scan Options"
         case .cleanupHistory: return "Cleanup History"
         case .scanLog: return "Scan Log"
         case .scanConsole: return "Scan Console"
         case .ruleTimings: return "Rule Timings"
-        case .ruleEditor(let id): return "Edit " + (Rules.rule(id: id)?.title ?? id)
+        case .ruleEditor(let id): return "Edit " + (EngineRules.rule(id: id)?.title ?? id)
         case .newRule: return "New Rule"
         }
     }
@@ -199,7 +199,7 @@ struct CleanupItemList: View {
     private func badge(_ item: JunkItem) -> String? {
         if item.requiresRoot { return "Admin" }
         if item.risk == .caution { return "Review" }
-        if Rules.rule(id: item.ruleID)?.scanOnly == true { return "Report only" }
+        if EngineRules.rule(id: item.ruleID)?.scanOnly == true { return "Report only" }
         return nil
     }
 }

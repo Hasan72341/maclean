@@ -13,8 +13,8 @@ enum PrivacyProbe {
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: []) else { return [] }
         var states: [PrivacySavedState] = []
-        for entry in entries where entry.pathExtension == "savedState" {
-            let size = FileSizer.measure(entry)
+        let saved = entries.filter { $0.pathExtension == "savedState" }
+        for (entry, size) in zip(saved, EngineFiles.measure(saved)) {
             if size.isSymbolicLink { continue }
             let bundle = entry.deletingPathExtension().lastPathComponent
             let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle)?.deletingPathExtension().lastPathComponent
@@ -27,9 +27,8 @@ enum PrivacyProbe {
         let url = URL(fileURLWithPath: path)
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: []) else { return [] }
-        return entries.map { entry in
-            let size = FileSizer.measure(entry)
-            return (entry.lastPathComponent, size.bytes, size.modified)
+        return zip(entries, EngineFiles.measure(entries)).map { entry, size in
+            (entry.lastPathComponent, size.bytes, size.modified)
         }
         .sorted { $0.bytes > $1.bytes }
     }
@@ -276,7 +275,7 @@ enum PrivacyProbe {
         if !base.isEmpty {
             let path = URL(fileURLWithPath: base).appendingPathComponent("com.apple.QuickLook.thumbnailcache").path
             if FileManager.default.fileExists(atPath: path) {
-                let size = FileSizer.measure(URL(fileURLWithPath: path))
+                let size = EngineFiles.measure(URL(fileURLWithPath: path))
                 report.path = path
                 report.bytes = size.bytes
                 report.files = size.files

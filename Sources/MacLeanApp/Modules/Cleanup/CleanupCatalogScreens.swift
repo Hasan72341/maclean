@@ -29,7 +29,7 @@ struct CleanupOptionsScreen: View {
                     )) {
                         HStack {
                             Label(category.title, systemImage: CleanupText.icon(category))
-                            Text("· \(Rules.all.filter { $0.category == category }.count) active rules").foregroundStyle(Theme.muted)
+                            Text("· \(EngineRules.all.filter { $0.category == category }.count) active rules").foregroundStyle(Theme.muted)
                         }
                     }
                     .toggleStyle(EditorialToggleStyle())
@@ -54,7 +54,7 @@ struct CleanupOptionsScreen: View {
                 Text("Every scan writes its log to ~/Library/Application Support/MacLean/scan-logs (the 20 most recent are kept).").font(Type.text(11)).foregroundStyle(Theme.faint)
             }
             Card("Rules") {
-                NavRow(icon: "books.vertical", title: "Edit rules", subtitle: "Turn rules on or off, change risk, auto-select and exclusions, or add your own", value: "\(Rules.all.count) active", tint: Theme.info, route: .cleanup(.rulesCatalog))
+                NavRow(icon: "books.vertical", title: "Edit rules", subtitle: "Turn rules on or off, change risk, auto-select and exclusions, or add your own", value: "\(EngineRules.all.count) active", tint: Theme.info, route: .cleanup(.rulesCatalog))
             }
             Card("Safety") {
                 Toggle("Include caution items in lists and totals", isOn: $store.settings.includeCaution).toggleStyle(EditorialToggleStyle())

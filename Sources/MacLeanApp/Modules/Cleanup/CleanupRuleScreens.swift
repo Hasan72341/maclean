@@ -140,7 +140,9 @@ private struct FlowChips: View {
 /// Dry-run result of a rule: what it would find right now.
 struct RuleTestCard: View {
     let ruleID: String
-    var draft: (() throws -> JunkRule)? = nil
+    /// What to test when it is not the rule as saved: unsaved edits, or a
+    /// custom rule still being written.
+    var draft: RustBackend.RuleDraft? = nil
     @ObservedObject private var lab = RuleLab.shared
     @State private var showLog = false
     @State private var error: String?
@@ -193,14 +195,8 @@ struct RuleTestCard: View {
 
     private func run() {
         error = nil
-        let rule: JunkRule?
-        if let draft {
-            do { rule = try draft() } catch { self.error = error.localizedDescription; return }
-        } else {
-            rule = lab.rule(ruleID)
-        }
-        guard let rule else { error = "Unknown rule"; return }
-        Task { await lab.test(rule) }
+        let draft = draft ?? .saved(ruleID)
+        Task { error = await lab.test(draft) }
     }
 }
 
@@ -238,8 +234,8 @@ struct CleanupRulesCatalogScreen: View {
                 Menu("More") {
                     Button("Import rules…") { lab.importRules() }
                     Button("Export rules…") { lab.exportRules() }
-                    Button("Reveal rules.json") { EngineActions.reveal(lab.book.url.path) }
-                        .disabled(!FileManager.default.fileExists(atPath: lab.book.url.path))
+                    Button("Reveal rules.json") { EngineActions.reveal(lab.bookURL.path) }
+                        .disabled(!FileManager.default.fileExists(atPath: lab.bookURL.path))
                     Button("Reload from disk") { lab.reload() }
                     Divider()
                     Button("Reset edits to built-in rules") { lab.resetEdits() }
@@ -269,7 +265,7 @@ struct CleanupRulesCatalogScreen: View {
                 Spacer()
                 Text("\(Format.count(rules.count)) shown").font(Type.text(11)).foregroundStyle(Theme.muted)
             }
-            Text("Changes are saved to \(Format.abbreviated(lab.book.url.path)) and apply to the next scan, in the app and in the maclean CLI.")
+            Text("Changes are saved to \(Format.abbreviated(lab.bookURL.path)) and apply to the next scan, in the app and in the maclean CLI.")
                 .font(Type.text(11)).foregroundStyle(Theme.faint)
             let custom = rules.filter { $0.origin == .custom }
             if !custom.isEmpty {
@@ -393,12 +389,8 @@ struct CleanupRuleDetailScreen: View {
         }
         .task(id: lab.revision) {
             guard let rule = lab.rule(ruleID) else { roots = []; return }
-            roots = await engine { () -> [(path: String, exists: Bool, entries: Int)] in
-                RuleRoots(home: FileManager.default.homeDirectoryForCurrentUser).roots(for: rule).map { url in
-                    let names = try? FileManager.default.contentsOfDirectory(atPath: url.path)
-                    return (path: url.path, exists: FileManager.default.fileExists(atPath: url.path), entries: names?.count ?? 0)
-                }
-            }
+            let found = (try? await EngineRules.roots(of: [rule.id]))?[rule.id] ?? []
+            roots = found.map { (path: $0.path, exists: $0.exists, entries: $0.entries) }
         }
     }
 }
@@ -412,7 +404,7 @@ struct CleanupRuleEditorScreen: View {
     var body: some View {
         if lab.isCustom(ruleID), let custom = lab.custom(ruleID) {
             CustomRuleEditorScreen(existing: custom)
-        } else if let base = lab.book.bundled(id: ruleID) {
+        } else if let base = lab.bundled(ruleID) {
             BundledRuleEditor(base: base)
         } else {
             ScreenScaffold("Edit rule") { ErrorPanel(message: "Unknown rule \(ruleID)") }
@@ -448,7 +440,7 @@ private struct BundledRuleEditor: View {
         )
     }
 
-    private var dirty: Bool { override != (lab.book.override(for: base.id) ?? RuleOverride()) }
+    private var dirty: Bool { override != (lab.savedEdits(base.id) ?? RuleOverride()) }
 
     var body: some View {
         ScreenScaffold("Edit \(base.title)", subtitle: "Built-in rule · \(base.id)") {
@@ -510,13 +502,13 @@ private struct BundledRuleEditor: View {
                 Text("Locations of built-in rules cannot be changed. To clean a different folder, create a custom rule.")
                     .font(Type.text(11)).foregroundStyle(Theme.muted)
             }
-            RuleTestCard(ruleID: base.id, draft: { RuleBook.apply(override, to: base) })
+            RuleTestCard(ruleID: base.id, draft: .edited(base.id, override))
         }
         .onAppear { if !loaded { load(); loaded = true } }
     }
 
     private func load() {
-        let current = lab.book.override(for: base.id) ?? RuleOverride()
+        let current = lab.savedEdits(base.id) ?? RuleOverride()
         enabled = current.enabled ?? true
         title = current.title ?? base.title
         risk = current.risk ?? base.risk
@@ -536,8 +528,9 @@ struct CustomRuleEditorScreen: View {
     @State private var loaded = false
     @State private var preview: (exists: Bool, entries: Int, isDirectory: Bool)?
 
+    /// The engine's verdict on the draft: where it would clean, or why not.
     private var validation: Result<String, Error> {
-        Result { try RuleBook.validate(draft) }
+        EngineRules.validation(of: draft).mapError { $0 as Error }
     }
 
     var body: some View {
@@ -638,7 +631,7 @@ struct CustomRuleEditorScreen: View {
             Card("Excluded names", trailing: "\(draft.excludes.count)") {
                 ExcludesEditor(excludes: $draft.excludes)
             }
-            RuleTestCard(ruleID: draft.id, draft: { try lab.draftRule(draft) })
+            RuleTestCard(ruleID: draft.id, draft: .custom(draft))
         }
         .onAppear {
             guard !loaded else { return }

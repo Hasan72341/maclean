@@ -732,7 +732,7 @@ final class MonitorStore: ObservableObject {
         if !force, trashState.loadedAt != nil || trashState.isLoading { return }
         trashState = .loading("Measuring the Trash…")
         let url = EngineActions.home.appendingPathComponent(".Trash")
-        trash = await engine(priority: .utility) { FileSizer.measure(url) }
+        trash = await engine(priority: .utility) { EngineFiles.measure(url) }
         trashState = .loaded(Date())
     }
 

@@ -147,7 +147,7 @@ final class SpaceStore: ObservableObject {
                 let url = folder.url, name = folder.name, icon = folder.icon
                 group.addTask {
                     guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-                    let size = await engine { FileSizer.measure(url) }
+                    let size = await engine { EngineFiles.measure(url) }
                     return SpaceFolderUsage(name: name == ".Trash" ? "Trash" : name, path: url.path, bytes: size.bytes, files: size.files, icon: icon)
                 }
             }
@@ -298,9 +298,9 @@ final class SpaceStore: ObservableObject {
             var out: [SpaceFile] = []
             for url in entries {
                 guard let values = try? url.resourceValues(forKeys: SpaceFile.keys), values.isSymbolicLink != true else { continue }
-                out.append(SpaceFile.make(url, values, measureDirectories: true))
+                out.append(SpaceFile.make(url, values))
             }
-            return .success(out.sorted { $0.bytes > $1.bytes })
+            return .success(SpaceFile.measuringFolders(out).sorted { $0.bytes > $1.bytes })
         }
         switch result {
         case .success(let files):
@@ -458,9 +458,9 @@ final class SpaceStore: ObservableObject {
                 p.tick(url.path, matched: out.count)
                 let ext = url.pathExtension.lowercased()
                 guard exts.contains(ext) else { return }
-                out.append(SpaceFile.make(url, values, measureDirectories: values.isDirectory == true))
+                out.append(SpaceFile.make(url, values))
             }
-            return out.sorted { $0.bytes > $1.bytes }
+            return SpaceFile.measuringFolders(out).sorted { $0.bytes > $1.bytes }
         }
         end(key, p, poll)
         archives = found
@@ -479,9 +479,9 @@ final class SpaceStore: ObservableObject {
             var out: [SpaceFile] = []
             for url in entries where url.lastPathComponent != ".DS_Store" {
                 guard let values = try? url.resourceValues(forKeys: SpaceFile.keys) else { continue }
-                out.append(SpaceFile.make(url, values, measureDirectories: true))
+                out.append(SpaceFile.make(url, values))
             }
-            return .success(out.sorted { $0.bytes > $1.bytes })
+            return .success(SpaceFile.measuringFolders(out).sorted { $0.bytes > $1.bytes })
         }
         switch result {
         case .success(let files): trash = files; trashState = .loaded(Date())

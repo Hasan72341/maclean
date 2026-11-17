@@ -30,15 +30,24 @@ struct SpaceFile: Sendable, Hashable, Identifiable {
         .contentModificationDateKey, .creationDateKey, .contentAccessDateKey, .addedToDirectoryDateKey,
     ]
 
-    static func make(_ url: URL, _ values: URLResourceValues, measureDirectories: Bool = false) -> SpaceFile {
-        let isDir = values.isDirectory ?? false
-        var bytes = Int64(values.totalFileAllocatedSize ?? values.fileSize ?? 0)
-        var files = 1
-        if isDir && measureDirectories {
-            let size = FileSizer.measure(url)
-            bytes = size.bytes
-            files = size.files
+    /// The same files with every folder among them measured by the engine,
+    /// in one call. Blocks: for use off the main thread.
+    static func measuringFolders(_ files: [SpaceFile]) -> [SpaceFile] {
+        let folders = files.filter(\.isDirectory).map(\.path)
+        let sizes = Dictionary(EngineFiles.measure(folders).map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+        return files.map { file in
+            guard file.isDirectory, let size = sizes[file.path] else { return file }
+            var measured = file
+            measured.bytes = size.bytes
+            measured.files = size.files
+            return measured
         }
+    }
+
+    static func make(_ url: URL, _ values: URLResourceValues) -> SpaceFile {
+        let isDir = values.isDirectory ?? false
+        let bytes = Int64(values.totalFileAllocatedSize ?? values.fileSize ?? 0)
+        let files = 1
         return SpaceFile(
             path: url.path,
             bytes: bytes,
@@ -54,7 +63,8 @@ struct SpaceFile: Sendable, Hashable, Identifiable {
     static func load(_ path: String, measure: Bool = true) -> SpaceFile? {
         let url = URL(fileURLWithPath: path)
         guard let values = try? url.resourceValues(forKeys: keys) else { return nil }
-        return make(url, values, measureDirectories: measure)
+        let file = make(url, values)
+        return measure ? measuringFolders([file]).first : file
     }
 
     static func from(_ artifact: Artifact) -> SpaceFile {

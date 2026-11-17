@@ -377,14 +377,18 @@ enum PerformanceShell {
         guard result.status == 0 else {
             return ([], result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
         }
-        let items = result.stdout.split(separator: "\n").compactMap { line -> PerformanceLoginItem? in
+        let listed = result.stdout.split(separator: "\n").compactMap { line -> (name: String, path: String, hidden: Bool)? in
             let parts = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
             guard let name = parts.first, !name.isEmpty else { return nil }
             var path = parts.count > 1 ? parts[1] : ""
             if path.hasSuffix("/"), path.count > 1 { path.removeLast() }
-            let exists = !path.isEmpty && FileManager.default.fileExists(atPath: path)
-            let bytes = exists ? FileSizer.measure(URL(fileURLWithPath: path)).bytes : 0
-            return PerformanceLoginItem(name: name, path: path, hidden: parts.count > 2 && parts[2] == "true", bytes: bytes, exists: exists)
+            return (name, path, parts.count > 2 && parts[2] == "true")
+        }
+        // One measuring call for every item that names a path.
+        let sizes = Dictionary(EngineFiles.measure(listed.map(\.path).filter { !$0.isEmpty }).map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+        let items = listed.map { item -> PerformanceLoginItem in
+            let entry = sizes[item.path]
+            return PerformanceLoginItem(name: item.name, path: item.path, hidden: item.hidden, bytes: entry?.exists == true ? entry?.bytes ?? 0 : 0, exists: entry?.exists ?? false)
         }
         return (items, nil)
     }

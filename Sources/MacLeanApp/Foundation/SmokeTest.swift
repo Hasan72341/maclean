@@ -426,7 +426,7 @@ enum SmokeTest {
 
         RuleLab.shared.deleteCustom(ruleID)
         try? fm.removeItem(at: folder)
-        check(!RuleBook.shared.isCustom(ruleID), "custom rule removed")
+        check(!EngineRules.isCustom(ruleID), "custom rule removed")
         return out
     }
 

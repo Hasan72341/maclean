@@ -45,7 +45,7 @@ struct CleanupItemDetailScreen: View {
                 }
                 .task {
                     let target = path
-                    measured = await engine { FileSizer.measure(URL(fileURLWithPath: target)) }
+                    measured = await engine { EngineFiles.measure(URL(fileURLWithPath: target)) }
                 }
             }
         }
@@ -53,7 +53,7 @@ struct CleanupItemDetailScreen: View {
 
     @ViewBuilder
     private func content(_ item: JunkItem) -> some View {
-        let rule = Rules.rule(id: item.ruleID)
+        let rule = EngineRules.rule(id: item.ruleID)
         TileGrid {
             StatTile(label: "Size", value: Format.bytes(item.bytes), tint: CleanupText.tint(item.category), icon: item.isDirectory ? "folder" : "doc")
             StatTile(label: "Files", value: Format.count(item.files))

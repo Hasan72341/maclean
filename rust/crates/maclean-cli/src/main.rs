@@ -1,6 +1,7 @@
 mod auth;
 mod completion;
 mod config;
+mod engine_cmd;
 mod history;
 mod interactive;
 mod lens_hybrid_cmd;
@@ -68,7 +69,7 @@ struct ParsedArgs {
     positionals: Vec<String>,
 }
 
-const VALUE_FLAGS: [&str; 29] = [
+const VALUE_FLAGS: [&str; 36] = [
     "--cache-dir",
     "--category",
     "--mode",
@@ -98,6 +99,13 @@ const VALUE_FLAGS: [&str; 29] = [
     "--owner",
     "--recent-days",
     "--folded-of",
+    "--min-bytes",
+    "--large-bytes",
+    "--rule-override",
+    "--rule-enable",
+    "--rule-disable",
+    "--rule-delete",
+    "--rule-roots",
 ];
 
 impl ParsedArgs {
@@ -317,6 +325,15 @@ enum RemoveItemsRequest {
         #[serde(default)]
         permanent: bool,
     },
+    /// Files the user picked from a list (duplicates, large files, disk
+    /// images), moved to the Trash. `bytes` gives sizes already known.
+    Files {
+        paths: Vec<String>,
+        #[serde(default)]
+        bytes: HashMap<String, i64>,
+    },
+    /// Everything in the user's Trash, deleted.
+    Trash,
 }
 
 #[derive(Serialize)]
@@ -575,6 +592,9 @@ fn verbose_observer(args: &ParsedArgs) -> Option<VerboseObserver> {
 }
 
 fn scan_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    if args.has("--events") {
+        return engine_cmd::scan_events(args);
+    }
     let categories = parse_categories(args)?;
     let min_bytes = parse_min_bytes(args)?;
     let home = home_directory();
@@ -792,6 +812,8 @@ fn remove_items_command(args: &ParsedArgs) -> Result<i32, CliError> {
                 failures,
             }
         }
+        RemoveItemsRequest::Files { paths, bytes } => engine_cmd::trash_files(&paths, &bytes, apply, &home),
+        RemoveItemsRequest::Trash => engine_cmd::empty_trash(apply, &home),
     };
 
     if args.has("--json") {
@@ -876,6 +898,9 @@ fn apps_command(args: &ParsedArgs) -> Result<i32, CliError> {
 }
 
 fn rules_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    if let Some(code) = engine_cmd::rules(args)? {
+        return Ok(code);
+    }
     let active = rules::all();
     let payload: Vec<RulePayload> = active
         .iter()
@@ -4042,6 +4067,7 @@ fn run(raw: &[String]) -> Result<i32, CliError> {
         Some("remove-items") => remove_items_command(&args)?,
         Some("apps") => apps_command(&args)?,
         Some("rules") => rules_command(&args)?,
+        Some("measure") => engine_cmd::measure(&args)?,
         Some("leftovers") => leftovers_command(&args)?,
         Some("uninstall") => {
             if args.has("--list") {

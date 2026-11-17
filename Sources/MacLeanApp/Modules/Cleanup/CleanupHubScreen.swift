@@ -65,7 +65,7 @@ struct CleanupHubScreen: View {
                     label: { Format.percent($0.s.disk.usedFraction) }
                 )
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Scan \(store.settings.enabledCategories.count) categories, \(Rules.all.count) active rules")
+                    Text("Scan \(store.settings.enabledCategories.count) categories, \(EngineRules.all.count) active rules")
                         .font(Type.display(22, weight: .semibold)).foregroundStyle(Theme.ink)
                     Text("Scanning never modifies anything. Results are grouped by category; only items the engine marks safe are pre-selected.")
                         .font(Type.text(12)).foregroundStyle(Theme.muted)
@@ -247,7 +247,7 @@ struct CleanupHubScreen: View {
             }
 
             SectionHeader(title: "Engine & settings")
-            NavRow(icon: "books.vertical", title: "Rules", subtitle: "Turn rules on or off, edit risk, auto-select and exclusions, add custom rules", value: "\(Rules.all.count) active", tint: Theme.info, route: .cleanup(.rulesCatalog))
+            NavRow(icon: "books.vertical", title: "Rules", subtitle: "Turn rules on or off, edit risk, auto-select and exclusions, add custom rules", value: "\(EngineRules.all.count) active", tint: Theme.info, route: .cleanup(.rulesCatalog))
             NavRow(icon: "plus.circle", title: "New custom rule", subtitle: "Clean a folder inside your home folder that no built-in rule covers", tint: Theme.accent, route: .cleanup(.newRule))
             NavRow(icon: "terminal", title: "Scan console", subtitle: "Verbose live log: every rule, folder, skipped entry and finding", value: "\(Format.count(trace.lines.count)) lines", tint: Theme.info, route: .cleanup(.scanConsole))
             NavRow(icon: "stopwatch", title: "Rule timings", subtitle: "Time and findings per rule in the last scan", value: "\(Format.count(trace.ruleStats.count))", tint: Theme.muted, route: .cleanup(.ruleTimings))

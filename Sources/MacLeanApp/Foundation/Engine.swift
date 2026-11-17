@@ -80,26 +80,11 @@ enum EngineActions {
     /// to the Trash. Refuses system locations and anything outside the user's
     /// home, /Applications, or mounted volumes.
     static func trashFiles(_ paths: [String], bytes: [String: Int64] = [:]) async -> RemovalSummary {
-        await engine {
+        do {
+            return try await RustBackend.removeFiles(paths, bytes: bytes)
+        } catch {
             var summary = RemovalSummary()
-            let home = FileManager.default.homeDirectoryForCurrentUser.path
-            for path in paths {
-                let resolved = PathCanon.resolve(path)
-                let allowed = resolved.hasPrefix(home + "/") || resolved.hasPrefix("/Applications/") || resolved.hasPrefix("/Volumes/") || resolved.hasPrefix("/Users/Shared/")
-                let forbidden = [home, home + "/Library", home + "/Desktop", home + "/Documents", home + "/Downloads"].contains(resolved)
-                guard allowed, !forbidden else {
-                    summary.failures.append((path, "outside the locations MacLean may remove"))
-                    continue
-                }
-                let size = bytes[path] ?? FileSizer.measure(URL(fileURLWithPath: resolved)).bytes
-                do {
-                    _ = try Removal.remove(path: resolved, permanent: false, home: FileManager.default.homeDirectoryForCurrentUser)
-                    summary.removed += 1
-                    summary.bytes += size
-                } catch {
-                    summary.failures.append((path, error.localizedDescription))
-                }
-            }
+            summary.failures = paths.map { ($0, error.localizedDescription) }
             return summary
         }
     }
@@ -113,22 +98,11 @@ enum EngineActions {
     }
 
     static func emptyTrash() async -> RemovalSummary {
-        let trash = home.appendingPathComponent(".Trash")
-        return await engine {
+        do {
+            return try await RustBackend.emptyTrash()
+        } catch {
             var summary = RemovalSummary()
-            let fm = FileManager.default
-            let entries = (try? fm.contentsOfDirectory(atPath: trash.path)) ?? []
-            for entry in entries {
-                let path = trash.appendingPathComponent(entry).path
-                let size = FileSizer.measure(URL(fileURLWithPath: path)).bytes
-                do {
-                    try fm.removeItem(atPath: path)
-                    summary.removed += 1
-                    summary.bytes += size
-                } catch {
-                    summary.failures.append((path, error.localizedDescription))
-                }
-            }
+            summary.failures = [(home.appendingPathComponent(".Trash").path, error.localizedDescription)]
             return summary
         }
     }

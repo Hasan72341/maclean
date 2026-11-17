@@ -97,7 +97,7 @@ struct SettingsHomeScreen: View {
             TileGrid {
                 StatTile(label: "Total freed", value: Format.bytes(log.totalFreed), detail: "across all modules", tint: Theme.success, icon: "arrow.down.circle")
                 StatTile(label: "History entries", value: Format.count(log.entries.count), detail: "\(Format.count(log.entries.reduce(0) { $0 + $1.items })) items cleaned", icon: "clock.arrow.circlepath")
-                StatTile(label: "Cleanup rules", value: Format.count(Rules.all.count), detail: "\(Format.count(store.engineInfo.yaraRuleFiles.count)) YARA rule files", icon: "list.bullet.rectangle")
+                StatTile(label: "Cleanup rules", value: Format.count(EngineRules.all.count), detail: "\(Format.count(store.engineInfo.yaraRuleFiles.count)) YARA rule files", icon: "list.bullet.rectangle")
                 StatTile(label: "CLI", value: store.engineInfo.cliPath == nil ? (store.engineState.loadedAt == nil ? "…" : "Missing") : "Found",
                          detail: store.engineInfo.cliVersion.isEmpty ? "maclean" : store.engineInfo.cliVersion,
                          tint: store.engineInfo.cliPath == nil ? Theme.warning : Theme.success, icon: "terminal")
@@ -126,7 +126,7 @@ struct SettingsHomeScreen: View {
             SectionHeader(title: "Engine")
             VStack(spacing: 8) {
                 NavRow(icon: "gearshape.2", title: "Engine", subtitle: "CLI, rules, YARA, threat corpus", value: store.engineInfo.cliVersion.isEmpty ? nil : store.engineInfo.cliVersion, route: .settings(.engine))
-                NavRow(icon: "list.bullet.rectangle", title: "Cleanup Rules", subtitle: "Every rule the cleaner applies", value: Format.count(Rules.all.count), route: .settings(.rules))
+                NavRow(icon: "list.bullet.rectangle", title: "Cleanup Rules", subtitle: "Every rule the cleaner applies", value: Format.count(EngineRules.all.count), route: .settings(.rules))
                 NavRow(icon: "shield.checkered", title: "YARA Rules", subtitle: "Bundled signature-base rule files", value: Format.count(store.engineInfo.yaraRuleFiles.count), route: .settings(.yaraRules))
                 NavRow(icon: "terminal", title: "Command-Line Tool", subtitle: "Link maclean into /usr/local/bin", value: store.cliLink.exists ? "Installed" : "Not linked", route: .settings(.cliInstall))
             }

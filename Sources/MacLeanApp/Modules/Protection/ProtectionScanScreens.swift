@@ -509,8 +509,8 @@ struct ProtectionFindingSelectList: View {
         let items = findings.map { ($0.protectionID, $0.path) }
         sizes = await engine { () -> [String: Int64] in
             var result: [String: Int64] = [:]
-            for (id, path) in items where FileManager.default.fileExists(atPath: path) {
-                result[id] = FileSizer.measure(URL(fileURLWithPath: path)).bytes
+            for ((id, _), entry) in zip(items, EngineFiles.measure(items.map(\.1))) where entry.exists {
+                result[id] = entry.bytes
             }
             return result
         }
@@ -609,11 +609,8 @@ struct ProtectionFindingDetailScreen: View {
 
     private func load(_ path: String) async {
         let result = await engine { () -> (Bool, Int64, Date?, Bool) in
-            var isDir: ObjCBool = false
-            let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
-            guard exists else { return (false, 0, nil, false) }
-            let modified = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
-            return (true, FileSizer.measure(URL(fileURLWithPath: path)).bytes, modified, isDir.boolValue)
+            let entry = EngineFiles.measure(path)
+            return (entry.exists, entry.bytes, entry.modified, entry.isDirectory)
         }
         info = (result.0, result.1, result.2, result.3)
     }

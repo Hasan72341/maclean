@@ -196,7 +196,7 @@ final class CleanupStore: ObservableObject {
 
     func isRecommended(_ item: JunkItem) -> Bool {
         guard item.autoselect, !item.requiresRoot else { return false }
-        if let rule = Rules.rule(id: item.ruleID) {
+        if let rule = EngineRules.rule(id: item.ruleID) {
             if rule.scanOnly || !rule.autoselect { return false }
         }
         return true
@@ -277,12 +277,13 @@ final class CleanupStore: ObservableObject {
         diskReadHistory = []
         itemsHistory = []
         scanState = .loading("Preparing scan")
+        scanFailure = nil
         startSampler()
         let minBytes = Int64(max(0, settings.minSizeMB)) * 1_048_576
         let threshold = Int64(max(1, settings.largeThresholdMB)) * 1_048_576
         buffer = ScanEventBuffer()
         let set = Set(categories)
-        trace.begin(rulesTotal: Rules.all.filter { set.contains($0.category) }.count, categories: categories, minBytes: minBytes, threshold: threshold)
+        trace.begin(rulesTotal: EngineRules.all.filter { set.contains($0.category) }.count, categories: categories, minBytes: minBytes, threshold: threshold)
         scanTask = Task { await self.runScan(categories, minBytes: minBytes, threshold: threshold) }
     }
 
@@ -294,15 +295,24 @@ final class CleanupStore: ObservableObject {
 
     private var stopped: Bool { Task.isCancelled || buffer.isCancelled }
 
+    /// Scans one category in the engine binary, whose steps reach the scan
+    /// console through `buffer` as they happen. A scan that could not run is
+    /// reported in the console and counts as having found nothing.
     private func scanCategory(_ category: JunkCategory, minBytes: Int64, threshold: Int64) async -> ScanReport {
         let observer = buffer.observer
-        let cancel = buffer.cancelCheck
-        let report = await engine {
-            JunkScanner(largeFileThreshold: threshold).scan(categories: [category], minBytes: minBytes, rules: nil, observer: observer, isCancelled: cancel)
+        var report = ScanReport(items: [])
+        do {
+            report = try await RustBackend.scan(categories: [category], minBytes: minBytes, largeBytes: threshold, observer: observer)
+        } catch {
+            scanFailure = error.localizedDescription
+            trace.note("\(category.title) could not be scanned: \(error.localizedDescription)", level: .warn)
         }
         trace.ingest(buffer.drain())
         return report
     }
+
+    /// Why the engine could not scan, when it could not.
+    private var scanFailure: String?
 
     private func runScan(_ categories: [JunkCategory], minBytes: Int64, threshold: Int64) async {
         for (index, category) in categories.enumerated() {
@@ -310,7 +320,7 @@ final class CleanupStore: ObservableObject {
             currentCategory = category
             progress[index].phase = .scanning
             scanState = .loading("Scanning \(category.title.lowercased()) (\(index + 1)/\(categories.count))")
-            trace.note("── Category \(index + 1)/\(categories.count): \(category.title) · \(Rules.all.filter { $0.category == category }.count) rules", level: .info)
+            trace.note("── Category \(index + 1)/\(categories.count): \(category.title) · \(EngineRules.all.filter { $0.category == category }.count) rules", level: .info)
             let started = Date()
             let report = await scanCategory(category, minBytes: minBytes, threshold: threshold)
             let fresh = merge(report.items)
@@ -335,6 +345,10 @@ final class CleanupStore: ObservableObject {
         if wasStopped {
             scanState = .loaded(finished)
             ToastCenter.shared.show("Scan stopped · \(Format.bytes(totalBytes)) found so far")
+        } else if let scanFailure, items.isEmpty {
+            // Nothing was scanned at all: say why instead of "nothing found".
+            scanState = .failed(scanFailure)
+            return
         } else {
             scanState = .loaded(finished)
         }
@@ -358,7 +372,7 @@ final class CleanupStore: ObservableObject {
         let minBytes = Int64(max(0, settings.minSizeMB)) * 1_048_576
         let threshold = Int64(max(1, settings.largeThresholdMB)) * 1_048_576
         buffer = ScanEventBuffer()
-        trace.begin(rulesTotal: Rules.all.filter { $0.category == category }.count, categories: [category], minBytes: minBytes, threshold: threshold)
+        trace.begin(rulesTotal: EngineRules.all.filter { $0.category == category }.count, categories: [category], minBytes: minBytes, threshold: threshold)
         startSampler()
         let report = await scanCategory(category, minBytes: minBytes, threshold: threshold)
         stopSampler()
@@ -523,10 +537,9 @@ final class CleanupStore: ObservableObject {
         childState[path] = .loading("Measuring contents")
         let target = path
         let list = await engine { () -> [CleanupChild] in
-            let fm = FileManager.default
-            let urls = (try? fm.contentsOfDirectory(at: URL(fileURLWithPath: target), includingPropertiesForKeys: nil)) ?? []
-            return urls.prefix(1_500).map { url in
-                let size = FileSizer.measure(url)
+            return EngineFiles.entries(of: URL(fileURLWithPath: target), top: 1_500).entries.map { entry in
+                let size = entry.size
+                let url = entry.url
                 return CleanupChild(
                     path: url.standardizedFileURL.path,
                     bytes: size.bytes,
@@ -548,9 +561,12 @@ final class CleanupStore: ObservableObject {
     func loadTrash() async {
         guard !trashState.isLoading else { return }
         trashState = .loading("Measuring Trash bins")
-        let report = await engine { JunkScanner().scan(categories: [.trash]) }
-        trashItems = report.items
-        trashState = .loaded(Date())
+        do {
+            trashItems = try await RustBackend.scan(categories: [.trash]).items
+            trashState = .loaded(Date())
+        } catch {
+            trashState = .failed(error.localizedDescription)
+        }
     }
 
     func emptyUserTrash() async {
@@ -576,29 +592,24 @@ final class CleanupStore: ObservableObject {
 
     // MARK: Root-only rules
 
-    var rootRules: [JunkRule] { Rules.all.filter(\.requiresRoot) }
+    var rootRules: [JunkRule] { EngineRules.all.filter(\.requiresRoot) }
 
     func loadRootEstimates() async {
         guard !rootState.isLoading else { return }
         rootState = .loading("Measuring protected locations (read-only)")
-        let rules = rootRules.map { ($0.id, $0.title, RuleRoots(home: EngineActions.home).roots(for: $0).map(\.path)) }
+        // The engine names the folders each rule looks in and says what is
+        // there; it then measures the ones it could read, in one call.
+        let rules = rootRules.map { ($0.id, $0.title) }
+        let roots = (try? await EngineRules.roots(of: rules.map(\.0))) ?? [:]
         let estimates = await engine { () -> [CleanupRootEstimate] in
-            let fm = FileManager.default
+            let readable = rules.flatMap { roots[$0.0] ?? [] }.filter(\.readable).map(\.path)
+            let sizes = Dictionary(EngineFiles.measure(readable).map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
             var out: [CleanupRootEstimate] = []
-            for (id, title, roots) in rules {
-                for root in roots {
-                    guard let names = try? fm.contentsOfDirectory(atPath: root) else {
-                        out.append(CleanupRootEstimate(ruleID: id, title: title, root: root, readable: false, entries: 0, files: 0, bytes: 0))
-                        continue
-                    }
-                    var bytes: Int64 = 0
-                    var files = 0
-                    for name in names {
-                        let size = FileSizer.measure(URL(fileURLWithPath: root).appendingPathComponent(name))
-                        bytes += size.bytes
-                        files += size.files
-                    }
-                    out.append(CleanupRootEstimate(ruleID: id, title: title, root: root, readable: true, entries: names.count, files: files, bytes: bytes))
+            for (id, title) in rules {
+                for root in roots[id] ?? [] {
+                    let size = sizes[root.path]
+                    out.append(CleanupRootEstimate(ruleID: id, title: title, root: root.path, readable: root.readable, entries: root.entries,
+                                                   files: size?.files ?? 0, bytes: size?.bytes ?? 0))
                 }
             }
             return out
@@ -708,7 +719,7 @@ enum CleanupText {
         case "system-logs", "system-caches", "system-updates": return "Shared system locations; requires administrator rights and affects every user."
         default:
             if ruleID.hasPrefix("large-") { return "Personal files: the engine only reports these. Review before removing." }
-            if let rule = Rules.rule(id: ruleID), rule.category == .ai { return "Downloaded models or app data that must be fetched again if removed." }
+            if let rule = EngineRules.rule(id: ruleID), rule.category == .ai { return "Downloaded models or app data that must be fetched again if removed." }
             return "Not auto-selected by the engine; review before removing."
         }
     }

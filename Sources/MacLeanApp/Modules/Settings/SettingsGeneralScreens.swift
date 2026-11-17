@@ -245,7 +245,7 @@ struct SettingsAboutScreen: View {
             }
             TileGrid {
                 StatTile(label: "Freed so far", value: Format.bytes(log.totalFreed), tint: Theme.success, icon: "arrow.down.circle")
-                StatTile(label: "Cleanup rules", value: Format.count(Rules.all.count), icon: "list.bullet")
+                StatTile(label: "Cleanup rules", value: Format.count(EngineRules.all.count), icon: "list.bullet")
                 StatTile(label: "YARA rules", value: Format.count(store.engineInfo.yaraRuleFiles.count), icon: "shield")
                 StatTile(label: "CLI", value: store.engineInfo.cliVersion.isEmpty ? "—" : store.engineInfo.cliVersion, icon: "terminal")
             }

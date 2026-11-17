@@ -218,11 +218,11 @@ final class ScanTrace: ObservableObject {
         rateHistory = []
         lastExamined = 0
         lastTick = Date()
-        let ruleBook = RuleBook.shared.snapshot
+        let ruleBook = EngineRules.catalog
         note("Smart Scan started · \(rulesTotal) active rules in \(categories.count) categories")
         note("Categories: " + categories.map(\.title).joined(separator: ", "))
         note("Minimum item size \(minBytes == 0 ? "none" : Format.bytes(minBytes)) · large file threshold \(Format.bytes(threshold))")
-        note("Rule book: \(ruleBook.custom.count) custom rules, \(ruleBook.overrides.count) edited bundled rules · \(RuleBook.shared.url.path)")
+        note("Rule book: \(ruleBook.custom.count) custom rules, \(ruleBook.overrides.count) edited bundled rules · \(ruleBook.bookPath)")
         note("Running as \(NSUserName()) (uid \(getuid())) · \(geteuid() == 0 ? "administrator" : "standard user, administrator rules are skipped")")
         note("Verbosity: \(verbosity.title)")
     }
@@ -418,7 +418,8 @@ struct RuleTestResult: Sendable {
     var bytes: Int64 { items.reduce(0) { $0 + $1.bytes } }
 }
 
-/// App-side front for the engine `RuleBook`: edits, custom rules, tests.
+/// App-side front for the engine's rule book: edits, custom rules, tests.
+/// The book itself is the engine binary's; see `EngineRules`.
 @MainActor
 final class RuleLab: ObservableObject {
     static let shared = RuleLab()
@@ -427,16 +428,19 @@ final class RuleLab: ObservableObject {
     @Published private(set) var tests: [String: RuleTestResult] = [:]
     @Published private(set) var testing: Set<String> = []
 
-    var book: RuleBook { RuleBook.shared }
-    var rules: [JunkRule] { Rules.resolved }
-    var customCount: Int { book.snapshot.custom.count }
-    var editedCount: Int { book.snapshot.overrides.values.filter { o in o.title != nil || o.risk != nil || o.autoselect != nil || o.excludes != nil || o.olderThanDays != nil }.count }
-    var disabledCount: Int { rules.filter { !book.isEnabled($0.id) }.count }
+    var rules: [JunkRule] { EngineRules.resolved }
+    var bookURL: URL { EngineRules.bookURL }
+    var customCount: Int { EngineRules.customRules.count }
+    var editedCount: Int { EngineRules.overrides.values.filter { o in o.title != nil || o.risk != nil || o.autoselect != nil || o.excludes != nil || o.olderThanDays != nil }.count }
+    var disabledCount: Int { rules.filter { !EngineRules.isEnabled($0.id) }.count }
 
-    func rule(_ id: String) -> JunkRule? { Rules.rule(id: id) }
-    func isEnabled(_ id: String) -> Bool { book.isEnabled(id) }
-    func isCustom(_ id: String) -> Bool { book.isCustom(id) }
-    func custom(_ id: String) -> CustomRule? { book.customRules.first { $0.id == id } }
+    func rule(_ id: String) -> JunkRule? { EngineRules.rule(id: id) }
+    /// The built-in rule as shipped, before any edit.
+    func bundled(_ id: String) -> JunkRule? { EngineRules.bundled(id: id) }
+    func savedEdits(_ id: String) -> RuleOverride? { EngineRules.overrides[id] }
+    func isEnabled(_ id: String) -> Bool { EngineRules.isEnabled(id) }
+    func isCustom(_ id: String) -> Bool { EngineRules.isCustom(id) }
+    func custom(_ id: String) -> CustomRule? { EngineRules.customRules.first { $0.id == id } }
 
     private func changed(_ message: String) {
         revision += 1
@@ -451,14 +455,14 @@ final class RuleLab: ObservableObject {
 
     func enabledBinding(_ id: String) -> Binding<Bool> {
         Binding(
-            get: { RuleBook.shared.isEnabled(id) },
+            get: { EngineRules.isEnabled(id) },
             set: { RuleLab.shared.setEnabled(id, $0) }
         )
     }
 
     func setEnabled(_ id: String, _ on: Bool) {
         do {
-            try book.setEnabled(on, for: id)
+            try EngineRules.setEnabled(on, for: id)
             ActivityLog.shared.add(ActivityEntry(module: "Rules", title: "\(on ? "Enabled" : "Disabled") rule \(id)", items: 0, bytes: 0, failures: 0, detail: ""))
             changed("\(rule(id)?.title ?? id) \(on ? "enabled" : "disabled")")
         } catch { failed(error) }
@@ -466,7 +470,7 @@ final class RuleLab: ObservableObject {
 
     func saveOverride(_ id: String, _ override: RuleOverride) {
         do {
-            try book.setOverride(override, for: id)
+            try EngineRules.setOverride(override, for: id)
             ActivityLog.shared.add(ActivityEntry(module: "Rules", title: "Edited rule \(id)", items: 0, bytes: 0, failures: 0, detail: ""))
             changed("Saved changes to \(rule(id)?.title ?? id)")
         } catch { failed(error) }
@@ -474,7 +478,7 @@ final class RuleLab: ObservableObject {
 
     func resetRule(_ id: String) {
         do {
-            try book.setOverride(nil, for: id)
+            try EngineRules.setOverride(nil, for: id)
             changed("\(rule(id)?.title ?? id) reset to the built-in definition")
         } catch { failed(error) }
     }
@@ -482,8 +486,8 @@ final class RuleLab: ObservableObject {
     @discardableResult
     func saveCustom(_ rule: CustomRule) -> Bool {
         do {
-            let isNew = !book.isCustom(rule.id)
-            try book.upsert(rule)
+            let isNew = !EngineRules.isCustom(rule.id)
+            try EngineRules.upsert(rule)
             ActivityLog.shared.add(ActivityEntry(module: "Rules", title: "\(isNew ? "Created" : "Edited") custom rule \(rule.title)", items: 0, bytes: 0, failures: 0, detail: "~/" + rule.relativePath))
             changed(isNew ? "Created rule \(rule.title)" : "Saved \(rule.title)")
             return true
@@ -496,7 +500,7 @@ final class RuleLab: ObservableObject {
     func deleteCustom(_ id: String) {
         let title = rule(id)?.title ?? id
         do {
-            try book.deleteCustom(id: id)
+            try EngineRules.deleteCustom(id: id)
             tests[id] = nil
             ActivityLog.shared.add(ActivityEntry(module: "Rules", title: "Deleted custom rule \(title)", items: 0, bytes: 0, failures: 0, detail: ""))
             changed("Deleted \(title)")
@@ -504,16 +508,16 @@ final class RuleLab: ObservableObject {
     }
 
     func resetEdits() {
-        do { try book.resetOverrides(); changed("All built-in rules reset to defaults") } catch { failed(error) }
+        do { try EngineRules.resetOverrides(); changed("All built-in rules reset to defaults") } catch { failed(error) }
     }
 
     func resetEverything() {
-        do { try book.resetAll(); tests = [:]; changed("Rule book cleared: built-in rules restored, custom rules removed") } catch { failed(error) }
+        do { try EngineRules.resetAll(); tests = [:]; changed("Rule book cleared: built-in rules restored, custom rules removed") } catch { failed(error) }
     }
 
     func reload() {
-        book.reload()
-        changed("Reloaded \(book.url.lastPathComponent) from disk")
+        EngineRules.reload()
+        changed("Reloaded \(bookURL.lastPathComponent) from disk")
     }
 
     func exportRules() {
@@ -522,7 +526,7 @@ final class RuleLab: ObservableObject {
         panel.allowedContentTypes = [.json]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            try book.exportData().write(to: url, options: .atomic)
+            try EngineRules.exportData().write(to: url, options: .atomic)
             ToastCenter.shared.show("Exported rules to \(url.lastPathComponent)")
         } catch { failed(error) }
     }
@@ -533,54 +537,35 @@ final class RuleLab: ObservableObject {
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            try book.importData(Data(contentsOf: url))
+            try EngineRules.importData(Data(contentsOf: url))
             changed("Imported rules from \(url.lastPathComponent)")
         } catch { failed(error) }
     }
 
-    /// Read-only dry run of one rule (never removes anything).
-    func test(_ rule: JunkRule) async {
-        guard !testing.contains(rule.id) else { return }
-        testing.insert(rule.id)
+    /// Read-only dry run of one rule (never removes anything), by the
+    /// engine: the rule as saved, or a draft of it that is not saved yet.
+    /// Returns why the rule could not be run, if it could not.
+    @discardableResult
+    func test(_ draft: RustBackend.RuleDraft) async -> String? {
+        let id = draft.id
+        guard !testing.contains(id) else { return nil }
+        testing.insert(id)
+        defer { testing.remove(id) }
         let buffer = ScanEventBuffer()
-        let observer = buffer.observer
         let threshold = Int64(max(1, CleanupStore.shared.settings.largeThresholdMB)) * 1_048_576
         let minBytes = Int64(max(0, CleanupStore.shared.settings.minSizeMB)) * 1_048_576
         let started = Date()
-        let report = await engine {
-            JunkScanner(largeFileThreshold: threshold).scan(minBytes: minBytes, rules: [rule], observer: observer)
+        do {
+            let report = try await RustBackend.scan(minBytes: minBytes, largeBytes: threshold, draft: draft, observer: buffer.observer)
+            tests[id] = RuleTestResult(
+                date: Date(),
+                seconds: Date().timeIntervalSince(started),
+                items: report.items,
+                lines: ScanTrace.testLines(buffer.drain())
+            )
+            return nil
+        } catch {
+            return error.localizedDescription
         }
-        tests[rule.id] = RuleTestResult(
-            date: Date(),
-            seconds: Date().timeIntervalSince(started),
-            items: report.items,
-            lines: ScanTrace.testLines(buffer.drain())
-        )
-        testing.remove(rule.id)
-    }
-
-    /// Builds the would-be rule for a custom draft so it can be tested before saving.
-    func draftRule(_ draft: CustomRule) throws -> JunkRule {
-        var rule = draft
-        rule.relativePath = try RuleBook.validate(draft)
-        if rule.title.isEmpty { rule.title = "Draft rule" }
-        return JunkRule(
-            id: rule.id,
-            title: rule.title,
-            category: rule.category,
-            location: .home(rule.relativePath),
-            mode: {
-                switch rule.mode {
-                case .contents: return .contents
-                case .whole: return .whole
-                case .largeFiles: return .largeFiles(olderThanDays: rule.olderThanDays)
-                }
-            }(),
-            excludes: rule.excludes,
-            risk: rule.risk,
-            autoselect: rule.mode == .largeFiles ? false : rule.autoselect,
-            scanOnly: rule.mode == .largeFiles,
-            origin: .custom
-        )
     }
 }

@@ -155,7 +155,7 @@ struct CleanupRuleGroupScreen: View {
     @EnvironmentObject private var nav: Navigator
 
     var body: some View {
-        let rule = Rules.rule(id: ruleID)
+        let rule = EngineRules.rule(id: ruleID)
         let list = store.items(rule: ruleID)
         let selected = list.filter { store.selection.contains($0.path) }
         ScreenScaffold(rule?.title ?? ruleID, subtitle: rule.map { "\($0.category.title) · \(CleanupText.location($0))" }) {
