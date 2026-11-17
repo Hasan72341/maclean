@@ -286,7 +286,7 @@ private struct MiniMeter: View {
                 .frame(width: 32, alignment: .leading)
             Capsule().fill(Theme.line)
                 .frame(height: 5)
-                .overlay { LiveSlot(content: .meter(tint: tint, value: value)) }
+                .overlay { LiveSlot(content: .meter(tint: { [tint] _ in tint }, value: value)) }
             LiveText(.mono(9), color: { _ in Theme.muted }, width: .fixed(34), align: .trailing, label: label) { [value] in
                 String(format: "%3.0f%%", value($0) * 100)
             }

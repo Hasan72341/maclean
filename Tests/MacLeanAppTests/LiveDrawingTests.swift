@@ -24,7 +24,7 @@ final class LiveDrawingTests: XCTestCase {
     @MainActor
     func testMeterFillsItsShareAndNeverVanishes() {
         func bar(_ value: Double) -> CGRect? {
-            let ops = LiveCanvas.paint(.meter(tint: .red, value: { _ in value }), in: slot, from: source)
+            let ops = LiveCanvas.paint(.meter(tint: { _ in .red }, value: { _ in value }), in: slot, from: source)
             guard case .fill(let rect, let radius, _)? = ops.first else { return nil }
             XCTAssertEqual(radius, slot.height / 2, "a capsule")
             return rect
@@ -260,5 +260,262 @@ final class LiveDrawingTests: XCTestCase {
         // Slower than three seconds: every sample.
         XCTAssertTrue(due(4.9, at: 5))
         XCTAssertFalse(due(2.0, at: 5))
+    }
+
+    // MARK: A layer the size of what is in sight
+
+    func testLayerCoversWhatIsInSightAndAMarginAroundIt() {
+        let content = CGRect(x: 0, y: 0, width: 800, height: 43_000)
+        func window(_ y: CGFloat) -> CGRect {
+            LiveSurfaceView.window(for: CGRect(x: 0, y: y, width: 800, height: 700), in: content, margin: 160)
+        }
+        XCTAssertEqual(window(10_000), CGRect(x: 0, y: 9_840, width: 800, height: 1_020))
+        XCTAssertEqual(window(0), CGRect(x: 0, y: 0, width: 800, height: 1_020), "never above the content")
+        XCTAssertEqual(window(42_300), CGRect(x: 0, y: 41_980, width: 800, height: 1_020), "nor below it")
+        // A screen shorter than the window: the layer is the screen.
+        let short = CGRect(x: 0, y: 0, width: 800, height: 500)
+        XCTAssertEqual(LiveSurfaceView.window(for: short, in: short, margin: 160), short)
+    }
+
+    func testLayerIsMovedOnlyWhenScrollingNearsItsEdge() {
+        let content = CGRect(x: 0, y: 0, width: 800, height: 43_000)
+        let layer = CGRect(x: 0, y: 9_840, width: 800, height: 1_020)
+        func covers(_ y: CGFloat) -> Bool {
+            LiveSurfaceView.covers(layer, visible: CGRect(x: 0, y: y, width: 800, height: 700), in: content, slack: 32)
+        }
+        XCTAssertTrue(covers(10_000))
+        XCTAssertTrue(covers(10_100), "a short scroll stays inside the margin")
+        XCTAssertFalse(covers(10_140))
+        XCTAssertTrue(covers(9_880))
+        XCTAssertFalse(covers(9_860))
+        // At the end of the content there is nothing beyond to keep in hand.
+        let last = CGRect(x: 0, y: 41_980, width: 800, height: 1_020)
+        XCTAssertTrue(LiveSurfaceView.covers(last, visible: CGRect(x: 0, y: 42_300, width: 800, height: 700), in: content, slack: 32))
+    }
+
+    func testOperationsKnowWhatTheyCoverAndCanBeMoved() {
+        let rect = CGRect(x: 10, y: 20, width: 40, height: 12)
+        XCTAssertEqual(LiveOp.fill(rect, radius: 3, color: .red).reach, rect)
+        XCTAssertEqual(LiveOp.arc(in: rect, lineWidth: 6, fraction: 1, color: .red).reach, rect.insetBy(dx: -4, dy: -4), "half the line and a point")
+        XCTAssertTrue(LiveOp.text("g", font: .text(12), color: .red, in: rect, align: .leading, fit: .truncate).reach.contains(rect.insetBy(dx: 0, dy: -4)), "tails hang below the line")
+
+        let moved = LiveOp.segment(rect, color: .red, within: CGRect(x: 0, y: 20, width: 100, height: 12), radius: 4).moved(by: CGSize(width: -5, height: -20))
+        guard case .segment(let own, _, let within, let radius) = moved else { return XCTFail("still a segment") }
+        XCTAssertEqual(own, CGRect(x: 5, y: 0, width: 40, height: 12))
+        XCTAssertEqual(within, CGRect(x: -5, y: 0, width: 100, height: 12), "what it is cut to moves with it")
+        XCTAssertEqual(radius, 4)
+    }
+
+    func testFallbackDrawsInBandsOfSlots() {
+        func slot(_ y: CGFloat, height: CGFloat = 20) -> LivePlaced {
+            LivePlaced(rect: CGRect(x: 10, y: y, width: 100, height: height), content: .draw { _, _, _ in })
+        }
+        let bands = LiveBand.split([slot(10), slot(470, height: 30), slot(480), slot(5_000), slot(40, height: 0)])
+        XCTAssertEqual(bands.map(\.id), [0, 1, 10])
+        XCTAssertEqual(bands.map(\.items.count), [2, 1, 1], "an empty slot is left out")
+        XCTAssertEqual(bands[0].frame, CGRect(x: 10, y: 10, width: 100, height: 490), "a band is as tall as its slots")
+        XCTAssertTrue(LiveBand.split([]).isEmpty)
+    }
+
+    // MARK: Painters
+
+    @MainActor
+    func testPiecesOfALineShareOneBaseline() {
+        let big = LiveFont.numeral(26), small = LiveFont.text(11)
+        var canvas = LiveCanvas()
+        let line = CGRect(x: 10, y: 100, width: 300, height: 40)
+        let end = canvas.run([LivePiece("12", big, .red, gap: 4), LivePiece("GB", small, .red)], in: line, onBaselineOf: big)
+        let drawn = texts(canvas.ops)
+        XCTAssertEqual(drawn.map(\.text), ["12", "GB"])
+        let layout = LiveTextLayout.shared
+        let (up, down) = layout.metrics(big)
+        let baseline = line.midY - (up + down) / 2 + up
+        XCTAssertEqual(drawn[1].rect.minY + layout.metrics(small).ascent, baseline, accuracy: 0.01)
+        XCTAssertEqual(drawn[1].rect.minX, drawn[0].rect.maxX - 1 + 4, accuracy: 0.01, "the gap follows the first piece")
+        XCTAssertEqual(end, drawn[1].rect.maxX - 1, accuracy: 0.01)
+        XCTAssertEqual(canvas.width(of: [LivePiece("12", big, .red, gap: 4), LivePiece("GB", small, .red, gap: 9)]), canvas.width(of: "12", font: big) + 4 + canvas.width(of: "GB", font: small), accuracy: 0.01, "the last gap is not counted")
+
+        // Out of room: what does not fit is not begun.
+        var narrow = LiveCanvas()
+        narrow.run([LivePiece("12", big, .red), LivePiece("GB", small, .red)], in: CGRect(x: 0, y: 0, width: 8, height: 40), onBaselineOf: big)
+        XCTAssertEqual(texts(narrow.ops).map(\.text), ["12"])
+    }
+
+    @MainActor
+    func testStackedBarSharesItsWidthByValue() {
+        let bar = CGRect(x: 0, y: 0, width: 100, height: 14)
+        func stretches(_ values: [Double], total: Double? = nil) -> [CGRect] {
+            var canvas = LiveCanvas()
+            let segments = values.map { value in LiveStackedBar.Segment("part", color: .red, value: { _ in value }, text: { _ in "" }) }
+            var whole: LiveValue<Double>?
+            if let total { whole = { _ in total } }
+            LiveStackedBar.paint(segments, total: whole, in: bar, from: source, on: &canvas)
+            return canvas.ops.compactMap { op in
+                if case .segment(let rect, _, let within, _) = op {
+                    XCTAssertEqual(within, bar)
+                    return rect
+                }
+                return nil
+            }
+        }
+        let two = stretches([1, 3])
+        XCTAssertEqual(two.count, 2)
+        XCTAssertEqual(two[0], CGRect(x: 0, y: 0, width: 25, height: 14))
+        XCTAssertEqual(two[1].minX, 26, "a point apart")
+        XCTAssertEqual(two[1].maxX, 100, "and never past the end of the bar")
+        // Against a whole larger than the parts, the rest of the bar stays empty.
+        XCTAssertEqual(stretches([10, 20], total: 100).map(\.width), [10, 20])
+        XCTAssertEqual(stretches([0, -4, 5]).count, 1, "nothing is drawn for nothing")
+        XCTAssertTrue(stretches([0, 0]).isEmpty)
+    }
+
+    @MainActor
+    func testStatisticsOfAHistory() {
+        let stats = LiveStatsLine.stats([2, 4, 9])
+        XCTAssertEqual(stats.map(\.label), ["NOW", "AVG", "MIN", "PEAK"])
+        XCTAssertEqual(stats.map(\.value), [9, 5, 2, 9])
+        XCTAssertEqual(LiveStatsLine.stats([]).map(\.value), [0, 0, 0, 0])
+    }
+
+    @MainActor
+    func testChartScaleCanFollowTheReadings() {
+        let values: [[Double]] = [[1, 2], [4]]
+        XCTAssertEqual(LiveChartSpec(series: []).peak(values, from: source), 4.6, accuracy: 0.0001, "the largest value and some air")
+        XCTAssertEqual(LiveChartSpec(series: [], maxValue: 100).peak(values, from: source), 100)
+        XCTAssertEqual(LiveChartSpec(series: [], maxValue: 100, liveMax: { _ in 50 }).peak(values, from: source), 50, "the live scale goes first")
+        XCTAssertGreaterThan(LiveChartSpec(series: [], liveMax: { _ in 0 }).peak(values, from: source), 0, "never a scale of nothing")
+    }
+
+    func testFactsCarryWhatTheSubScreensAreLaidOutFrom() {
+        var s = MetricsSnapshot()
+        s.memory.total = 16_000
+        s.disk.total = 1_000
+        s.disk.available = 900
+        s.network.interfaces = [NetworkInterfaceSample(name: "en0", rxBytes: 1, txBytes: 2)]
+        let facts = LiveShape.Facts(s)
+        XCTAssertEqual(facts.memoryTotal, 16_000)
+        XCTAssertEqual(facts.diskTotal, 1_000)
+        XCTAssertEqual(facts.interfaces, ["en0"])
+        XCTAssertEqual(facts.healthLevel, 0)
+
+        // Traffic changes every sample; the list of interfaces does not.
+        var busy = s
+        busy.network.interfaces[0].rxBytes = 9_000_000
+        XCTAssertEqual(LiveShape.Facts(busy), facts)
+        busy.network.interfaces.append(NetworkInterfaceSample(name: "utun3", rxBytes: 0, txBytes: 0))
+        XCTAssertNotEqual(LiveShape.Facts(busy), facts)
+
+        // A disk filling up takes the score through both of its thresholds.
+        var full = s
+        full.disk.available = 0
+        XCTAssertEqual(LiveShape.Facts(full).healthLevel, 1, "76 of 100")
+        full.thermalState = .critical
+        full.memory.pressureLevel = 4
+        XCTAssertEqual(LiveShape.Facts(full).healthLevel, 2)
+    }
+
+    // MARK: Processes
+
+    private func process(_ pid: Int32, _ name: String, cpu: Double = 0, memory: Int64 = 0, user: String = "me") -> ProcessSample {
+        ProcessSample(pid: pid, cpu: cpu, memory: memory, user: user, name: name)
+    }
+
+    func testProcessNamesComeWithoutThePaddingPsPutsBeforeThem() {
+        let output = """
+          420  18.3 148684 _windowserver    WindowServer
+        59628  10.0 2516992 me               Google Chrome Helper (Renderer)
+            1   0.0  22128 root             launchd
+        not a process line
+        """
+        let list = MetricsSampler.parse(processes: output)
+        XCTAssertEqual(list.map(\.pid), [420, 59628, 1])
+        XCTAssertEqual(list.map(\.name), ["WindowServer", "Google Chrome Helper (Renderer)", "launchd"], "spaces inside a name are kept")
+        XCTAssertEqual(list[0].user, "_windowserver")
+        XCTAssertEqual(list[0].cpu, 18.3)
+        XCTAssertEqual(list[0].memory, 148_684 * 1_024)
+    }
+
+    func testProcessTableFiltersSortsAndCounts() {
+        let list = [
+            process(10, "Safari", cpu: 5, memory: 300), process(11, "safaridriver", cpu: 40, memory: 100),
+            process(12, "kernel_task", cpu: 9, memory: 900, user: "root"), process(13, "Notes", cpu: 1, memory: 50),
+        ]
+        func arrange(user: String? = nil, query: String = "", sort: MonitorProcessSort = .cpu, limit: Int? = nil) -> ([Int32], MonitorProcessTable.Totals) {
+            let (rows, totals) = MonitorProcessTable.arrange(list, userFilter: user, query: query, sort: sort, limit: limit)
+            return (rows.map(\.pid), totals)
+        }
+        XCTAssertEqual(arrange().0, [11, 12, 10, 13])
+        XCTAssertEqual(arrange(sort: .memory).0, [12, 10, 11, 13])
+        XCTAssertEqual(arrange(sort: .name).0, [12, 13, 10, 11])
+        XCTAssertEqual(arrange(sort: .pid).0, [10, 11, 12, 13])
+
+        let (found, totals) = arrange(query: "SAFARI")
+        XCTAssertEqual(found, [11, 10], "the search ignores case")
+        XCTAssertEqual(totals.shown, 2)
+        XCTAssertEqual(totals.base, 4)
+        XCTAssertEqual(totals.cpu, 45)
+        XCTAssertEqual(totals.memory, 400)
+        XCTAssertEqual(totals.users, 1)
+        XCTAssertEqual(arrange(query: "12").0, [12], "a pid is matched whole")
+        XCTAssertEqual(arrange(query: "root").0, [12])
+        XCTAssertTrue(arrange(query: "nothing like it").0.isEmpty)
+
+        let (mine, own) = arrange(user: "me", limit: 2)
+        XCTAssertEqual(mine, [11, 10])
+        XCTAssertEqual(own.base, 3, "of this account's processes")
+        XCTAssertEqual(own.running, 4, "of everything running")
+    }
+
+    func testAccountsAreOrderedByTheMemoryTheyHold() {
+        let groups = LiveProcesses.groups(of: [
+            process(1, "launchd", cpu: 1, memory: 10, user: "root"), process(2, "a", cpu: 2, memory: 500),
+            process(3, "b", cpu: 3, memory: 400), process(4, "c", memory: 10, user: "_www"),
+        ])
+        XCTAssertEqual(groups.map(\.user), ["me", "_www", "root"], "equal holdings fall back to the name")
+        XCTAssertEqual(groups[0].count, 2)
+        XCTAssertEqual(groups[0].cpu, 5)
+        XCTAssertEqual(groups[0].memory, 900)
+        XCTAssertTrue(LiveProcesses.groups(of: []).isEmpty)
+    }
+
+    @MainActor
+    func testProcessRowSaysWhoOwnsItAndWhetherItIsPicked() {
+        let row = CGRect(x: 0, y: 0, width: 600, height: 30)
+        func paint(_ process: ProcessSample, picked: Bool = false, highlightCPU: Bool = true) -> [LiveOp] {
+            var canvas = LiveCanvas()
+            MonitorProcessRow.paint(process, picked: picked, highlightCPU: highlightCPU, in: row, on: &canvas)
+            return canvas.ops
+        }
+        func outlined(_ ops: [LiveOp]) -> Bool {
+            ops.contains { if case .outline = $0 { true } else { false } }
+        }
+        let plain = paint(process(500, "Notes", cpu: 12.5, memory: 2_000_000))
+        XCTAssertTrue(outlined(plain), "an empty box to tick")
+        XCTAssertEqual(texts(plain).map(\.text).filter { $0 == "Notes" }.count, 1)
+        XCTAssertFalse(texts(plain).contains { $0.text == "ROOT" || $0.text == "PROTECTED" })
+        XCTAssertTrue(texts(plain).contains { $0.text.hasPrefix("pid 500 · me · ") })
+
+        let picked = paint(process(500, "Notes"), picked: true)
+        XCTAssertFalse(outlined(picked))
+        XCTAssertTrue(texts(picked).contains { $0.text == "✓" })
+
+        XCTAssertTrue(texts(paint(process(77, "cron", user: "root"))).contains { $0.text == "ROOT" })
+        XCTAssertTrue(texts(paint(process(1, "launchd", user: "root"))).contains { $0.text == "PROTECTED" }, "what cannot be quit says so")
+
+        // The figures: CPU and memory, or memory alone.
+        XCTAssertNotEqual(
+            MonitorProcessRow.figures(process(5, "a", cpu: 3, memory: 4_000), highlightCPU: true),
+            MonitorProcessRow.figures(process(5, "a", cpu: 3, memory: 4_000), highlightCPU: false)
+        )
+        // Every piece of text stays inside the row, however narrow it gets.
+        for width in [40.0, 120, 300] {
+            var canvas = LiveCanvas()
+            let narrow = CGRect(x: 0, y: 0, width: width, height: 30)
+            MonitorProcessRow.paint(process(77, "a process with a very long name indeed", user: "root"), picked: false, highlightCPU: true, in: narrow, on: &canvas)
+            for text in texts(canvas.ops) {
+                XCTAssertGreaterThanOrEqual(text.rect.minX, 0, "at \(width)")
+                XCTAssertLessThanOrEqual(text.rect.maxX, width + 0.01, "at \(width)")
+            }
+        }
     }
 }

@@ -8,6 +8,10 @@ import SwiftUI
 struct ScreenScaffold<Actions: View, Content: View>: View {
     let title: String
     var subtitle: String? = nil
+    /// A subtitle that changes with the samples, drawn as a live slot. Set
+    /// with `liveSubtitle(_:)`: as a parameter it would take the place of
+    /// `actions` wherever that is written as a trailing closure.
+    private var liveSubtitle: LiveValue<String>? = nil
     var scrolls: Bool = true
     var systemPane: SystemPane? = nil
     @ViewBuilder var actions: () -> Actions
@@ -35,23 +39,37 @@ struct ScreenScaffold<Actions: View, Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
+            // A surface of its own, for a live subtitle. Without one it is nothing.
+            LiveSurface { header }
             Hairline()
             if scrolls {
+                // The whole screen is one live surface: a live slot anywhere
+                // in `content` is drawn by it (see `LiveSurface`).
                 ScrollView {
-                    VStack(alignment: .leading, spacing: compact ? 14 : 20) { content() }
-                        .padding(.horizontal, hPad)
-                        .padding(.vertical, compact ? 14 : 22)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                    LiveSurface {
+                        VStack(alignment: .leading, spacing: compact ? 14 : 20) { content() }
+                            .padding(.horizontal, hPad)
+                            .padding(.vertical, compact ? 14 : 22)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                    }
                 }
             } else {
-                VStack(alignment: .leading, spacing: 16) { content() }
-                    .padding(.horizontal, hPad)
-                    .padding(.vertical, compact ? 12 : 18)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                LiveSurface {
+                    VStack(alignment: .leading, spacing: 16) { content() }
+                        .padding(.horizontal, hPad)
+                        .padding(.vertical, compact ? 12 : 18)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
             }
         }
         .background(Theme.paper)
+    }
+
+    /// The same screen with a subtitle that follows the samples.
+    func liveSubtitle(_ text: LiveValue<String>?) -> ScreenScaffold {
+        var copy = self
+        copy.liveSubtitle = text
+        return copy
     }
 
     private var header: some View {
@@ -118,6 +136,9 @@ struct ScreenScaffold<Actions: View, Content: View>: View {
                     .foregroundStyle(Theme.muted)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if let liveSubtitle {
+                LiveText(.text(12), color: { _ in Theme.muted }, label: title, text: liveSubtitle)
             }
         }
     }
@@ -525,8 +546,10 @@ struct NavRow: View {
     let icon: String
     let title: String
     var subtitle: String? = nil
+    /// A second line that changes with every sample, drawn by the enclosing `LiveSurface`.
+    var liveSubtitle: LiveValue<String>? = nil
     var value: String? = nil
-    /// A value that changes with every sample, drawn by the enclosing `LiveSurface`.
+    /// A value that changes with every sample, drawn the same way.
     var liveValue: LiveValue<String>? = nil
     /// A string as wide as the live value gets.
     var liveSample = "00.00"
@@ -550,6 +573,9 @@ struct NavRow: View {
                     Text(title).font(Type.text(13, weight: .medium)).foregroundStyle(Theme.ink).lineLimit(1)
                     if let subtitle {
                         Text(subtitle).font(Type.text(11)).foregroundStyle(Theme.muted).lineLimit(1)
+                    }
+                    if let liveSubtitle {
+                        LiveText(.text(11), color: { _ in Theme.muted }, text: liveSubtitle)
                     }
                 }
                 Spacer(minLength: 8)

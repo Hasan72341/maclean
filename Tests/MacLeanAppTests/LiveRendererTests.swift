@@ -52,9 +52,9 @@ final class LiveRendererTests: XCTestCase {
     }
 
     @MainActor
-    private func draw(_ ops: [LiveOp], size: CGSize, scale: CGFloat = 2, name: String? = nil) async throws -> Picture {
+    private func draw(_ ops: [LiveOp], origin: CGPoint = .zero, size: CGSize, scale: CGFloat = 2, name: String? = nil) async throws -> Picture {
         let renderer = try await renderer()
-        let image = try XCTUnwrap(renderer.image(of: ops, size: size, scale: scale, color: Self.rgba))
+        let image = try XCTUnwrap(renderer.image(of: ops, origin: origin, size: size, scale: scale, color: Self.rgba))
         if let name, let directory = ProcessInfo.processInfo.environment["MACLEAN_LIVE_DUMP"] {
             // Over white, to be looked at.
             let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: image.width, pixelsHigh: image.height, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
@@ -79,6 +79,57 @@ final class LiveRendererTests: XCTestCase {
         XCTAssertEqual(picture.at(5, 5).a, 0, "nothing outside the box")
         XCTAssertEqual(picture.at(10.5, 10.5).a, 0, "the corner is rounded away")
         XCTAssertEqual(picture.at(10.5, 20).a, 255, "the middle of the rounded end is solid")
+    }
+
+    @MainActor
+    func testOutlineIsALineJustInsideItsBox() async throws {
+        let red = Color(.sRGB, red: 1, green: 0, blue: 0, opacity: 1)
+        let picture = try await draw([.outline(CGRect(x: 10, y: 10, width: 40, height: 20), radius: 4, lineWidth: 2, color: red)], size: CGSize(width: 60, height: 40), name: "outline")
+        XCTAssertEqual(picture.at(11, 20).a, 255, "the left side")
+        XCTAssertEqual(picture.at(30, 11).a, 255, "the top")
+        XCTAssertEqual(picture.at(49, 20).a, 255, "the right side")
+        XCTAssertEqual(picture.at(30, 20).a, 0, "hollow")
+        XCTAssertEqual(picture.at(14, 20).a, 0, "two points wide and no more")
+        XCTAssertEqual(picture.at(8, 20).a, 0, "nothing outside")
+        XCTAssertEqual(picture.at(10.5, 10.5).a, 0, "the corner is rounded away")
+    }
+
+    @MainActor
+    func testSegmentIsCutToTheRoundEndsOfItsBar() async throws {
+        let red = Color(.sRGB, red: 1, green: 0, blue: 0, opacity: 1)
+        let bar = CGRect(x: 10, y: 10, width: 100, height: 14)
+        let picture = try await draw(
+            [
+                .segment(CGRect(x: 10, y: 10, width: 30, height: 14), color: red, within: bar, radius: 7),
+                .segment(CGRect(x: 80, y: 10, width: 30, height: 14), color: red, within: bar, radius: 7),
+            ],
+            size: CGSize(width: 120, height: 34), name: "segment"
+        )
+        XCTAssertEqual(picture.at(25, 17).a, 255)
+        XCTAssertEqual(picture.at(10.5, 10.5).a, 0, "the bar's round end cuts the first stretch")
+        XCTAssertEqual(picture.at(38, 11).a, 255, "its other end is square")
+        XCTAssertEqual(picture.at(42, 17).a, 0, "and stops where it was told")
+        XCTAssertEqual(picture.at(82, 11).a, 255, "the last stretch starts square")
+        XCTAssertEqual(picture.at(109.5, 10.5).a, 0, "and ends round")
+        XCTAssertEqual(picture.at(60, 17).a, 0, "nothing between them")
+    }
+
+    @MainActor
+    func testAFrameShowsItsPartOfALongScreen() async throws {
+        let red = Color(.sRGB, red: 1, green: 0, blue: 0, opacity: 1)
+        let ops: [LiveOp] = [
+            .fill(CGRect(x: 10, y: 10, width: 20, height: 20), radius: 0, color: red),
+            .fill(CGRect(x: 10, y: 1_000, width: 20, height: 20), radius: 0, color: red),
+            .fill(CGRect(x: 10, y: 1_045, width: 20, height: 40), radius: 0, color: red),
+            .fill(CGRect(x: 10, y: 30_000, width: 20, height: 20), radius: 0, color: red),
+        ]
+        // Sixty points of the screen, starting 990 points down.
+        let picture = try await draw(ops, origin: CGPoint(x: 0, y: 990), size: CGSize(width: 60, height: 60))
+        XCTAssertEqual(picture.at(20, 20).a, 255, "what lies in the frame is drawn where it lies in it")
+        XCTAssertEqual(picture.at(20, 5).a, 0)
+        XCTAssertEqual(picture.at(20, 40).a, 0)
+        XCTAssertEqual(picture.at(20, 58).a, 255, "what straddles the edge is drawn up to it")
+        XCTAssertEqual(picture.ink(in: CGRect(x: 0, y: 0, width: 60, height: 60)), (20 * 20 + 20 * 5) * 4 * 255, "and nothing from elsewhere")
     }
 
     @MainActor

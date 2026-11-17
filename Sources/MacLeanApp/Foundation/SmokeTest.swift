@@ -657,10 +657,10 @@ enum SmokeTest {
                 return CGRect(x: rect.minX * scale, y: y * scale, width: rect.width * scale, height: rect.height * scale)
             }
             for surface in LiveHub.shared.all where surface.window === window && !surface.visibleRect.isEmpty {
-                guard let image = surface.snapshot() else { continue }
+                guard let drawn = surface.snapshot() else { continue }
                 context.saveGState()
                 context.clip(to: pixels(surface.convert(surface.visibleRect, to: view)))
-                context.draw(image, in: pixels(surface.convert(surface.bounds, to: view)))
+                context.draw(drawn.image, in: pixels(surface.convert(drawn.frame, to: view)))
                 context.restoreGState()
             }
         }
@@ -683,13 +683,27 @@ enum SmokeTest {
     ///   window opens behind whatever else is on screen; `hidden` and `closed`
     ///   are left to what the windows really report.
     /// - `MACLEAN_SMOKE_SECTION` picks the screen (default: dashboard);
-    ///   `MACLEAN_SMOKE_SCREEN=process` then opens the detail screen of a
-    ///   process (this one).
+    ///   `MACLEAN_SMOKE_SCREEN` then opens one of the Monitor screens behind
+    ///   it, by the names in `monitorScreens` (`cpu`, `memory`, `processes`,
+    ///   `process` for the detail screen of this process, and so on).
     /// - `MACLEAN_SMOKE_WARMUP` seconds are left out of the measurement.
     static var idleSeconds: [Double]? {
         guard let raw = ProcessInfo.processInfo.environment["MACLEAN_SMOKE_IDLE"] else { return nil }
         let values = raw.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
         return values.isEmpty ? nil : values
+    }
+
+    /// The Monitor screens the harness can open, by name.
+    static var monitorScreens: [String: MonitorRoute] {
+        [
+            "health": .healthScore, "cpu": .cpuOverview, "cores": .cores, "core": .coreDetail(0),
+            "load": .loadAverage, "topcpu": .topCPU, "memory": .memoryOverview, "pressure": .memoryPressure,
+            "topmemory": .topMemory, "processes": .processList, "process": .processDetail(Int(getpid())),
+            "users": .processUsers, "disk": .diskOverview, "diskio": .diskIO, "volumes": .volumes,
+            "volume": .volumeDetail("/"), "network": .networkOverview, "interface": .interfaceDetail("en0"),
+            "battery": .battery, "thermal": .thermal, "assertions": .powerAssertions, "system": .systemInfo,
+            "activity": .activityLog, "sampling": .samplingSettings,
+        ]
     }
 
     private static func runIdle(seconds: [Double], directory: URL) {
@@ -703,8 +717,8 @@ enum SmokeTest {
             SystemMonitor.shared.start()
             Navigator.shared.go(section)
             Navigator.shared.popToRoot()
-            if env["MACLEAN_SMOKE_SCREEN"] == "process" {
-                Navigator.shared.push(.monitor(.processDetail(Int(getpid()))))
+            if let name = env["MACLEAN_SMOKE_SCREEN"], let route = monitorScreens[name] {
+                Navigator.shared.push(.monitor(route))
             }
             // The copy is a real app with a real menu bar item: if someone
             // clicks around in it, the numbers are for some other screen.
@@ -714,7 +728,14 @@ enum SmokeTest {
             // "visible" state is pinned rather than left to what covers it.
             let visibility = LiveVisibility.shared
             if states.first == "visible" { visibility.forced = .window }
-            let window = NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true }
+            // The window may not be up yet when this starts: wait for it, or
+            // there is nothing to resize or to take a picture of.
+            @MainActor func mainWindow() -> NSWindow? { NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true } }
+            let patience = Date().addingTimeInterval(5)
+            while mainWindow() == nil, Date() < patience {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            let window = mainWindow()
             // MACLEAN_SMOKE_SIZE=WxH resizes the window first, e.g. tall enough
             // to show a whole screen; MACLEAN_SMOKE_SHOT=1 saves a picture of it.
             let size = (env["MACLEAN_SMOKE_SIZE"] ?? "").split(separator: "x").compactMap { Double($0) }

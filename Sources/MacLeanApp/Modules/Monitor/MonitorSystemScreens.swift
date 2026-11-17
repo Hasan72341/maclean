@@ -5,48 +5,99 @@ import SwiftUI
 // MARK: - Battery
 
 struct MonitorBatteryScreen: View {
-    @ObservedObject private var monitor = SystemMonitor.shared
-    @ObservedObject private var store = MonitorStore.shared
+    @ObservedObject private var shape = LiveShape.shared
+
+    @MainActor
+    private static func temperature(_ source: LiveSource) -> String {
+        source.s.battery?.temperatureC.map { String(format: "%.1f °C", $0) } ?? "—"
+    }
+
+    /// The larger of the design and full-charge capacities: what the bars are measured against.
+    @MainActor
+    private static func capacity(_ source: LiveSource) -> Double {
+        Double(max(source.s.battery?.designCapacity ?? 0, source.s.battery?.maxCapacity ?? 0, 1))
+    }
 
     var body: some View {
-        let s = monitor.latest
-        ScreenScaffold("Battery", subtitle: s.battery == nil ? "No internal battery" : "Internal battery · IOKit power sources") {
-            if let b = s.battery {
+        let facts = shape.facts
+        ScreenScaffold("Battery", subtitle: facts.hasBattery ? "Internal battery · IOKit power sources" : "No internal battery") {
+            if facts.hasBattery {
                 HStack(alignment: .center, spacing: 22) {
-                    RingGauge(value: Double(b.percent) / 100, label: "\(b.percent)%", caption: b.isCharging ? "charging" : (b.onAC ? "on AC" : "battery"),
-                              tint: b.percent < 20 ? Theme.danger : (b.percent < 40 ? Theme.warning : Theme.success), size: 140, lineWidth: 12)
+                    LiveRing(
+                        caption: facts.charging ? "charging" : (facts.onAC ? "on AC" : "battery"), size: 140, lineWidth: 12,
+                        spoken: "Battery charge", sample: "100%",
+                        tint: { source in
+                            let percent = source.s.battery?.percent ?? 100
+                            return percent < 20 ? Theme.danger : (percent < 40 ? Theme.warning : Theme.success)
+                        },
+                        value: { Double($0.s.battery?.percent ?? 0) / 100 },
+                        label: { "\($0.s.battery?.percent ?? 0)%" }
+                    )
                     TileGrid {
-                        StatTile(label: "Charge", value: "\(b.percent)%", tint: Theme.success, history: store.batteryHistory, icon: "battery.75")
-                        StatTile(label: "Time remaining", value: b.minutesRemaining.map { Format.duration(Double($0) * 60) } ?? (b.onAC ? "On AC" : "Calculating"))
-                        StatTile(label: "Cycle count", value: b.cycleCount.map { Format.count($0) } ?? "—", detail: "rated ~1,000 on modern Macs")
-                        StatTile(label: "Health", value: b.healthFraction.map { Format.percent($0) } ?? "—", detail: b.condition ?? "max vs design capacity",
-                                 tint: (b.healthFraction ?? 1) < 0.8 ? Theme.warning : Theme.success)
+                        LiveStatTile(label: "Charge", icon: "battery.75", tint: Theme.success, value: { "\($0.s.battery?.percent ?? 0)%" }, history: { $0.store.batteryHistory })
+                        LiveStatTile(label: "Time remaining", value: { source in
+                            guard let battery = source.s.battery else { return "—" }
+                            return battery.minutesRemaining.map { Format.duration(Double($0) * 60) } ?? (battery.onAC ? "On AC" : "Calculating")
+                        })
+                        LiveStatTile(
+                            label: "Cycle count",
+                            value: { $0.s.battery?.cycleCount.map { Format.count($0) } ?? "—" },
+                            detail: { _ in "rated ~1,000 on modern Macs" }
+                        )
+                        LiveStatTile(
+                            label: "Health",
+                            liveTint: { ($0.s.battery?.healthFraction ?? 1) < 0.8 ? Theme.warning : Theme.success },
+                            value: { $0.s.battery?.healthFraction.map { Format.percent($0) } ?? "—" },
+                            detail: { $0.s.battery?.condition ?? "max vs design capacity" }
+                        )
                     }
                 }
                 Card("Charge · live", trailing: "updates every 10 samples") {
-                    LiveChart(series: [.init(values: store.batteryHistory, color: Theme.success, label: "Charge %")], maxValue: 100, capacity: MonitorStore.historyLength, format: { String(format: "%.0f%%", $0) }, height: 130)
+                    LiveChartView(
+                        spec: LiveChartSpec(
+                            series: [.init(label: "Charge %", color: { _ in Theme.success }, values: { $0.store.batteryHistory })],
+                            maxValue: 100, capacity: MonitorStore.historyLength, format: { String(format: "%.0f%%", $0) }
+                        ),
+                        height: 130
+                    )
                 }
-                if !store.batteryTempHistory.isEmpty {
+                if facts.batteryHasTemperature {
                     Card("Temperature · live") {
                         VStack(alignment: .leading, spacing: 8) {
-                            LiveChart(series: [.init(values: store.batteryTempHistory, color: Theme.warning, label: "°C")], capacity: MonitorStore.historyLength, format: { String(format: "%.1f °C", $0) }, height: 110)
-                            MonitorStatsLine(values: store.batteryTempHistory, format: { String(format: "%.1f °C", $0) })
+                            LiveChartView(
+                                spec: LiveChartSpec(
+                                    series: [.init(label: "°C", color: { _ in Theme.warning }, values: { $0.store.batteryTempHistory })],
+                                    capacity: MonitorStore.historyLength, format: { String(format: "%.1f °C", $0) }
+                                ),
+                                height: 110
+                            )
+                            LiveStatsLine(values: { $0.store.batteryTempHistory }, format: { String(format: "%.1f °C", $0) })
                         }
                     }
                 }
                 Card("Capacity") {
                     VStack(alignment: .leading, spacing: 10) {
-                        if let design = b.designCapacity, let maxCap = b.maxCapacity {
-                            BarRow(label: "Full charge capacity", value: Double(maxCap), total: Double(max(design, maxCap)), valueText: "\(Format.count(maxCap)) mAh", tint: Theme.success)
-                            BarRow(label: "Design capacity", value: Double(design), total: Double(max(design, maxCap)), valueText: "\(Format.count(design)) mAh", tint: Theme.info)
-                            KeyValueRow(key: "Capacity lost", value: "\(Format.count(max(0, design - maxCap))) mAh")
+                        if facts.batteryHasCapacity {
+                            LiveBarRow(
+                                "Full charge capacity", tint: { _ in Theme.success },
+                                valueText: { "\(Format.count($0.s.battery?.maxCapacity ?? 0)) mAh" },
+                                fraction: { Double($0.s.battery?.maxCapacity ?? 0) / Self.capacity($0) }
+                            )
+                            LiveBarRow(
+                                "Design capacity", tint: { _ in Theme.info },
+                                valueText: { "\(Format.count($0.s.battery?.designCapacity ?? 0)) mAh" },
+                                fraction: { Double($0.s.battery?.designCapacity ?? 0) / Self.capacity($0) }
+                            )
+                            LiveKeyValueRow(key: "Capacity lost") {
+                                "\(Format.count(max(0, ($0.s.battery?.designCapacity ?? 0) - ($0.s.battery?.maxCapacity ?? 0)))) mAh"
+                            }
                         } else {
                             Text("Capacity figures are not reported by this battery.").font(Type.text(12)).foregroundStyle(Theme.muted)
                         }
-                        KeyValueRow(key: "Temperature", value: b.temperatureC.map { String(format: "%.1f °C", $0) } ?? "—")
-                        KeyValueRow(key: "Power source", value: b.onAC ? "AC adapter" : "Battery")
-                        KeyValueRow(key: "Charging", value: b.isCharging ? "Yes" : "No")
-                        KeyValueRow(key: "Condition", value: b.condition ?? "—")
+                        LiveKeyValueRow(key: "Temperature") { Self.temperature($0) }
+                        LiveKeyValueRow(key: "Power source") { $0.s.battery?.onAC == true ? "AC adapter" : "Battery" }
+                        LiveKeyValueRow(key: "Charging") { $0.s.battery?.isCharging == true ? "Yes" : "No" }
+                        LiveKeyValueRow(key: "Condition") { $0.s.battery?.condition ?? "—" }
                     }
                 }
                 NavRow(icon: "moon.zzz", title: "What keeps the Mac awake?", subtitle: "Power assertions draining battery", tint: Theme.muted, route: .monitor(.powerAssertions))
@@ -55,8 +106,8 @@ struct MonitorBatteryScreen: View {
                 EmptyPanel(icon: "powerplug", title: "No battery", message: "This Mac runs on AC power only — there is no internal battery to report.")
                 TileGrid {
                     StatTile(label: "Power", value: "AC", icon: "powerplug")
-                    StatTile(label: "Uptime", value: Format.duration(s.uptime))
-                    StatTile(label: "Thermal", value: s.thermalTitle, tint: MonitorFmt.thermalTint(s.thermalState))
+                    LiveStatTile(label: "Uptime", value: { Format.duration($0.s.uptime) })
+                    StatTile(label: "Thermal", value: facts.thermalTitle, tint: MonitorFmt.thermalTint(facts.thermal))
                 }
                 NavRow(icon: "moon.zzz", title: "Sleep blockers", subtitle: "Power assertions", tint: Theme.muted, route: .monitor(.powerAssertions))
             }
@@ -67,30 +118,54 @@ struct MonitorBatteryScreen: View {
 // MARK: - Thermal & uptime
 
 struct MonitorThermalScreen: View {
-    @ObservedObject private var monitor = SystemMonitor.shared
+    @ObservedObject private var shape = LiveShape.shared
+    // For the pmset report, published when it has been read.
     @ObservedObject private var store = MonitorStore.shared
+    /// When the Mac started, worked out once: it does not change while the screen is open.
+    @State private var boot = Date().addingTimeInterval(-ProcessInfo.processInfo.systemUptime)
 
     var body: some View {
-        let s = monitor.latest
-        let boot = Date().addingTimeInterval(-s.uptime)
+        let facts = shape.facts
+        let booted = Format.date(boot)
         ScreenScaffold("Thermal & Uptime", subtitle: "ProcessInfo thermal state, pmset thermal report and uptime") {
             TileGrid {
-                StatTile(label: "Thermal state", value: s.thermalTitle, tint: MonitorFmt.thermalTint(s.thermalState), history: store.thermalHistory, icon: "thermometer.medium")
-                StatTile(label: "Uptime", value: Format.duration(s.uptime), detail: "since \(Format.date(boot))", icon: "clock")
-                StatTile(label: "Load 1m", value: MonitorFmt.load(s.loadAverage.first ?? 0), history: monitor.loadHistory)
-                StatTile(label: "CPU", value: MonitorFmt.cpu(s.cpu.total), tint: Theme.accent, history: monitor.cpuHistory)
-                if let temp = s.battery?.temperatureC {
-                    StatTile(label: "Battery temp", value: String(format: "%.1f °C", temp), history: store.batteryTempHistory)
+                LiveStatTile(
+                    label: "Thermal state", icon: "thermometer.medium", tint: MonitorFmt.thermalTint(facts.thermal),
+                    value: { $0.s.thermalTitle }, history: { $0.store.thermalHistory }
+                )
+                LiveStatTile(label: "Uptime", icon: "clock", value: { Format.duration($0.s.uptime) }, detail: { _ in "since \(booted)" })
+                LiveStatTile(label: "Load 1m", value: { MonitorFmt.load($0.s.loadAverage.first ?? 0) }, history: { $0.monitor.loadHistory })
+                LiveStatTile(label: "CPU", tint: Theme.accent, value: { MonitorFmt.cpu($0.s.cpu.total) }, history: { $0.monitor.cpuHistory })
+                if facts.batteryHasTemperature {
+                    LiveStatTile(
+                        label: "Battery temp",
+                        value: { String(format: "%.1f °C", $0.s.battery?.temperatureC ?? 0) }, history: { $0.store.batteryTempHistory }
+                    )
                 }
             }
             Card("Thermal state history", trailing: "0 nominal · 1 fair · 2 serious · 3 critical") {
-                LiveChart(series: [.init(values: store.thermalHistory, color: MonitorFmt.thermalTint(s.thermalState), label: "State")], maxValue: 3, capacity: MonitorStore.historyLength, format: { String(format: "%.0f", $0) }, height: 110)
+                LiveChartView(
+                    spec: LiveChartSpec(
+                        series: [.init(label: "State", color: { MonitorFmt.thermalTint($0.s.thermalState) }, values: { $0.store.thermalHistory })],
+                        maxValue: 3, capacity: MonitorStore.historyLength
+                    ),
+                    height: 110
+                )
             }
             Card("CPU vs load · live") {
-                LiveChart(series: [
-                    .init(values: monitor.cpuHistory, color: Theme.accent, label: "CPU"),
-                    .init(values: monitor.loadHistory.map { $0 / Double(max(1, s.cpu.cores.count)) }, color: Theme.info, label: "Load / core", fill: false),
-                ], maxValue: 1, format: { MonitorFmt.cpu($0) }, height: 140)
+                LiveChartView(
+                    spec: LiveChartSpec(
+                        series: [
+                            .init(label: "CPU", color: { _ in Theme.accent }, values: { $0.monitor.cpuHistory }),
+                            .init(label: "Load / core", color: { _ in Theme.info }, fill: false, values: { source in
+                                let cores = Double(max(1, source.s.cpu.cores.count))
+                                return source.monitor.loadHistory.map { $0 / cores }
+                            }),
+                        ],
+                        maxValue: 1, format: { MonitorFmt.cpu($0) }
+                    ),
+                    height: 140
+                )
             }
             Card("pmset -g therm") {
                 VStack(alignment: .leading, spacing: 6) {
@@ -103,10 +178,10 @@ struct MonitorThermalScreen: View {
             }
             Card("Uptime") {
                 VStack(spacing: 2) {
-                    KeyValueRow(key: "Booted", value: Format.date(boot))
-                    KeyValueRow(key: "Uptime", value: Format.duration(s.uptime))
-                    KeyValueRow(key: "Seconds", value: CountFormat.string(Int(s.uptime)))
-                    KeyValueRow(key: "Processes", value: Format.count(s.processCount))
+                    KeyValueRow(key: "Booted", value: booted)
+                    LiveKeyValueRow(key: "Uptime") { Format.duration($0.s.uptime) }
+                    LiveKeyValueRow(key: "Seconds") { CountFormat.string(Int($0.s.uptime)) }
+                    LiveKeyValueRow(key: "Processes") { Format.count($0.s.processCount) }
                 }
             }
             NavRow(icon: "flame", title: "What is heating the Mac?", subtitle: "Top CPU processes", route: .monitor(.topCPU))
@@ -173,7 +248,6 @@ struct MonitorAssertionsScreen: View {
 
 struct MonitorSystemInfoScreen: View {
     @ObservedObject private var store = MonitorStore.shared
-    @ObservedObject private var monitor = SystemMonitor.shared
 
     var body: some View {
         ScreenScaffold("System Info", subtitle: "sysctl and system_profiler", actions: {
@@ -186,7 +260,13 @@ struct MonitorSystemInfoScreen: View {
                     StatTile(label: "Memory", value: Format.bytes(info.memory), icon: "memorychip")
                     StatTile(label: "Cores", value: "\(info.physicalCores)", detail: "\(info.logicalCores) logical", icon: "square.grid.3x3")
                     StatTile(label: "macOS", value: info.osVersion, icon: "apple.logo")
-                    StatTile(label: "Uptime", value: Format.duration(monitor.latest.uptime), detail: info.bootTime.map { "booted \(Format.date($0))" }, icon: "clock")
+                    LiveStatTile(
+                        label: "Uptime", icon: "clock", value: { Format.duration($0.s.uptime) },
+                        detail: info.bootTime.map { date -> LiveValue<String> in
+                            let booted = "booted \(Format.date(date))"
+                            return { _ in booted }
+                        }
+                    )
                 }
                 Card("Hardware") {
                     VStack(spacing: 2) {
@@ -311,24 +391,28 @@ struct MonitorActivityScreen: View {
 // MARK: - Sampling
 
 struct MonitorSamplingScreen: View {
-    @ObservedObject private var monitor = SystemMonitor.shared
-    @ObservedObject private var store = MonitorStore.shared
+    @ObservedObject private var shape = LiveShape.shared
 
     var body: some View {
-        let window = Double(SystemMonitor.historyLength) * monitor.intervalSeconds
+        let interval = shape.intervalSeconds
+        let paused = shape.paused
+        let window = Double(SystemMonitor.historyLength) * interval
         ScreenScaffold("Sampling", subtitle: "How often live metrics are read") {
             TileGrid {
-                StatTile(label: "Interval", value: String(format: "%g s", monitor.intervalSeconds), icon: "timer")
-                StatTile(label: "State", value: store.paused ? "Paused" : "Live", tint: store.paused ? Theme.warning : Theme.success)
+                StatTile(label: "Interval", value: String(format: "%g s", interval), icon: "timer")
+                StatTile(label: "State", value: paused ? "Paused" : "Live", tint: paused ? Theme.warning : Theme.success)
                 StatTile(label: "History window", value: Format.duration(window), detail: "\(SystemMonitor.historyLength) samples")
-                StatTile(label: "Samples taken", value: Format.count(store.sampleCount), detail: "since \(Format.date(store.startedAt))")
+                LiveStatTile(
+                    label: "Samples taken",
+                    value: { Format.count($0.store.sampleCount) }, detail: { "since \(Format.date($0.store.startedAt))" }
+                )
             }
             Card("Interval") {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 10) {
                         ForEach([0.5, 1.0, 2.0, 5.0], id: \.self) { value in
                             Button(String(format: "%g s", value)) { SettingsStore.shared.setInterval(value) }
-                                .buttonStyle(EditorialButtonStyle(kind: monitor.intervalSeconds == value ? .primary : .secondary))
+                                .buttonStyle(EditorialButtonStyle(kind: interval == value ? .primary : .secondary))
                         }
                     }
                     Text("Faster sampling makes graphs smoother but costs a little CPU. Processes are re-read every third sample with ps.")
@@ -337,24 +421,30 @@ struct MonitorSamplingScreen: View {
             }
             Card("Live sampling") {
                 HStack(spacing: 12) {
-                    Button(store.paused ? "Resume Sampling" : "Pause Sampling") { store.setPaused(!store.paused) }
-                        .buttonStyle(EditorialButtonStyle(kind: store.paused ? .primary : .secondary))
-                    Button("Reset Session Peaks") { store.resetPeaks() }
+                    Button(paused ? "Resume Sampling" : "Pause Sampling") { MonitorStore.shared.setPaused(!paused) }
+                        .buttonStyle(EditorialButtonStyle(kind: paused ? .primary : .secondary))
+                    Button("Reset Session Peaks") { MonitorStore.shared.resetPeaks() }
                         .buttonStyle(EditorialButtonStyle(kind: .ghost))
                     Spacer()
-                    Text(store.paused ? "Graphs are frozen" : "Updating").font(Type.text(11)).foregroundStyle(Theme.muted)
+                    Text(paused ? "Graphs are frozen" : "Updating").font(Type.text(11)).foregroundStyle(Theme.muted)
                 }
             }
             Card("Session peaks") {
                 VStack(spacing: 2) {
-                    KeyValueRow(key: "CPU", value: MonitorFmt.cpu1(store.peakCPU))
-                    KeyValueRow(key: "Memory used", value: Format.bytes(store.peakMemory))
-                    KeyValueRow(key: "Download", value: Format.rate(store.peakRx))
-                    KeyValueRow(key: "Upload", value: Format.rate(store.peakTx))
+                    LiveKeyValueRow(key: "CPU") { MonitorFmt.cpu1($0.store.peakCPU) }
+                    LiveKeyValueRow(key: "Memory used") { Format.bytes($0.store.peakMemory) }
+                    LiveKeyValueRow(key: "Download") { Format.rate($0.store.peakRx) }
+                    LiveKeyValueRow(key: "Upload") { Format.rate($0.store.peakTx) }
                 }
             }
             Card("Sampler cost") {
-                LiveChart(series: [.init(values: monitor.cpuHistory, color: Theme.accent, label: "System CPU")], maxValue: 1, format: { MonitorFmt.cpu($0) }, height: 90)
+                LiveChartView(
+                    spec: LiveChartSpec(
+                        series: [.init(label: "System CPU", color: { _ in Theme.accent }, values: { $0.monitor.cpuHistory })],
+                        maxValue: 1, format: { MonitorFmt.cpu($0) }
+                    ),
+                    height: 90
+                )
             }
         }
     }

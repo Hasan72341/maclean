@@ -79,7 +79,8 @@ final class LiveRenderer {
         var color: SIMD4<Float>
         var a: SIMD4<Float> = .zero
         var b: SIMD4<Float> = .zero
-        /// x: kind (0 glyph, 1 box, 2 ring, 3 graph).
+        /// x: kind (0 glyph, 1 box, 2 ring, 3 graph). For a box, z set means
+        /// "cut to the rounded box `b`, of corner radius y".
         var c: SIMD4<Float> = .zero
     }
 
@@ -89,12 +90,19 @@ final class LiveRenderer {
         var pad: Float = 0
     }
 
-    /// Encodes one frame of `ops` into `pass`. `size` is in points.
+    /// Encodes one frame into `pass`: the part of `ops` that falls in the
+    /// rectangle of `size` points at `origin`. Operations outside it are left out.
     func encode(
-        _ ops: [LiveOp], size: CGSize, scale: CGFloat,
+        _ ops: [LiveOp], origin: CGPoint = .zero, size: CGSize, scale: CGFloat,
         color resolve: (Color) -> SIMD4<Float>,
         pass: MTLRenderPassDescriptor, into commands: MTLCommandBuffer
     ) {
+        let frame = CGRect(origin: origin, size: size)
+        let shift = CGSize(width: -origin.x, height: -origin.y)
+        let ops = ops.compactMap { op -> LiveOp? in
+            guard op.reach.intersects(frame) else { return nil }
+            return origin == .zero ? op : op.moved(by: shift)
+        }
         guard let pipeline else { return }
         // If the atlas had to start afresh half way through, glyphs placed
         // earlier point at the old one: build the frame again.
@@ -134,6 +142,19 @@ final class LiveRenderer {
                 var instance = Instance(rect: Self.vector(rect), color: resolve(color))
                 instance.a.x = Float(min(radius, rect.width / 2, rect.height / 2))
                 instance.c.x = 1
+                instances.append(instance)
+
+            case .outline(let rect, let radius, let lineWidth, let color):
+                var instance = Instance(rect: Self.vector(rect), color: resolve(color))
+                instance.a.x = Float(min(radius, rect.width / 2, rect.height / 2))
+                instance.a.y = Float(lineWidth)
+                instance.c.x = 1
+                instances.append(instance)
+
+            case .segment(let rect, let color, let within, let radius):
+                var instance = Instance(rect: Self.vector(rect), color: resolve(color))
+                instance.b = SIMD4(Float(within.minX - rect.minX), Float(within.minY - rect.minY), Float(within.width), Float(within.height))
+                instance.c = SIMD4(1, Float(min(radius, within.width / 2, within.height / 2)), 1, 0)
                 instances.append(instance)
 
             case .arc(let rect, let lineWidth, let fraction, let color):
@@ -200,7 +221,7 @@ final class LiveRenderer {
 
     /// Draws `ops` off screen and hands back the picture (premultiplied, sRGB).
     /// For screenshots and tests; the window is drawn by `LiveSurfaceView`.
-    func image(of ops: [LiveOp], size: CGSize, scale: CGFloat, color resolve: (Color) -> SIMD4<Float>) -> CGImage? {
+    func image(of ops: [LiveOp], origin: CGPoint = .zero, size: CGSize, scale: CGFloat, color resolve: (Color) -> SIMD4<Float>) -> CGImage? {
         let width = Int((size.width * scale).rounded()), height = Int((size.height * scale).rounded())
         guard isReady, width > 0, height > 0 else { return nil }
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Self.pixelFormat, width: width, height: height, mipmapped: false)
@@ -216,7 +237,7 @@ final class LiveRenderer {
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         pass.colorAttachments[0].storeAction = .store
-        encode(ops, size: size, scale: scale, color: resolve, pass: pass, into: commands)
+        encode(ops, origin: origin, size: size, scale: scale, color: resolve, pass: pass, into: commands)
         #if !arch(arm64)
         if let blit = commands.makeBlitCommandEncoder() {
             blit.synchronize(resource: texture)
@@ -468,7 +489,11 @@ enum LiveShader {
             // A glyph: the quad is exactly its bitmap, pixel for pixel.
             alpha = atlas.read(uint2(i.a.xy + floor(p * u.scale))).r;
         } else if (kind == 1) {
-            alpha = clamp(0.5 - box(p, size, i.a.x) / px, 0.0, 1.0);
+            // A box, or with a line width only its edge.
+            float d = box(p, size, i.a.x);
+            if (i.a.y > 0.0) d = abs(d + i.a.y * 0.5) - i.a.y * 0.5;
+            alpha = clamp(0.5 - d / px, 0.0, 1.0);
+            if (i.c.z > 0.5) alpha *= clamp(0.5 - box(p - i.b.xy, i.b.zw, i.c.y) / px, 0.0, 1.0);
         } else if (kind == 2) {
             // A ring from twelve o'clock, clockwise, with round ends.
             float radius = i.a.x, halfWidth = i.a.y * 0.5, turn = i.a.z * 6.2831853;

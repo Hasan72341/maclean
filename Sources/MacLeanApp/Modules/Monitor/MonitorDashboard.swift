@@ -16,34 +16,25 @@ struct MonitorDashboardScreen: View {
             subtitle: shape.paused ? "Live sampling paused" : "Live system health · sampling every \(String(format: "%g", shape.intervalSeconds))s",
             actions: { MonitorPauseButton() }
         ) {
-            LiveSurface {
-                VStack(alignment: .leading, spacing: compact ? 14 : 20) {
-                    healthCard
-                    tiles
-                    Card("CPU & memory · live") {
-                        LiveChartView(
-                            spec: LiveChartSpec(
-                                series: [
-                                    .init(label: "CPU", color: { _ in Theme.accent }, values: { $0.monitor.cpuHistory }),
-                                    .init(label: "Memory", color: { _ in Theme.info }, fill: false, values: { $0.monitor.memoryHistory }),
-                                ],
-                                maxValue: 1,
-                                format: { MonitorFmt.cpu($0) }
-                            ),
-                            height: 150
-                        )
-                    }
-                    .overlay(alignment: .topTrailing) {
-                        LiveText(.mono(10), color: { _ in Theme.faint }, width: .like("last 120 samples"), align: .trailing) {
-                            "last \($0.monitor.cpuHistory.count) samples"
-                        }
-                        .padding(16)
-                    }
-                }
+            healthCard
+            tiles
+            Card("CPU & memory · live") {
+                LiveChartView(
+                    spec: LiveChartSpec(
+                        series: [
+                            .init(label: "CPU", color: { _ in Theme.accent }, values: { $0.monitor.cpuHistory }),
+                            .init(label: "Memory", color: { _ in Theme.info }, fill: false, values: { $0.monitor.memoryHistory }),
+                        ],
+                        maxValue: 1,
+                        format: { MonitorFmt.cpu($0) }
+                    ),
+                    height: 150
+                )
             }
+            .liveCardNote(like: "last 120 samples") { "last \($0.monitor.cpuHistory.count) samples" }
             // What follows is usually scrolled out of view. A lazy stack builds
-            // a section only once it is scrolled to, and each live one has a
-            // surface of its own, which draws only while it is on screen.
+            // a section only once it is scrolled to, and a live slot is read
+            // only while it is near the part of the screen in sight.
             LazyVStack(alignment: .leading, spacing: compact ? 14 : 20) {
                 DashboardFlowCharts()
                 quickActions
@@ -234,32 +225,30 @@ struct MonitorActivityRow: View {
 /// Network and disk graphs of the dashboard.
 private struct DashboardFlowCharts: View {
     var body: some View {
-        LiveSurface {
-            HStack(alignment: .top, spacing: 16) {
-                Card("Network · live") {
-                    LiveChartView(
-                        spec: LiveChartSpec(
-                            series: [
-                                .init(label: "Down", color: { _ in Theme.success }, values: { $0.monitor.netRxHistory }),
-                                .init(label: "Up", color: { _ in Theme.accent }, fill: false, values: { $0.monitor.netTxHistory }),
-                            ],
-                            format: { Format.rate($0) }
-                        ),
-                        height: 90
-                    )
-                }
-                Card("Disk I/O · live") {
-                    LiveChartView(
-                        spec: LiveChartSpec(
-                            series: [
-                                .init(label: "Read", color: { _ in Theme.info }, values: { $0.monitor.diskReadHistory }),
-                                .init(label: "Write", color: { _ in Theme.warning }, fill: false, values: { $0.monitor.diskWriteHistory }),
-                            ],
-                            format: { Format.rate($0) }
-                        ),
-                        height: 90
-                    )
-                }
+        HStack(alignment: .top, spacing: 16) {
+            Card("Network · live") {
+                LiveChartView(
+                    spec: LiveChartSpec(
+                        series: [
+                            .init(label: "Down", color: { _ in Theme.success }, values: { $0.monitor.netRxHistory }),
+                            .init(label: "Up", color: { _ in Theme.accent }, fill: false, values: { $0.monitor.netTxHistory }),
+                        ],
+                        format: { Format.rate($0) }
+                    ),
+                    height: 90
+                )
+            }
+            Card("Disk I/O · live") {
+                LiveChartView(
+                    spec: LiveChartSpec(
+                        series: [
+                            .init(label: "Read", color: { _ in Theme.info }, values: { $0.monitor.diskReadHistory }),
+                            .init(label: "Write", color: { _ in Theme.warning }, fill: false, values: { $0.monitor.diskWriteHistory }),
+                        ],
+                        format: { Format.rate($0) }
+                    ),
+                    height: 90
+                )
             }
         }
     }
@@ -296,19 +285,17 @@ private struct DashboardExplore: View {
         let facts = shape.facts
         VStack(alignment: .leading, spacing: 8) {
             SectionHeader(title: "Monitor", detail: "every metric, drill down")
-            LiveSurface {
-                TileGrid(minWidth: 260) {
-                    NavRow(icon: "flame", title: "Top CPU", subtitle: top.cpuName, value: top.cpuValue, route: .monitor(.topCPU))
-                    NavRow(icon: "memorychip", title: "Top Memory", subtitle: top.memoryName, value: top.memoryValue, tint: Theme.info, route: .monitor(.topMemory))
-                    NavRow(icon: "square.grid.3x3", title: "CPU Cores", subtitle: "per-core live load", value: "\(facts.coreCount)", route: .monitor(.cores))
-                    NavRow(icon: "chart.line.uptrend.xyaxis", title: "Load Average", subtitle: "1 / 5 / 15 minutes", liveValue: { MonitorFmt.load($0.s.loadAverage.first ?? 0) }, route: .monitor(.loadAverage))
-                    NavRow(icon: "gauge.with.needle", title: "Memory Pressure", subtitle: "swap and compression", value: facts.pressureTitle, tint: Theme.info, route: .monitor(.memoryPressure))
-                    NavRow(icon: "person.2", title: "Processes by User", subtitle: "grouped totals", route: .monitor(.processUsers))
-                    NavRow(icon: "externaldrive", title: "Volumes", subtitle: "mounted disks", tint: Theme.warning, route: .monitor(.volumes))
-                    NavRow(icon: "moon.zzz", title: "Sleep Blockers", subtitle: "power assertions", tint: Theme.muted, route: .monitor(.powerAssertions))
-                    NavRow(icon: "desktopcomputer", title: "System Info", subtitle: "model, chip, macOS", tint: Theme.muted, route: .monitor(.systemInfo))
-                    NavRow(icon: "slider.horizontal.3", title: "Sampling", subtitle: "interval, pause, peaks", value: "\(String(format: "%g", shape.intervalSeconds))s", tint: Theme.muted, route: .monitor(.samplingSettings))
-                }
+            TileGrid(minWidth: 260) {
+                NavRow(icon: "flame", title: "Top CPU", subtitle: top.cpuName, value: top.cpuValue, route: .monitor(.topCPU))
+                NavRow(icon: "memorychip", title: "Top Memory", subtitle: top.memoryName, value: top.memoryValue, tint: Theme.info, route: .monitor(.topMemory))
+                NavRow(icon: "square.grid.3x3", title: "CPU Cores", subtitle: "per-core live load", value: "\(facts.coreCount)", route: .monitor(.cores))
+                NavRow(icon: "chart.line.uptrend.xyaxis", title: "Load Average", subtitle: "1 / 5 / 15 minutes", liveValue: { MonitorFmt.load($0.s.loadAverage.first ?? 0) }, route: .monitor(.loadAverage))
+                NavRow(icon: "gauge.with.needle", title: "Memory Pressure", subtitle: "swap and compression", value: facts.pressureTitle, tint: Theme.info, route: .monitor(.memoryPressure))
+                NavRow(icon: "person.2", title: "Processes by User", subtitle: "grouped totals", route: .monitor(.processUsers))
+                NavRow(icon: "externaldrive", title: "Volumes", subtitle: "mounted disks", tint: Theme.warning, route: .monitor(.volumes))
+                NavRow(icon: "moon.zzz", title: "Sleep Blockers", subtitle: "power assertions", tint: Theme.muted, route: .monitor(.powerAssertions))
+                NavRow(icon: "desktopcomputer", title: "System Info", subtitle: "model, chip, macOS", tint: Theme.muted, route: .monitor(.systemInfo))
+                NavRow(icon: "slider.horizontal.3", title: "Sampling", subtitle: "interval, pause, peaks", value: "\(String(format: "%g", shape.intervalSeconds))s", tint: Theme.muted, route: .monitor(.samplingSettings))
             }
         }
         // The process list is only fetched while something asks for it, and

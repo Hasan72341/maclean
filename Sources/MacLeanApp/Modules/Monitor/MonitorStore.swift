@@ -137,7 +137,8 @@ enum MonitorProbe {
     }
 
     static func executablePath(_ pid: Int32) -> String? {
-        var buffer = [CChar](repeating: 0, count: 4 * 1024 * 4)
+        // PROC_PIDPATHINFO_MAXSIZE: a larger buffer is refused outright.
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
         let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
         guard length > 0 else { return nil }
         return cString(buffer)
@@ -415,8 +416,10 @@ final class MonitorStore: ObservableObject {
     static let shared = MonitorStore()
     static let historyLength = 120
 
-    // Fed by every sample. Not `@Published`: one change notice goes out per
-    // sample, and only while a window is on screen (see `SystemMonitor`).
+    // Fed by every sample, and deliberately not `@Published`: nothing here
+    // tells SwiftUI about a sample. The screens draw these through live slots
+    // (see `LiveSurface`), which read them when a frame is drawn. What is
+    // published below changes only when something is loaded or done.
     private(set) var processCPU: [Int32: [Double]] = [:]
     private(set) var processMemory: [Int32: [Double]] = [:]
     private(set) var interfaceRx: [String: [Double]] = [:]
@@ -449,9 +452,13 @@ final class MonitorStore: ObservableObject {
     @Published private(set) var vmStatsState: LoadState = .idle
     @Published private(set) var snapshots: [String] = []
     @Published private(set) var snapshotsState: LoadState = .idle
-    @Published private(set) var parents: [Int32: Int32] = [:]
-    @Published private(set) var parentsState: LoadState = .idle
-    @Published private(set) var details: [Int32: MonitorProcessDetails] = [:]
+    // Read again every couple of seconds while a process is on show, so not
+    // published either: `processFactsChanged` says when they were.
+    private(set) var parents: [Int32: Int32] = [:]
+    private var parentsState: LoadState = .idle
+    private(set) var details: [Int32: MonitorProcessDetails] = [:]
+    /// The details of a process, or the process tree, were read again.
+    let processFactsChanged = PassthroughSubject<Void, Never>()
     @Published private(set) var trash: SizeInfo?
     @Published private(set) var trashState: LoadState = .idle
     @Published var lastCommand: MonitorCommandOutput?
@@ -460,7 +467,6 @@ final class MonitorStore: ObservableObject {
 
     private var cancellables: Set<AnyCancellable> = []
     private var lastInterfaceBytes: [String: (rx: Int64, tx: Int64, date: Date)] = [:]
-    private var unseenChanges = false
 
     private init() {
         // The monitor sends on the main actor, inside its no-animation
@@ -481,29 +487,9 @@ final class MonitorStore: ObservableObject {
                 MainActor.assumeIsolated { self?.clearHistory() }
             }
             .store(in: &cancellables)
-        monitor.presentHeldChanges
-            .sink { [weak self] in
-                MainActor.assumeIsolated {
-                    guard let self, self.unseenChanges else { return }
-                    self.unseenChanges = false
-                    self.objectWillChange.send()
-                }
-            }
-            .store(in: &cancellables)
     }
 
     // MARK: Live ingestion
-
-    /// Tells the views about a change when the monitor is showing this sample,
-    /// or holds it until the monitor says to show what was held back.
-    private func noteChange() {
-        if SystemMonitor.shared.presenting {
-            unseenChanges = false
-            objectWillChange.send()
-        } else {
-            unseenChanges = true
-        }
-    }
 
     private func clearHistory() {
         interfaceRx = [:]
@@ -519,7 +505,6 @@ final class MonitorStore: ObservableObject {
 
     private func ingest(processes list: [ProcessSample]) {
         guard !list.isEmpty else { return }
-        noteChange()
         var cpu = processCPU
         var memory = processMemory
         let alive = Set(list.map(\.pid))
@@ -537,7 +522,6 @@ final class MonitorStore: ObservableObject {
 
     private func ingest(snapshot s: MetricsSnapshot) {
         guard s.processCount > 0 else { return }
-        noteChange()
         sampleCount += 1
         peakCPU = max(peakCPU, s.cpu.total)
         peakMemory = max(peakMemory, s.memory.used)
@@ -584,6 +568,7 @@ final class MonitorStore: ObservableObject {
         peakTx = 0
         startedAt = Date()
         sampleCount = 0
+        LiveHub.shared.redraw()
     }
 
     // MARK: Sampling control
@@ -662,11 +647,13 @@ final class MonitorStore: ObservableObject {
         parentsState = .loading("Reading process tree…")
         parents = await engine { MonitorProbe.parentMap() }
         parentsState = .loaded(Date())
+        processFactsChanged.send()
     }
 
     func refreshDetails(_ pid: Int32) async {
         let value = await engine { MonitorProbe.details(pid) }
         details[pid] = value
+        processFactsChanged.send()
     }
 
     func children(of pid: Int32) -> [Int32] {

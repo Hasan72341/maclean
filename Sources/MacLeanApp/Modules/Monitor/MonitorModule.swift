@@ -43,14 +43,14 @@ enum MonitorModule {
         case .cores: MonitorCoresScreen()
         case .coreDetail(let index): MonitorCoreDetailScreen(index: index)
         case .loadAverage: MonitorLoadScreen()
-        case .topCPU: MonitorTopProcessesScreen(mode: .cpu)
+        case .topCPU: MonitorTopProcessesScreen(mode: .cpu).id("cpu")
         case .memoryOverview: MonitorMemoryScreen()
         case .memoryPressure: MonitorPressureScreen()
-        case .topMemory: MonitorTopProcessesScreen(mode: .memory)
-        case .processList: MonitorProcessListScreen(userFilter: nil)
-        case .processDetail(let pid): MonitorProcessDetailScreen(pid: Int32(truncatingIfNeeded: pid))
+        case .topMemory: MonitorTopProcessesScreen(mode: .memory).id("memory")
+        case .processList: MonitorProcessListScreen(userFilter: nil).id("all")
+        case .processDetail(let pid): MonitorProcessDetailScreen(pid: Int32(truncatingIfNeeded: pid)).id(pid)
         case .processUsers: MonitorProcessUsersScreen()
-        case .userProcesses(let user): MonitorProcessListScreen(userFilter: user)
+        case .userProcesses(let user): MonitorProcessListScreen(userFilter: user).id("user:" + user)
         case .diskOverview: MonitorDiskScreen()
         case .diskIO: MonitorDiskIOScreen()
         case .volumes: MonitorVolumesScreen()
@@ -132,13 +132,27 @@ enum MonitorFmt {
 
 /// Wraps a tile (or any view) as a button pushing a Monitor route.
 struct MonitorLink<Content: View>: View {
-    let route: MonitorRoute
+    /// Where a click goes, asked at the click: a row that shows whichever
+    /// process is busiest now has no fixed destination.
+    let destination: @MainActor () -> MonitorRoute?
     @ViewBuilder var content: () -> Content
     @EnvironmentObject private var nav: Navigator
     @State private var hovering = false
 
+    init(route: MonitorRoute, @ViewBuilder content: @escaping () -> Content) {
+        self.destination = { route }
+        self.content = content
+    }
+
+    init(to destination: @escaping @MainActor () -> MonitorRoute?, @ViewBuilder content: @escaping () -> Content) {
+        self.destination = destination
+        self.content = content
+    }
+
     var body: some View {
-        Button { nav.push(.monitor(route)) } label: {
+        Button {
+            if let route = destination() { nav.push(.monitor(route)) }
+        } label: {
             content()
                 .overlay(alignment: .topTrailing) {
                     Image(systemName: "chevron.right")
@@ -153,25 +167,43 @@ struct MonitorLink<Content: View>: View {
     }
 }
 
-struct MonitorStatsLine: View {
-    let values: [Double]
-    let format: (Double) -> String
+/// A bar for whichever process is at `rank` in the CPU or memory order; a
+/// click opens the process it shows at that moment.
+struct MonitorRankedProcessBar: View {
+    enum Order { case cpu, memory }
+    let rank: Int
+    let order: Order
+    var tint: Color = Theme.accent
 
-    var body: some View {
-        HStack(spacing: 18) {
-            stat("NOW", values.last ?? 0)
-            stat("AVG", MonitorFmt.average(values))
-            stat("MIN", values.min() ?? 0)
-            stat("PEAK", values.max() ?? 0)
-            Spacer()
-            Text("\(values.count) samples").font(Type.mono(9)).foregroundStyle(Theme.faint)
+    @MainActor
+    static func process(_ rank: Int, _ order: Order) -> ProcessSample? {
+        let list = order == .cpu ? LiveProcesses.shared.byCPU : LiveProcesses.shared.byMemory
+        return rank < list.count ? list[rank] : nil
+    }
+
+    /// How full the bar is: against the busiest process, and for CPU against
+    /// one whole core at least.
+    @MainActor
+    static func fraction(_ rank: Int, _ order: Order) -> Double {
+        guard let own = process(rank, order), let first = process(0, order) else { return 0 }
+        switch order {
+        case .cpu: return own.cpu / max(100, first.cpu)
+        case .memory: return Double(own.memory) / Double(max(1, first.memory))
         }
     }
 
-    private func stat(_ label: String, _ value: Double) -> some View {
-        HStack(spacing: 5) {
-            Text(label).font(Type.mono(9, weight: .semibold)).foregroundStyle(Theme.faint)
-            Text(format(value)).font(Type.mono(11, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
+    var body: some View {
+        MonitorLink(to: { [rank, order] in Self.process(rank, order).map { .processDetail(Int($0.pid)) } }) {
+            LiveBarRow(
+                label: { [rank, order] _ in Self.process(rank, order).map { "\($0.name)  ·  \($0.pid)" } ?? "" },
+                tint: { [tint] _ in tint },
+                valueText: { [rank, order] _ in
+                    guard let process = Self.process(rank, order) else { return "" }
+                    return order == .cpu ? MonitorFmt.psCPU(process.cpu) : Format.bytes(process.memory)
+                },
+                fraction: { [rank, order] _ in Self.fraction(rank, order) }
+            )
+            .padding(.trailing, 24)
         }
     }
 }

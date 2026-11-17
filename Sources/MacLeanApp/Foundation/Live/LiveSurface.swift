@@ -74,25 +74,34 @@ struct LivePlaced {
 }
 
 /// A region whose live slots are drawn together by one layer laid over it:
-/// a Metal layer, or a SwiftUI `Canvas` when Metal is not in use. SwiftUI lays
-/// out and draws everything that does not change with a sample (cards,
-/// labels, icons, buttons) exactly as before.
+/// a Metal layer, or SwiftUI when Metal is not in use. SwiftUI lays out and
+/// draws everything that does not change with a sample (cards, labels, icons,
+/// buttons) exactly as before.
+///
+/// Every `ScreenScaffold` is one, so a slot anywhere on a screen is drawn; a
+/// region outside a screen (the sidebar, the status strip) declares its own.
+/// A region without slots costs nothing.
 struct LiveSurface<Content: View>: View {
     @ObservedObject private var mode = LiveRendering.shared
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        content().overlayPreferenceValue(LiveItemsKey.self) { items in
-            GeometryReader { proxy in
-                let placed = items.map { LivePlaced(rect: proxy[$0.bounds], content: $0.content) }
-                if mode.usesMetal {
-                    LiveSurfaceHost(items: placed).accessibilityHidden(true)
-                } else {
-                    LiveFallback(items: placed)
+        content()
+            .overlayPreferenceValue(LiveItemsKey.self) { items in
+                if !items.isEmpty {
+                    GeometryReader { proxy in
+                        let placed = items.map { LivePlaced(rect: proxy[$0.bounds], content: $0.content) }
+                        if mode.usesMetal {
+                            LiveSurfaceHost(items: placed).accessibilityHidden(true)
+                        } else {
+                            LiveFallback(items: placed)
+                        }
+                    }
+                    .allowsHitTesting(false)
                 }
             }
-            .allowsHitTesting(false)
-        }
+            // A slot belongs to the nearest surface around it, and to no other.
+            .transformPreference(LiveItemsKey.self) { $0.removeAll() }
     }
 }
 
@@ -158,35 +167,57 @@ struct LiveText: View {
 
 // MARK: - SwiftUI fallback
 
-/// Draws a surface's slots with SwiftUI: the same operations, replayed in
-/// one `Canvas`, re-evaluated with every sample. Each labelled number also
-/// gets an invisible element that VoiceOver can read.
+/// Draws a surface's slots with SwiftUI: the same operations replayed in
+/// `Canvas`es, re-evaluated whenever the Metal layer would have drawn a frame.
+/// A screen can be far longer than a canvas may be, so the slots are grouped
+/// into bands down the surface, one canvas each, and a band exists only where
+/// there are slots. A labelled slot also gets an invisible element that
+/// VoiceOver can read.
 private struct LiveFallback: View {
     let items: [LivePlaced]
-    @ObservedObject private var monitor = SystemMonitor.shared
-    @ObservedObject private var store = MonitorStore.shared
+    @ObservedObject private var hub = LiveHub.shared
+
+    /// Room around a band for what reaches past its slots (a ring's stroke, a descender).
+    private static let bleed: CGFloat = 8
 
     var body: some View {
-        let source = LiveSource(monitor: monitor, store: store)
-        let ops = items.flatMap { LiveCanvas.paint($0.content, in: $0.rect, from: source) }
-        Canvas { context, _ in
-            for op in ops { Self.draw(op, in: &context) }
-        }
-        .accessibilityHidden(true)
-        .overlay(alignment: .topLeading) {
-            ZStack(alignment: .topLeading) {
-                ForEach(Array(items.enumerated()), id: \.offset) { item in
-                    if case .text(let spec) = item.element.content, let label = spec.label {
-                        Color.clear
-                            .frame(width: item.element.rect.width, height: item.element.rect.height)
-                            .accessibilityElement()
-                            .accessibilityLabel(label)
-                            .accessibilityValue(spec.text(source))
-                            .offset(x: item.element.rect.minX, y: item.element.rect.minY)
-                    }
+        let source = LiveSource.shared
+        ZStack(alignment: .topLeading) {
+            ForEach(LiveBand.split(items)) { band in
+                let frame = band.frame.insetBy(dx: -Self.bleed, dy: -Self.bleed)
+                let ops = band.items.flatMap {
+                    LiveCanvas.paint($0.content, in: $0.rect.offsetBy(dx: -frame.minX, dy: -frame.minY), from: source)
+                }
+                Canvas { context, _ in
+                    for op in ops { Self.draw(op, in: &context) }
+                }
+                .frame(width: frame.width, height: frame.height)
+                .offset(x: frame.minX, y: frame.minY)
+                .accessibilityHidden(true)
+            }
+            ForEach(Array(items.enumerated()), id: \.offset) { item in
+                if let spoken = Self.spoken(item.element.content, from: source) {
+                    Color.clear
+                        .frame(width: max(1, item.element.rect.width), height: max(1, item.element.rect.height))
+                        .offset(x: item.element.rect.minX, y: item.element.rect.minY)
+                        .accessibilityElement()
+                        .accessibilityLabel(spoken.label)
+                        .accessibilityValue(spoken.value)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    /// What VoiceOver says for a slot, if it has a name.
+    private static func spoken(_ content: LiveContent, from source: LiveSource) -> (label: String, value: String)? {
+        switch content {
+        case .text(let spec):
+            return spec.label.map { ($0, spec.text(source)) }
+        case .draw(let painter):
+            return painter.label.map { ($0, painter.spoken?(source) ?? "") }
+        default:
+            return nil
         }
     }
 
@@ -194,6 +225,15 @@ private struct LiveFallback: View {
         switch op {
         case .fill(let rect, let radius, let color):
             context.fill(Path(roundedRect: rect, cornerRadius: radius), with: .color(color))
+
+        case .outline(let rect, let radius, let lineWidth, let color):
+            let inner = rect.insetBy(dx: lineWidth / 2, dy: lineWidth / 2)
+            context.stroke(Path(roundedRect: inner, cornerRadius: max(0, radius - lineWidth / 2)), with: .color(color), lineWidth: lineWidth)
+
+        case .segment(let rect, let color, let within, let radius):
+            var clipped = context
+            clipped.clip(to: Path(roundedRect: within, cornerRadius: radius))
+            clipped.fill(Path(rect), with: .color(color))
 
         case .arc(let rect, let lineWidth, let fraction, let color):
             var path = Path()
@@ -256,31 +296,65 @@ private struct LiveSurfaceHost: NSViewRepresentable {
     }
 }
 
-/// The view behind a `LiveSurface`: a transparent Metal layer that draws a
-/// frame when the hub says a sample arrived or when its slots moved, and
-/// never otherwise.
+/// A stretch of a surface and the slots that start in it.
+struct LiveBand: Identifiable {
+    /// How tall a band is, before the slots in it are measured.
+    static let height: CGFloat = 480
+
+    var id: Int
+    var items: [LivePlaced]
+    /// The smallest rectangle around the slots.
+    var frame: CGRect
+
+    static func split(_ items: [LivePlaced]) -> [LiveBand] {
+        var bands: [Int: LiveBand] = [:]
+        for item in items where item.rect.width > 0 && item.rect.height > 0 {
+            let index = Int((item.rect.minY / height).rounded(.down))
+            if bands[index] == nil {
+                bands[index] = LiveBand(id: index, items: [item], frame: item.rect)
+            } else {
+                bands[index]!.items.append(item)
+                bands[index]!.frame = bands[index]!.frame.union(item.rect)
+            }
+        }
+        return bands.values.sorted { $0.id < $1.id }
+    }
+}
+
+/// The view behind a `LiveSurface`. It is as large as the surface (for a
+/// screen, the whole scrolling content) and draws nothing itself: a Metal
+/// layer inside it covers only the part in sight plus a margin, and is moved
+/// along as the surface scrolls. So a screen costs one layer about the size
+/// of the window however long it is, and scrolling a little costs nothing.
 ///
 /// Frames are not left to AppKit's display pass, which does not call a view
 /// back for a Metal layer hosted by SwiftUI. A surface marks itself as needing
 /// a frame and the hub draws it at the end of the same turn of the run loop,
 /// just before Core Animation commits, so the frame goes out with whatever
-/// SwiftUI laid out in that turn.
+/// SwiftUI laid out, or was scrolled, in that turn.
 final class LiveSurfaceView: NSView {
     var items: [LivePlaced] = [] {
         didSet { setNeedsFrame() }
     }
 
+    /// How far beyond the part in sight the layer reaches.
+    static let margin: CGFloat = 160
+    /// The least drawn content kept beyond the part in sight before the layer is moved.
+    static let slack: CGFloat = 32
+
+    private let canvas = LiveCanvasView()
     private var colors: [Color: SIMD4<Float>] = [:]
     private(set) var needsFrame = false
     /// The next frame follows a change of layout rather than a new sample.
     private var layoutChanged = true
-    /// A frame was skipped because the view was scrolled out of sight.
+    /// A frame was skipped because the view was out of sight.
     private var stale = false
-    private var scrollWatch: NSObjectProtocol?
+    private var watches: [NSObjectProtocol] = []
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        wantsLayer = true
+        canvas.isHidden = true
+        addSubview(canvas)
     }
 
     @available(*, unavailable)
@@ -291,19 +365,6 @@ final class LiveSurfaceView: NSView {
     /// Clicks go to the SwiftUI buttons underneath.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    override func makeBackingLayer() -> CALayer {
-        let layer = CAMetalLayer()
-        layer.device = LiveRenderer.shared?.device
-        layer.pixelFormat = LiveRenderer.pixelFormat
-        layer.framebufferOnly = true
-        layer.isOpaque = false
-        layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
-        // A frame a second needs no deeper queue, and each drawable is the
-        // size of the whole surface.
-        layer.maximumDrawableCount = 2
-        return layer
-    }
-
     /// Asks for a frame at the end of this turn of the run loop. `layout`
     /// says the slots moved or changed size, as opposed to new numbers.
     func setNeedsFrame(layout: Bool = true) {
@@ -313,12 +374,32 @@ final class LiveSurfaceView: NSView {
     }
 
     /// The part of the view inside its scroll view and window.
-    private var isInSight: Bool { !visibleRect.intersection(bounds).isEmpty }
+    private var inSight: CGRect {
+        let visible = visibleRect.intersection(bounds)
+        return visible.isNull ? .zero : visible
+    }
+
+    /// Where the layer goes for a part in sight: that part and a margin, kept
+    /// inside the surface, and the same size wherever the surface is scrolled
+    /// to, so the layer keeps its buffers.
+    static func window(for visible: CGRect, in bounds: CGRect, margin: CGFloat = margin) -> CGRect {
+        let width = min(bounds.width, visible.width.rounded(.up) + 2 * margin)
+        let height = min(bounds.height, visible.height.rounded(.up) + 2 * margin)
+        let x = min(max(visible.minX.rounded(.down) - margin, bounds.minX), bounds.maxX - width)
+        let y = min(max(visible.minY.rounded(.down) - margin, bounds.minY), bounds.maxY - height)
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    /// Whether a layer at `frame` still covers the part in sight with room to spare.
+    static func covers(_ frame: CGRect, visible: CGRect, in bounds: CGRect, slack: CGFloat = slack) -> Bool {
+        let wanted = visible.insetBy(dx: -slack, dy: -slack).intersection(bounds)
+        return wanted.isNull || frame.insetBy(dx: -0.5, dy: -0.5).contains(wanted)
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if let scrollWatch { NotificationCenter.default.removeObserver(scrollWatch) }
-        scrollWatch = nil
+        for watch in watches { NotificationCenter.default.removeObserver(watch) }
+        watches = []
         guard window != nil else {
             LiveHub.shared.remove(self)
             return
@@ -326,15 +407,25 @@ final class LiveSurfaceView: NSView {
         LiveHub.shared.add(self)
         if let clip = enclosingScrollView?.contentView {
             clip.postsBoundsChangedNotifications = true
-            scrollWatch = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    // Scrolled back into sight with an old frame showing.
-                    guard let self, self.stale, self.isInSight else { return }
-                    self.setNeedsFrame()
-                }
+            clip.postsFrameChangedNotifications = true
+            for name in [NSView.boundsDidChangeNotification, NSView.frameDidChangeNotification] {
+                watches.append(NotificationCenter.default.addObserver(forName: name, object: clip, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.scrolled() }
+                })
             }
         }
         setNeedsFrame()
+    }
+
+    /// The scroll view moved or changed size: a frame is needed only once the
+    /// layer no longer covers what is in sight.
+    private func scrolled() {
+        let visible = inSight
+        guard !visible.isEmpty else { return }
+        if stale || canvas.isHidden || !Self.covers(canvas.frame, visible: visible, in: bounds)
+            || canvas.frame.size != Self.window(for: visible, in: bounds).size {
+            setNeedsFrame()
+        }
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -354,17 +445,22 @@ final class LiveSurfaceView: NSView {
         setNeedsFrame()
     }
 
-    /// A new sample: draw again, unless nobody could see it.
+    /// New numbers: draw again, unless nobody could see them.
     func sampleArrived() {
-        if isInSight { setNeedsFrame(layout: false) } else { stale = true }
+        if inSight.isEmpty { stale = true } else { setNeedsFrame(layout: false) }
     }
 
     // MARK: Drawing
 
-    func ops() -> [LiveOp] {
+    /// The operations for the slots that reach into `frame`. A slot outside
+    /// it is not asked for its value at all.
+    func ops(in frame: CGRect) -> [LiveOp] {
         var canvas = LiveCanvas()
         let source = LiveSource.shared
-        for item in items { item.content.paint(in: item.rect, from: source, on: &canvas) }
+        let near = frame.insetBy(dx: -12, dy: -12)
+        for item in items where item.rect.intersects(near) {
+            item.content.paint(in: item.rect, from: source, on: &canvas)
+        }
         return canvas.ops
     }
 
@@ -386,20 +482,35 @@ final class LiveSurfaceView: NSView {
         guard needsFrame else { return }
         guard let renderer = LiveRenderer.shared, renderer.isReady else { return }
         needsFrame = false
-        guard let metal = layer as? CAMetalLayer, let window else { return }
-        let scale = window.backingScaleFactor
-        let size = bounds.size
-        let pixels = CGSize(width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
-        guard pixels.width >= 1, pixels.height >= 1, pixels.width <= 16_384, pixels.height <= 16_384 else { return }
-        guard isInSight else {
+        guard let metal = canvas.layer as? CAMetalLayer, let window else { return }
+        let visible = inSight
+        guard !visible.isEmpty, !items.isEmpty else {
             stale = true
+            if !canvas.isHidden { canvas.isHidden = true }
             return
         }
         stale = false
+
+        var frame = canvas.frame
+        let wanted = Self.window(for: visible, in: bounds)
+        if canvas.isHidden || frame.size != wanted.size || !Self.covers(frame, visible: visible, in: bounds) {
+            frame = wanted
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            canvas.frame = frame
+            canvas.isHidden = false
+            CATransaction.commit()
+            // The layer moved: its new picture must land with the move.
+            layoutChanged = true
+        }
+
+        let scale = window.backingScaleFactor
+        let pixels = CGSize(width: (frame.width * scale).rounded(), height: (frame.height * scale).rounded())
+        guard pixels.width >= 1, pixels.height >= 1, pixels.width <= 16_384, pixels.height <= 16_384 else { return }
         // A frame that follows a change of layout goes out with the same
         // Core Animation transaction as the layout, so numbers never lag
-        // their cards while the window is resized. A frame that only carries
-        // new numbers is handed over without waiting for the GPU.
+        // their cards while the window is resized or scrolled. A frame that
+        // only carries new numbers is handed over without waiting for the GPU.
         let withLayout = layoutChanged
         layoutChanged = false
         if metal.presentsWithTransaction != withLayout { metal.presentsWithTransaction = withLayout }
@@ -414,7 +525,7 @@ final class LiveSurfaceView: NSView {
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         pass.colorAttachments[0].storeAction = .store
-        renderer.encode(ops(), size: size, scale: scale, color: rgba, pass: pass, into: commands)
+        renderer.encode(ops(in: frame), origin: frame.origin, size: frame.size, scale: scale, color: rgba, pass: pass, into: commands)
         if withLayout {
             commands.commit()
             commands.waitUntilScheduled()
@@ -426,19 +537,55 @@ final class LiveSurfaceView: NSView {
         LiveHub.shared.counts.frames += 1
     }
 
-    /// What the layer shows, drawn off screen: for screenshots, which cannot
-    /// capture a Metal layer from inside the app.
-    func snapshot() -> CGImage? {
-        guard let renderer = LiveRenderer.shared, bounds.width >= 1, bounds.height >= 1 else { return nil }
-        return renderer.image(of: ops(), size: bounds.size, scale: window?.backingScaleFactor ?? 2, color: rgba)
+    /// What the layer shows, drawn off screen, and where in this view it is:
+    /// for screenshots, which cannot capture a Metal layer from inside the app.
+    func snapshot() -> (image: CGImage, frame: CGRect)? {
+        let visible = inSight
+        guard let renderer = LiveRenderer.shared, !visible.isEmpty, !items.isEmpty else { return nil }
+        let frame = Self.window(for: visible, in: bounds)
+        guard frame.width >= 1, frame.height >= 1,
+              let image = renderer.image(of: ops(in: frame), origin: frame.origin, size: frame.size, scale: window?.backingScaleFactor ?? 2, color: rgba)
+        else { return nil }
+        return (image, frame)
+    }
+}
+
+/// The Metal layer itself: a transparent view that `LiveSurfaceView` keeps
+/// over the part of itself that is in sight.
+private final class LiveCanvasView: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func makeBackingLayer() -> CALayer {
+        let layer = CAMetalLayer()
+        layer.device = LiveRenderer.shared?.device
+        layer.pixelFormat = LiveRenderer.pixelFormat
+        layer.framebufferOnly = true
+        layer.isOpaque = false
+        layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        // A frame a second needs no deeper queue, and each drawable is the
+        // size of the whole layer.
+        layer.maximumDrawableCount = 2
+        return layer
     }
 }
 
 /// Tells every surface when to draw: on each sample that is being shown
 /// (`SystemMonitor` decides that from who is looking), once more when
 /// held-back samples are released, and whenever a surface asks for a frame.
+/// The SwiftUI fallback observes it to redraw at the same moments.
 @MainActor
-final class LiveHub {
+final class LiveHub: ObservableObject {
     static let shared = LiveHub()
 
     /// How often the surfaces drew, for the measuring harness.
@@ -474,6 +621,13 @@ final class LiveHub {
         monitor.historyCleared
             .sink { [weak self] in MainActor.assumeIsolated { self?.redraw() } }
             .store(in: &watches)
+        monitor.processUpdates
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    if SystemMonitor.shared.presenting { self?.redraw() }
+                }
+            }
+            .store(in: &watches)
         LiveRenderer.shared?.onReady = { [weak self] in
             guard let self else { return }
             self.wanted = true
@@ -496,7 +650,10 @@ final class LiveHub {
     /// A surface has something new to show.
     func frameWanted() { wanted = true }
 
+    /// What the slots read has changed: a new sample, or something a slot
+    /// shows that SwiftUI does not know about (a selection in a table).
     func redraw() {
+        objectWillChange.send()
         for surface in surfaces.allObjects { surface.sampleArrived() }
     }
 

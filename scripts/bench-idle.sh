@@ -5,7 +5,13 @@
 #   scripts/bench-idle.sh                         dashboard, 30 s per state
 #   scripts/bench-idle.sh 20                      20 s per state
 #   SECTION=settings scripts/bench-idle.sh        another screen
-#   SCREEN=process scripts/bench-idle.sh          a process's detail screen
+#   SCREEN=cpu scripts/bench-idle.sh              a Monitor screen: health cpu cores core
+#                                                 load topcpu memory pressure topmemory
+#                                                 processes process users disk diskio volumes
+#                                                 volume network interface battery thermal
+#                                                 assertions system activity sampling
+#   BIN=/some/dir scripts/bench-idle.sh           measure the build in that directory
+#                                                 instead of building this checkout
 #   STATES=visible,hidden scripts/bench-idle.sh   chosen states
 #   LABEL=icon scripts/bench-idle.sh              menu bar item without a number
 #   LIVE=swiftui scripts/bench-idle.sh            live parts drawn by SwiftUI, not Metal
@@ -34,8 +40,12 @@ STATES="${STATES:-visible,background,label,hidden,closed}"
 SECTION="${SECTION:-dashboard}"
 WARMUP="${WARMUP:-12}"
 
-swift build -c release 2>&1 | grep -E "error|Build complete" | grep -v "^\[" | tail -3 || true
-BIN_DIR="$(swift build -c release --show-bin-path)"
+if [[ -n "${BIN:-}" ]]; then
+  BIN_DIR="$BIN"
+else
+  swift build -c release 2>&1 | grep -E "error|Build complete" | grep -v "^\[" | tail -3 || true
+  BIN_DIR="$(swift build -c release --show-bin-path)"
+fi
 [[ -x "$BIN_DIR/MacLeanApp" ]] || { echo "missing build product: MacLeanApp" >&2; exit 1; }
 
 WORK="$(mktemp -d)"

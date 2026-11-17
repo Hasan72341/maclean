@@ -5,38 +5,50 @@ import SwiftUI
 // MARK: - Disk overview
 
 struct MonitorDiskScreen: View {
-    @ObservedObject private var monitor = SystemMonitor.shared
+    @ObservedObject private var shape = LiveShape.shared
+    // For the Trash, snapshots and volumes, published when they have been read.
     @ObservedObject private var store = MonitorStore.shared
 
     var body: some View {
-        let d = monitor.latest.disk
-        ScreenScaffold("Disk", subtitle: "Startup volume · \(Format.bytes(d.total)) capacity", actions: { MonitorPauseButton() }) {
+        let facts = shape.facts
+        ScreenScaffold("Disk", subtitle: "Startup volume · \(Format.bytes(facts.diskTotal)) capacity", actions: { MonitorPauseButton() }) {
             HStack(alignment: .center, spacing: 22) {
-                RingGauge(value: d.usedFraction, label: MonitorFmt.cpu(d.usedFraction), caption: "used", tint: MonitorFmt.tint(forFraction: d.usedFraction), size: 140, lineWidth: 12)
+                LiveRing(
+                    caption: "used", size: 140, lineWidth: 12, spoken: "Disk used", sample: "100%",
+                    tint: { MonitorFmt.tint(forFraction: $0.s.disk.usedFraction) },
+                    value: { $0.s.disk.usedFraction },
+                    label: { MonitorFmt.cpu($0.s.disk.usedFraction) }
+                )
                 TileGrid {
-                    StatTile(label: "Used", value: Format.bytes(d.used), tint: MonitorFmt.tint(forFraction: d.usedFraction), icon: "internaldrive")
-                    StatTile(label: "Free", value: Format.bytes(d.available), detail: "incl. purgeable space", tint: Theme.success)
-                    StatTile(label: "Important avail.", value: Format.bytes(d.availableImportant), detail: "what macOS can free for you")
-                    StatTile(label: "Capacity", value: Format.bytes(d.total))
+                    LiveStatTile(label: "Used", icon: "internaldrive", tint: facts.diskTint, value: { Format.bytes($0.s.disk.used) })
+                    LiveStatTile(label: "Free", tint: Theme.success, value: { Format.bytes($0.s.disk.available) }, detail: { _ in "incl. purgeable space" })
+                    LiveStatTile(label: "Important avail.", value: { Format.bytes($0.s.disk.availableImportant) }, detail: { _ in "what macOS can free for you" })
+                    LiveStatTile(label: "Capacity", value: { Format.bytes($0.s.disk.total) })
                 }
             }
             Card("Space") {
-                StackedBar(segments: [
-                    .init(label: "Used", value: Double(d.used), color: MonitorFmt.tint(forFraction: d.usedFraction), text: Format.bytes(d.used)),
-                    .init(label: "Free", value: Double(d.available), color: Theme.line, text: Format.bytes(d.available)),
-                ], total: Double(d.total))
+                LiveStackedBar(segments: [
+                    .init("Used", color: { MonitorFmt.tint(forFraction: $0.s.disk.usedFraction) }, value: { Double($0.s.disk.used) }, text: { Format.bytes($0.s.disk.used) }),
+                    .init("Free", color: Theme.line, value: { Double($0.s.disk.available) }, text: { Format.bytes($0.s.disk.available) }),
+                ], total: { Double($0.s.disk.total) })
             }
             TileGrid {
-                StatTile(label: "Read", value: Format.rate(d.readPerSec), tint: Theme.info, history: monitor.diskReadHistory, icon: "arrow.down.doc")
-                StatTile(label: "Write", value: Format.rate(d.writePerSec), tint: Theme.warning, history: monitor.diskWriteHistory, icon: "arrow.up.doc")
-                StatTile(label: "Read since boot", value: Format.bytes(d.totalRead))
-                StatTile(label: "Written since boot", value: Format.bytes(d.totalWritten))
+                LiveStatTile(label: "Read", icon: "arrow.down.doc", tint: Theme.info, value: { Format.rate($0.s.disk.readPerSec) }, history: { $0.monitor.diskReadHistory })
+                LiveStatTile(label: "Write", icon: "arrow.up.doc", tint: Theme.warning, value: { Format.rate($0.s.disk.writePerSec) }, history: { $0.monitor.diskWriteHistory })
+                LiveStatTile(label: "Read since boot", value: { Format.bytes($0.s.disk.totalRead) })
+                LiveStatTile(label: "Written since boot", value: { Format.bytes($0.s.disk.totalWritten) })
             }
             Card("Read / write · live") {
-                LiveChart(series: [
-                    .init(values: monitor.diskReadHistory, color: Theme.info, label: "Read"),
-                    .init(values: monitor.diskWriteHistory, color: Theme.warning, label: "Write"),
-                ], format: { Format.rate($0) }, height: 160)
+                LiveChartView(
+                    spec: LiveChartSpec(
+                        series: [
+                            .init(label: "Read", color: { _ in Theme.info }, values: { $0.monitor.diskReadHistory }),
+                            .init(label: "Write", color: { _ in Theme.warning }, values: { $0.monitor.diskWriteHistory }),
+                        ],
+                        format: { Format.rate($0) }
+                    ),
+                    height: 160
+                )
             }
             Card("Trash", trailing: store.trash.map { "\(Format.count($0.files)) files" }) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -72,7 +84,11 @@ struct MonitorDiskScreen: View {
             }
             VStack(spacing: 8) {
                 NavRow(icon: "externaldrive", title: "All volumes", subtitle: "internal, external and network disks", value: store.volumesState.loadedAt == nil ? nil : "\(store.volumes.count)", tint: Theme.warning, route: .monitor(.volumes))
-                NavRow(icon: "arrow.left.arrow.right", title: "Disk activity", subtitle: "throughput history", value: Format.rate(d.readPerSec + d.writePerSec), tint: Theme.info, route: .monitor(.diskIO))
+                NavRow(
+                    icon: "arrow.left.arrow.right", title: "Disk activity", subtitle: "throughput history",
+                    liveValue: { Format.rate($0.s.disk.readPerSec + $0.s.disk.writePerSec) }, liveSample: "000.0 MB/s",
+                    tint: Theme.info, route: .monitor(.diskIO)
+                )
                 NavRow(icon: "internaldrive", title: "Free up space", subtitle: "Space & Files: large files, duplicates", tint: Theme.accent) { Navigator.shared.go(.space) }
                 NavRow(icon: "archivebox", title: "Clean junk", subtitle: "Smart Scan caches and logs", tint: Theme.accent) { Navigator.shared.go(.cleanup) }
             }
@@ -86,42 +102,56 @@ struct MonitorDiskScreen: View {
 }
 
 struct MonitorDiskIOScreen: View {
-    @ObservedObject private var monitor = SystemMonitor.shared
+    /// What was moved over the samples on show.
+    @MainActor
+    private static func moved(_ history: [Double], _ source: LiveSource) -> String {
+        MonitorFmt.bytes(history.reduce(0, +) * source.monitor.intervalSeconds)
+    }
 
     var body: some View {
-        let d = monitor.latest.disk
-        let combined = zip(monitor.diskReadHistory, monitor.diskWriteHistory).map { $0 + $1 }
-        let interval = monitor.intervalSeconds
         ScreenScaffold("Disk Activity", subtitle: "Block storage throughput from IOKit") {
             TileGrid {
-                StatTile(label: "Read now", value: Format.rate(d.readPerSec), tint: Theme.info, history: monitor.diskReadHistory)
-                StatTile(label: "Write now", value: Format.rate(d.writePerSec), tint: Theme.warning, history: monitor.diskWriteHistory)
-                StatTile(label: "Peak read", value: Format.rate(monitor.diskReadHistory.max() ?? 0))
-                StatTile(label: "Peak write", value: Format.rate(monitor.diskWriteHistory.max() ?? 0))
-                StatTile(label: "Window read", value: MonitorFmt.bytes(monitor.diskReadHistory.reduce(0, +) * interval), detail: "last \(monitor.diskReadHistory.count) samples")
-                StatTile(label: "Window written", value: MonitorFmt.bytes(monitor.diskWriteHistory.reduce(0, +) * interval))
+                LiveStatTile(label: "Read now", tint: Theme.info, value: { Format.rate($0.s.disk.readPerSec) }, history: { $0.monitor.diskReadHistory })
+                LiveStatTile(label: "Write now", tint: Theme.warning, value: { Format.rate($0.s.disk.writePerSec) }, history: { $0.monitor.diskWriteHistory })
+                LiveStatTile(label: "Peak read", value: { Format.rate($0.monitor.diskReadHistory.max() ?? 0) })
+                LiveStatTile(label: "Peak write", value: { Format.rate($0.monitor.diskWriteHistory.max() ?? 0) })
+                LiveStatTile(
+                    label: "Window read",
+                    value: { Self.moved($0.monitor.diskReadHistory, $0) },
+                    detail: { "last \($0.monitor.diskReadHistory.count) samples" }
+                )
+                LiveStatTile(label: "Window written", value: { Self.moved($0.monitor.diskWriteHistory, $0) })
             }
             Card("Read") {
                 VStack(alignment: .leading, spacing: 8) {
-                    LiveChart(series: [.init(values: monitor.diskReadHistory, color: Theme.info, label: "Read")], format: { Format.rate($0) }, height: 130)
-                    MonitorStatsLine(values: monitor.diskReadHistory, format: { Format.rate($0) })
+                    LiveChartView(
+                        spec: LiveChartSpec(series: [.init(label: "Read", color: { _ in Theme.info }, values: { $0.monitor.diskReadHistory })], format: { Format.rate($0) }),
+                        height: 130
+                    )
+                    LiveStatsLine(values: { $0.monitor.diskReadHistory }, format: { Format.rate($0) })
                 }
             }
             Card("Write") {
                 VStack(alignment: .leading, spacing: 8) {
-                    LiveChart(series: [.init(values: monitor.diskWriteHistory, color: Theme.warning, label: "Write")], format: { Format.rate($0) }, height: 130)
-                    MonitorStatsLine(values: monitor.diskWriteHistory, format: { Format.rate($0) })
+                    LiveChartView(
+                        spec: LiveChartSpec(series: [.init(label: "Write", color: { _ in Theme.warning }, values: { $0.monitor.diskWriteHistory })], format: { Format.rate($0) }),
+                        height: 130
+                    )
+                    LiveStatsLine(values: { $0.monitor.diskWriteHistory }, format: { Format.rate($0) })
                 }
             }
             Card("Combined") {
-                MonitorStatsLine(values: combined, format: { Format.rate($0) })
+                LiveStatsLine(values: { zip($0.monitor.diskReadHistory, $0.monitor.diskWriteHistory).map { $0 + $1 } }, format: { Format.rate($0) })
             }
             Card("Since boot") {
                 VStack(spacing: 2) {
-                    KeyValueRow(key: "Bytes read", value: "\(Format.bytes(d.totalRead)) (\(CountFormat.string(d.totalRead)) B)")
-                    KeyValueRow(key: "Bytes written", value: "\(Format.bytes(d.totalWritten)) (\(CountFormat.string(d.totalWritten)) B)")
-                    KeyValueRow(key: "Write / read ratio", value: d.totalRead > 0 ? String(format: "%.2f", Double(d.totalWritten) / Double(d.totalRead)) : "—")
-                    KeyValueRow(key: "Uptime", value: Format.duration(monitor.latest.uptime))
+                    LiveKeyValueRow(key: "Bytes read") { "\(Format.bytes($0.s.disk.totalRead)) (\(CountFormat.string($0.s.disk.totalRead)) B)" }
+                    LiveKeyValueRow(key: "Bytes written") { "\(Format.bytes($0.s.disk.totalWritten)) (\(CountFormat.string($0.s.disk.totalWritten)) B)" }
+                    LiveKeyValueRow(key: "Write / read ratio") { source in
+                        let disk = source.s.disk
+                        return disk.totalRead > 0 ? String(format: "%.2f", Double(disk.totalWritten) / Double(disk.totalRead)) : "—"
+                    }
+                    LiveKeyValueRow(key: "Uptime") { Format.duration($0.s.uptime) }
                 }
             }
         }
@@ -256,52 +286,81 @@ struct MonitorVolumeDetailScreen: View {
 // MARK: - Network
 
 struct MonitorNetworkScreen: View {
-    @ObservedObject private var monitor = SystemMonitor.shared
+    @ObservedObject private var shape = LiveShape.shared
+    // For the interfaces' addresses, published when they have been read.
     @ObservedObject private var store = MonitorStore.shared
 
+    @MainActor
+    private static func counters(_ name: String, _ source: LiveSource) -> NetworkInterfaceSample? {
+        source.s.network.interfaces.first { $0.name == name }
+    }
+
+    /// The interface's share of the busiest interface's traffic.
+    @MainActor
+    private static func share(_ name: String, _ source: LiveSource) -> Double {
+        let peak = Double(source.s.network.interfaces.map { $0.rxBytes + $0.txBytes }.max() ?? 1)
+        guard let own = counters(name, source), peak > 0 else { return 0 }
+        return Double(own.rxBytes + own.txBytes) / peak
+    }
+
+    @MainActor
+    private static func moved(_ history: [Double], _ source: LiveSource) -> String {
+        MonitorFmt.bytes(history.reduce(0, +) * source.monitor.intervalSeconds)
+    }
+
     var body: some View {
-        let n = monitor.latest.network
-        let interval = monitor.intervalSeconds
+        let names = shape.facts.interfaces
         ScreenScaffold("Network", subtitle: "All non-loopback interfaces · live", actions: { MonitorPauseButton() }) {
             TileGrid {
-                StatTile(label: "Download", value: Format.rate(n.rxPerSec), tint: Theme.success, history: monitor.netRxHistory, icon: "arrow.down.circle")
-                StatTile(label: "Upload", value: Format.rate(n.txPerSec), tint: Theme.accent, history: monitor.netTxHistory, icon: "arrow.up.circle")
-                StatTile(label: "Received", value: Format.bytes(n.rxTotal), detail: "since boot (all interfaces)")
-                StatTile(label: "Sent", value: Format.bytes(n.txTotal), detail: "since boot (all interfaces)")
-                StatTile(label: "Peak down", value: Format.rate(store.peakRx), detail: "this session", tint: Theme.success)
-                StatTile(label: "Peak up", value: Format.rate(store.peakTx), detail: "this session", tint: Theme.accent)
+                LiveStatTile(label: "Download", icon: "arrow.down.circle", tint: Theme.success, value: { Format.rate($0.s.network.rxPerSec) }, history: { $0.monitor.netRxHistory })
+                LiveStatTile(label: "Upload", icon: "arrow.up.circle", tint: Theme.accent, value: { Format.rate($0.s.network.txPerSec) }, history: { $0.monitor.netTxHistory })
+                LiveStatTile(label: "Received", value: { Format.bytes($0.s.network.rxTotal) }, detail: { _ in "since boot (all interfaces)" })
+                LiveStatTile(label: "Sent", value: { Format.bytes($0.s.network.txTotal) }, detail: { _ in "since boot (all interfaces)" })
+                LiveStatTile(label: "Peak down", tint: Theme.success, value: { Format.rate($0.store.peakRx) }, detail: { _ in "this session" })
+                LiveStatTile(label: "Peak up", tint: Theme.accent, value: { Format.rate($0.store.peakTx) }, detail: { _ in "this session" })
             }
             Card("Throughput · live") {
                 VStack(alignment: .leading, spacing: 8) {
-                    LiveChart(series: [
-                        .init(values: monitor.netRxHistory, color: Theme.success, label: "Down"),
-                        .init(values: monitor.netTxHistory, color: Theme.accent, label: "Up"),
-                    ], format: { Format.rate($0) }, height: 180)
+                    LiveChartView(
+                        spec: LiveChartSpec(
+                            series: [
+                                .init(label: "Down", color: { _ in Theme.success }, values: { $0.monitor.netRxHistory }),
+                                .init(label: "Up", color: { _ in Theme.accent }, values: { $0.monitor.netTxHistory }),
+                            ],
+                            format: { Format.rate($0) }
+                        ),
+                        height: 180
+                    )
                     HStack(spacing: 18) {
-                        KeyValueRow(key: "Window down", value: MonitorFmt.bytes(monitor.netRxHistory.reduce(0, +) * interval))
-                        KeyValueRow(key: "Window up", value: MonitorFmt.bytes(monitor.netTxHistory.reduce(0, +) * interval))
-                        KeyValueRow(key: "Avg down", value: Format.rate(MonitorFmt.average(monitor.netRxHistory)))
+                        LiveKeyValueRow(key: "Window down") { Self.moved($0.monitor.netRxHistory, $0) }
+                        LiveKeyValueRow(key: "Window up") { Self.moved($0.monitor.netTxHistory, $0) }
+                        LiveKeyValueRow(key: "Avg down") { Format.rate(MonitorFmt.average($0.monitor.netRxHistory)) }
                     }
                 }
             }
-            SectionHeader(title: "Interfaces", detail: "\(n.interfaces.count) with traffic")
-            if n.interfaces.isEmpty {
+            SectionHeader(title: "Interfaces", detail: "\(names.count) with traffic")
+            if names.isEmpty {
                 LoadingPanel(text: "Waiting for interface counters…")
             } else {
-                let peak = Double(n.interfaces.map { $0.rxBytes + $0.txBytes }.max() ?? 1)
                 VStack(spacing: 8) {
-                    ForEach(n.interfaces) { iface in
-                        let info = store.interfaces[iface.name]
-                        MonitorLink(route: .interfaceDetail(iface.name)) {
+                    ForEach(names, id: \.self) { name in
+                        let address = store.interfaces[name]?.ipv4.first
+                        MonitorLink(route: .interfaceDetail(name)) {
                             HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    BarRow(label: "\(iface.name)\(info?.ipv4.first.map { "  ·  \($0)" } ?? "")", value: Double(iface.rxBytes + iface.txBytes), total: peak,
-                                           valueText: "↓ \(Format.bytes(iface.rxBytes))  ↑ \(Format.bytes(iface.txBytes))", tint: Theme.success)
-                                }
-                                Sparkline(values: store.interfaceRx[iface.name] ?? [], tint: Theme.success)
+                                LiveBarRow(
+                                    "\(name)\(address.map { "  ·  \($0)" } ?? "")",
+                                    tint: { _ in Theme.success },
+                                    valueText: { source in
+                                        let own = Self.counters(name, source)
+                                        return "↓ \(Format.bytes(own?.rxBytes ?? 0))  ↑ \(Format.bytes(own?.txBytes ?? 0))"
+                                    },
+                                    fraction: { Self.share(name, $0) }
+                                )
+                                LiveSlot(content: .spark(tint: { _ in Theme.success }, values: { $0.store.interfaceRx[name] ?? [] }))
                                     .frame(width: 90, height: 24)
-                                Text(Format.rate(store.interfaceRx[iface.name]?.last ?? 0))
-                                    .font(Type.mono(10)).foregroundStyle(Theme.muted).frame(width: 80, alignment: .trailing)
+                                LiveText(.mono(10), color: { _ in Theme.muted }, width: .fixed(80), align: .trailing) {
+                                    Format.rate($0.store.interfaceRx[name]?.last ?? 0)
+                                }
                             }
                             .padding(10)
                             .padding(.trailing, 16)
@@ -319,32 +378,42 @@ struct MonitorNetworkScreen: View {
 
 struct MonitorInterfaceScreen: View {
     let name: String
-    @ObservedObject private var monitor = SystemMonitor.shared
+    // For the interface's addresses and counters, published when they have been read.
     @ObservedObject private var store = MonitorStore.shared
 
     var body: some View {
-        let counters = monitor.latest.network.interfaces.first { $0.name == name }
+        let name = name
         let info = store.interfaces[name]
-        let rx = store.interfaceRx[name] ?? []
-        let tx = store.interfaceTx[name] ?? []
         ScreenScaffold(name, subtitle: info.map { $0.isUp ? ($0.isRunning ? "up · running" : "up") : "down" } ?? "network interface", actions: {
             RefreshLine(state: store.interfacesState) { Task { await store.loadInterfaces(force: true) } }
         }) {
             TileGrid {
-                StatTile(label: "Download", value: Format.rate(rx.last ?? 0), tint: Theme.success, history: rx, icon: "arrow.down.circle")
-                StatTile(label: "Upload", value: Format.rate(tx.last ?? 0), tint: Theme.accent, history: tx, icon: "arrow.up.circle")
-                StatTile(label: "Received", value: Format.bytes(counters?.rxBytes ?? 0))
-                StatTile(label: "Sent", value: Format.bytes(counters?.txBytes ?? 0))
+                LiveStatTile(
+                    label: "Download", icon: "arrow.down.circle", tint: Theme.success,
+                    value: { Format.rate($0.store.interfaceRx[name]?.last ?? 0) }, history: { $0.store.interfaceRx[name] ?? [] }
+                )
+                LiveStatTile(
+                    label: "Upload", icon: "arrow.up.circle", tint: Theme.accent,
+                    value: { Format.rate($0.store.interfaceTx[name]?.last ?? 0) }, history: { $0.store.interfaceTx[name] ?? [] }
+                )
+                LiveStatTile(label: "Received", value: { source in Format.bytes(source.s.network.interfaces.first { $0.name == name }?.rxBytes ?? 0) })
+                LiveStatTile(label: "Sent", value: { source in Format.bytes(source.s.network.interfaces.first { $0.name == name }?.txBytes ?? 0) })
                 StatTile(label: "Packets in", value: Format.count(Int(info?.packetsIn ?? 0)), detail: "\(info?.errorsIn ?? 0) errors")
                 StatTile(label: "Packets out", value: Format.count(Int(info?.packetsOut ?? 0)), detail: "\(info?.errorsOut ?? 0) errors")
             }
             Card("\(name) · live") {
                 VStack(alignment: .leading, spacing: 8) {
-                    LiveChart(series: [
-                        .init(values: rx, color: Theme.success, label: "Down"),
-                        .init(values: tx, color: Theme.accent, label: "Up"),
-                    ], capacity: MonitorStore.historyLength, format: { Format.rate($0) }, height: 170)
-                    MonitorStatsLine(values: rx, format: { Format.rate($0) })
+                    LiveChartView(
+                        spec: LiveChartSpec(
+                            series: [
+                                .init(label: "Down", color: { _ in Theme.success }, values: { $0.store.interfaceRx[name] ?? [] }),
+                                .init(label: "Up", color: { _ in Theme.accent }, values: { $0.store.interfaceTx[name] ?? [] }),
+                            ],
+                            capacity: MonitorStore.historyLength, format: { Format.rate($0) }
+                        ),
+                        height: 170
+                    )
+                    LiveStatsLine(values: { $0.store.interfaceRx[name] ?? [] }, format: { Format.rate($0) })
                 }
             }
             Card("Addresses & link") {

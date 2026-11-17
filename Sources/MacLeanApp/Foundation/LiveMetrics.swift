@@ -421,8 +421,15 @@ actor MetricsSampler {
     static func processes() -> [ProcessSample] {
         let result = ProcessRunner.run("/bin/ps", ["-Aceo", "pid=,pcpu=,rss=,user=,comm="], timeout: 5)
         guard result.status == 0 else { return [] }
+        return parse(processes: result.stdout)
+    }
+
+    /// The processes in what `ps` printed: pid, CPU, resident size, owner and
+    /// name on each line. `ps` pads the owner to a column, so what follows it
+    /// starts with spaces that are not part of the name.
+    static func parse(processes output: String) -> [ProcessSample] {
         var list: [ProcessSample] = []
-        for line in result.stdout.split(separator: "\n") {
+        for line in output.split(separator: "\n") {
             let parts = line.split(separator: " ", maxSplits: 4, omittingEmptySubsequences: true)
             guard parts.count == 5, let pid = Int32(parts[0]) else { continue }
             list.append(ProcessSample(
@@ -430,7 +437,7 @@ actor MetricsSampler {
                 cpu: Double(parts[1]) ?? 0,
                 memory: (Int64(parts[2]) ?? 0) * 1024,
                 user: String(parts[3]),
-                name: String(parts[4])
+                name: String(parts[4].drop(while: { $0 == " " }))
             ))
         }
         return list
@@ -535,6 +542,10 @@ final class SystemMonitor: ObservableObject {
     func wantProcessList() {
         processListWanted = true
     }
+
+    /// Counts the process lists taken in, so that whatever is worked out
+    /// from a list (its order, its totals) can be kept until the next one.
+    private(set) var processGeneration = 0
 
     private var processStore: [ProcessSample] = []
     private var processListWanted = false
@@ -719,6 +730,7 @@ final class SystemMonitor: ObservableObject {
     private func ingest(processes list: [ProcessSample], present: Bool) {
         announce(present: present)
         processStore = list
+        processGeneration &+= 1
         processesRefreshedAt = ProcessInfo.processInfo.systemUptime
         // Whoever still shows the list reads it again after this update.
         processListWanted = false

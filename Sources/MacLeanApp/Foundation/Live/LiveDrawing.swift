@@ -126,6 +126,11 @@ enum LiveOp: Sendable {
     case text(String, font: LiveFont, color: Color, in: CGRect, align: LiveAlign, fit: LiveFit)
     /// A filled rectangle with rounded corners (a radius of half the height gives a capsule).
     case fill(CGRect, radius: CGFloat, color: Color)
+    /// The edge of such a rectangle, stroked inside it.
+    case outline(CGRect, radius: CGFloat, lineWidth: CGFloat, color: Color)
+    /// A rectangle cut to the inside of a rounded one: a stretch of a bar
+    /// whose ends are round.
+    case segment(CGRect, color: Color, within: CGRect, radius: CGFloat)
     /// A ring stroked clockwise from twelve o'clock for `fraction` of a turn,
     /// round ended. The circle touches the rectangle; the stroke straddles it.
     case arc(in: CGRect, lineWidth: CGFloat, fraction: Double, color: Color)
@@ -138,6 +143,58 @@ enum LiveOp: Sendable {
     )
 }
 
+extension LiveOp {
+    /// Everything the operation can touch, for leaving out what is not in sight.
+    var reach: CGRect {
+        switch self {
+        case .text(_, _, _, let rect, _, _): rect.insetBy(dx: 0, dy: -6)
+        case .fill(let rect, _, _): rect
+        case .outline(let rect, _, _, _): rect
+        case .segment(let rect, _, _, _): rect
+        case .arc(let rect, let lineWidth, _, _): rect.insetBy(dx: -(lineWidth / 2 + 1), dy: -(lineWidth / 2 + 1))
+        case .plot(_, let rect, _, _, _, _, _, _, _): rect
+        }
+    }
+
+    /// The same operation somewhere else.
+    func moved(by offset: CGSize) -> LiveOp {
+        func move(_ rect: CGRect) -> CGRect { rect.offsetBy(dx: offset.width, dy: offset.height) }
+        switch self {
+        case .text(let text, let font, let color, let rect, let align, let fit):
+            return .text(text, font: font, color: color, in: move(rect), align: align, fit: fit)
+        case .fill(let rect, let radius, let color):
+            return .fill(move(rect), radius: radius, color: color)
+        case .outline(let rect, let radius, let lineWidth, let color):
+            return .outline(move(rect), radius: radius, lineWidth: lineWidth, color: color)
+        case .segment(let rect, let color, let within, let radius):
+            return .segment(move(rect), color: color, within: move(within), radius: radius)
+        case .arc(let rect, let lineWidth, let fraction, let color):
+            return .arc(in: move(rect), lineWidth: lineWidth, fraction: fraction, color: color)
+        case .plot(let values, let rect, let slots, let peak, let color, let lineWidth, let fillTop, let fillBottom, let cornerRadius):
+            return .plot(
+                values, in: move(rect), slots: slots, peak: peak, color: color,
+                lineWidth: lineWidth, fillTop: fillTop, fillBottom: fillBottom, cornerRadius: cornerRadius
+            )
+        }
+    }
+}
+
+/// One stretch of a line made of several fonts or colours.
+struct LivePiece {
+    var text: String
+    var font: LiveFont
+    var color: Color
+    /// Space left after it.
+    var gap: CGFloat = 0
+
+    init(_ text: String, _ font: LiveFont, _ color: Color, gap: CGFloat = 0) {
+        self.text = text
+        self.font = font
+        self.color = color
+        self.gap = gap
+    }
+}
+
 /// Collects the operations of one frame.
 @MainActor
 struct LiveCanvas {
@@ -145,6 +202,44 @@ struct LiveCanvas {
 
     func width(of text: String, font: LiveFont) -> CGFloat {
         LiveTextLayout.shared.line(text, font: font).width
+    }
+
+    /// How wide `pieces` are one after another, gaps included but for the last.
+    func width(of pieces: [LivePiece]) -> CGFloat {
+        var total: CGFloat = 0
+        for (index, piece) in pieces.enumerated() {
+            total += width(of: piece.text, font: piece.font)
+            if index < pieces.count - 1 { total += piece.gap }
+        }
+        return total
+    }
+
+    /// The part of `rect` in which a line of `font` sits on the same baseline
+    /// as a line of `anchor` centred in `rect`: how text of two sizes is made
+    /// to share a line.
+    func rect(for font: LiveFont, onBaselineOf anchor: LiveFont, in rect: CGRect) -> CGRect {
+        guard font != anchor else { return rect }
+        let layout = LiveTextLayout.shared
+        let (ascent, descent) = layout.metrics(anchor)
+        let baseline = rect.midY - (ascent + descent) / 2 + ascent
+        let (own, below) = layout.metrics(font)
+        return CGRect(x: rect.minX, y: baseline - own, width: rect.width, height: own + below)
+    }
+
+    /// Draws `pieces` one after another from the left edge of `rect`, on the
+    /// baseline of a line of `anchor` centred in it. Hands back where it stopped.
+    @discardableResult
+    mutating func run(_ pieces: [LivePiece], in rect: CGRect, onBaselineOf anchor: LiveFont) -> CGFloat {
+        var x = rect.minX
+        for piece in pieces {
+            let room = rect.maxX - x
+            guard room > 1 else { break }
+            let width = min(room, self.width(of: piece.text, font: piece.font) + 1)
+            let slot = self.rect(for: piece.font, onBaselineOf: anchor, in: CGRect(x: x, y: rect.minY, width: width, height: rect.height))
+            text(piece.text, font: piece.font, color: piece.color, in: slot)
+            x += width - 1 + piece.gap
+        }
+        return x
     }
 
     mutating func text(
@@ -158,6 +253,18 @@ struct LiveCanvas {
     mutating func fill(_ rect: CGRect, radius: CGFloat = 0, color: Color) {
         guard rect.width > 0, rect.height > 0 else { return }
         ops.append(.fill(rect, radius: radius, color: color))
+    }
+
+    mutating func outline(_ rect: CGRect, radius: CGFloat = 0, lineWidth: CGFloat = 1, color: Color) {
+        guard rect.width > 0, rect.height > 0, lineWidth > 0 else { return }
+        ops.append(.outline(rect, radius: radius, lineWidth: lineWidth, color: color))
+    }
+
+    /// The part of `rect` that lies inside the rounded rectangle `within`.
+    mutating func segment(_ rect: CGRect, color: Color, within: CGRect, radius: CGFloat) {
+        let rect = rect.intersection(within)
+        guard !rect.isNull, rect.width > 0, rect.height > 0 else { return }
+        ops.append(.segment(rect, color: color, within: within, radius: radius))
     }
 
     mutating func arc(in rect: CGRect, lineWidth: CGFloat, fraction: Double, color: Color) {
@@ -207,13 +314,26 @@ struct LiveChartSpec {
     var series: [Series]
     /// Top of the scale; nil scales to the largest value on show.
     var maxValue: Double?
+    /// Top of the scale when it depends on the readings; goes before `maxValue`.
+    var liveMax: LiveValue<Double>?
     var capacity = SystemMonitor.historyLength
     var format: @MainActor (Double) -> String = { String(format: "%.0f", $0) }
 
     @MainActor
-    func peak(_ values: [[Double]]) -> Double {
-        max(maxValue ?? (values.joined().max() ?? 1) * 1.15, 0.0001)
+    func peak(_ values: [[Double]], from source: LiveSource = .shared) -> Double {
+        max(liveMax?(source) ?? maxValue ?? (values.joined().max() ?? 1) * 1.15, 0.0001)
     }
+}
+
+/// A slot drawn by its own code: for anything the ready-made kinds do not
+/// cover (a row of a table, a bar with its label and value).
+struct LivePainter {
+    /// What the slot is, for VoiceOver; nil leaves it unspoken.
+    var label: String?
+    /// What it says now.
+    var spoken: LiveValue<String>?
+    /// Draws into the rectangle the slot was given.
+    var paint: @MainActor (CGRect, LiveSource, inout LiveCanvas) -> Void
 }
 
 /// The readings along the foot of the window.
@@ -233,8 +353,17 @@ enum LiveContent {
     case plot(LiveChartSpec)
     case ring(lineWidth: CGFloat, tint: LiveValue<Color>, value: LiveValue<Double>)
     /// A bar filled from the left.
-    case meter(tint: Color, value: LiveValue<Double>)
+    case meter(tint: LiveValue<Color>, value: LiveValue<Double>)
     case strip(LiveStripSpec)
+    case draw(LivePainter)
+
+    /// A slot drawn by `paint`.
+    static func draw(
+        label: String? = nil, spoken: LiveValue<String>? = nil,
+        _ paint: @escaping @MainActor (CGRect, LiveSource, inout LiveCanvas) -> Void
+    ) -> LiveContent {
+        .draw(LivePainter(label: label, spoken: spoken, paint: paint))
+    }
 
     @MainActor
     func paint(in rect: CGRect, from source: LiveSource, on canvas: inout LiveCanvas) {
@@ -251,7 +380,7 @@ enum LiveContent {
 
         case .plot(let spec):
             let all = spec.series.map { Array($0.values(source).suffix(spec.capacity)) }
-            let peak = spec.peak(all)
+            let peak = spec.peak(all, from: source)
             for (series, values) in zip(spec.series, all) {
                 canvas.plot(
                     values, in: rect, slots: spec.capacity, peak: peak, color: series.color(source),
@@ -275,7 +404,7 @@ enum LiveContent {
                 canvas.text(value, font: valueFont, color: Theme.ink, in: CGRect(x: x, y: rect.minY, width: width + 1, height: rect.height))
                 x += width + 14
             }
-            let scale = "max \(spec.format(spec.peak(all)))"
+            let scale = "max \(spec.format(spec.peak(all, from: source)))"
             let room = rect.maxX - x
             if room > 20 {
                 canvas.text(scale, font: .mono(9), color: Theme.faint, in: CGRect(x: x, y: rect.minY, width: room, height: rect.height), align: .trailing)
@@ -286,10 +415,13 @@ enum LiveContent {
 
         case .meter(let tint, let value):
             let width = max(2, rect.width * min(1, max(0, value(source))))
-            canvas.fill(CGRect(x: rect.minX, y: rect.minY, width: width, height: rect.height), radius: rect.height / 2, color: tint)
+            canvas.fill(CGRect(x: rect.minX, y: rect.minY, width: width, height: rect.height), radius: rect.height / 2, color: tint(source))
 
         case .strip(let spec):
             Self.paintStrip(spec, in: rect, from: source, on: &canvas)
+
+        case .draw(let painter):
+            painter.paint(rect, source, &canvas)
         }
     }
 
@@ -395,6 +527,12 @@ final class LiveTextLayout {
         if fonts.count > 64 { fonts.removeAll() }
         fonts[font] = made
         return made
+    }
+
+    /// How far a line of `font` reaches above and below its baseline.
+    func metrics(_ font: LiveFont) -> (ascent: CGFloat, descent: CGFloat) {
+        let ct = ctFont(font)
+        return (CTFontGetAscent(ct), CTFontGetDescent(ct))
     }
 
     /// The whole string on one line, however wide.
