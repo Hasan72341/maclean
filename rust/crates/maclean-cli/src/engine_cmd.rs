@@ -944,6 +944,17 @@ enum DeepCleanRequest {
     DocumentVersions {
         report: maclean_core::document_versions::DocumentVersionsReport,
     },
+    /// Universal apps to cut down to one architecture.
+    Thin {
+        items: Vec<maclean_core::protected_stores::UniversalBinaryItem>,
+        architecture: String,
+        #[serde(default = "yes")]
+        resign: bool,
+    },
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Whether a folder is inside one of the places Mail keeps its mailboxes.
@@ -974,6 +985,24 @@ pub fn deep_clean(args: &ParsedArgs) -> Result<i32, CliError> {
         .map_err(|error| CliError::new(format!("invalid selection: {}", error), 2))?;
     let home = home_directory();
     let result = match request {
+        DeepCleanRequest::Thin {
+            items,
+            architecture,
+            resign,
+        } => {
+            let report = maclean_core::protected_stores::ProtectedStoreReport {
+                universal_binaries: items,
+                ..Default::default()
+            };
+            print_json(&maclean_core::universal_thinner::thin(
+                &report,
+                &architecture,
+                apply,
+                resign,
+                &maclean_core::universal_thinner::default_backup_root(),
+            ))?;
+            return Ok(0);
+        }
         DeepCleanRequest::MailTrash {
             mut report,
             permanent,
@@ -1002,6 +1031,204 @@ pub fn deep_clean(args: &ParsedArgs) -> Result<i32, CliError> {
     };
     print_json(&result)?;
     Ok(0)
+}
+
+// MARK: - Apps, memory and permissions
+
+/// Fills in when each app was last opened. Spotlight is asked about one app
+/// at a time, so a few are asked at once.
+fn with_last_used(apps: &mut [maclean_core::app_catalog::InstalledApp]) {
+    let workers = apps.len().clamp(1, 6);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let found: std::sync::Mutex<Vec<(usize, maclean_core::date::Date)>> = std::sync::Mutex::new(Vec::new());
+    let paths: Vec<&str> = apps.iter().map(|app| app.path.as_str()).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(path) = paths.get(index) else {
+                    break;
+                };
+                if let Some(date) = maclean_core::app_catalog::last_used(std::path::Path::new(path)) {
+                    if let Ok(mut found) = found.lock() {
+                        found.push((index, date));
+                    }
+                }
+            });
+        }
+    });
+    for (index, date) in found.into_inner().unwrap_or_default() {
+        apps[index].last_used = Some(date);
+    }
+}
+
+/// What the app asks about installed apps beyond the plain list. `None` when
+/// the arguments ask for the plain list.
+pub fn apps(args: &ParsedArgs) -> Result<Option<i32>, CliError> {
+    use maclean_core::app_catalog;
+    let mut apps = if let Some(path) = args.last_value("--app") {
+        let path = std::path::PathBuf::from(rules::expand_tilde(path));
+        let parent = path.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+        app_catalog::list(&[parent])
+            .into_iter()
+            .filter(|app| std::path::Path::new(&app.path) == path)
+            .collect::<Vec<_>>()
+    } else if args.has("--last-used") {
+        app_catalog::installed(&home_directory())
+    } else {
+        return Ok(None);
+    };
+    with_last_used(&mut apps);
+    print_json(&super::AppsPayload {
+        total_bytes: apps.iter().map(|app| app.bytes).sum(),
+        apps,
+    })?;
+    Ok(Some(0))
+}
+
+/// `performance --memory`: how memory is used now, and nothing else.
+pub fn performance(args: &ParsedArgs) -> Result<Option<i32>, CliError> {
+    if !args.has("--memory") {
+        return Ok(None);
+    }
+    print_json(&serde_json::json!({ "memory": maclean_core::performance::memory() }))?;
+    Ok(Some(0))
+}
+
+// MARK: - Removing what a removal left behind
+
+#[derive(Deserialize)]
+struct RescueFailure {
+    path: String,
+    #[serde(default)]
+    reason: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RescueItem {
+    path: String,
+    reason: String,
+    /// `elevate`: a retry as administrator may work. `refused`: MacLean will
+    /// not remove it. `gone` and `notAPath`: nothing to do.
+    verdict: &'static str,
+    /// Why it is refused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hint: Option<String>,
+    /// What a person could type in Terminal to remove it themselves.
+    command: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RescueResult {
+    path: String,
+    ok: bool,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hint: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RescueOutcome {
+    results: Vec<RescueResult>,
+    cancelled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+fn rescue_item(path: String, reason: String, home: &str) -> RescueItem {
+    use maclean_core::admin_removal::{self, Verdict};
+    let (verdict, why) = match admin_removal::verdict(&path, &reason, home) {
+        Verdict::Elevate => ("elevate", None),
+        Verdict::Refused(why) => ("refused", Some(why)),
+        Verdict::Gone => ("gone", None),
+        Verdict::NotAPath => ("notAPath", None),
+    };
+    RescueItem {
+        hint: admin_removal::hint(&reason, &path),
+        command: admin_removal::terminal_commands(std::slice::from_ref(&path)),
+        path,
+        reason,
+        verdict,
+        why,
+    }
+}
+
+/// `rescue --assess` says, for each thing a removal could not remove (stdin),
+/// whether a retry as administrator is worth offering. `rescue --run` makes
+/// that retry for the paths on stdin, asking for the administrator password
+/// unless `--no-prompt`; it takes only the paths it would itself offer.
+pub fn rescue(args: &ParsedArgs) -> Result<i32, CliError> {
+    use maclean_core::admin_removal::{self, Verdict};
+    // As paths are compared once resolved, so is the home folder.
+    let home = maclean_core::safety::resolve(&home_directory().to_string_lossy());
+    if args.has("--assess") {
+        let failures: Vec<RescueFailure> = serde_json::from_str(&read_stdin()?)
+            .map_err(|error| CliError::new(format!("invalid list: {}", error), 2))?;
+        let items: Vec<RescueItem> = failures
+            .into_iter()
+            .map(|failure| rescue_item(failure.path, failure.reason, &home))
+            .collect();
+        print_json(&items)?;
+        return Ok(0);
+    }
+    if args.has("--run") {
+        let paths: Vec<String> = serde_json::from_str(&read_stdin()?)
+            .map_err(|error| CliError::new(format!("invalid list: {}", error), 2))?;
+        let mut results: Vec<RescueResult> = Vec::new();
+        let mut allowed: Vec<String> = Vec::new();
+        for path in paths {
+            match admin_removal::verdict(&path, "", &home) {
+                Verdict::Elevate => allowed.push(path),
+                Verdict::Gone => results.push(RescueResult {
+                    path,
+                    ok: true,
+                    message: "already gone".to_string(),
+                    hint: None,
+                }),
+                Verdict::Refused(why) => results.push(RescueResult {
+                    path,
+                    ok: false,
+                    message: format!("refused: {}", why),
+                    hint: None,
+                }),
+                Verdict::NotAPath => results.push(RescueResult {
+                    path,
+                    ok: false,
+                    message: "not a file path".to_string(),
+                    hint: None,
+                }),
+            }
+        }
+        let mut outcome = RescueOutcome {
+            results,
+            cancelled: false,
+            error: None,
+        };
+        if !allowed.is_empty() {
+            let elevated = !args.has("--no-prompt") && unsafe { libc::geteuid() } != 0;
+            let run = admin_removal::run(&allowed, elevated, &home);
+            outcome.cancelled = run.cancelled;
+            outcome.error = run.error;
+            outcome.results.extend(run.results.into_iter().map(|result| RescueResult {
+                hint: if result.ok {
+                    None
+                } else {
+                    admin_removal::hint(&result.message, &result.path)
+                },
+                path: result.path,
+                ok: result.ok,
+                message: result.message,
+            }));
+        }
+        print_json(&outcome)?;
+        return Ok(0);
+    }
+    Err(CliError::new("usage: maclean rescue --assess | --run [--no-prompt]", 2))
 }
 
 // MARK: - Finding files

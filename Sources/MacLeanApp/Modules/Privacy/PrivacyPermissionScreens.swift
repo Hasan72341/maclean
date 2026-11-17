@@ -14,7 +14,7 @@ struct PrivacyFullDiskAccessCard: View {
             if let error = report.error {
                 Text(error).font(Type.mono(10)).foregroundStyle(Theme.danger).textSelection(.enabled)
             }
-            KeyValueRow(key: "Database", value: Format.abbreviated(report.database.isEmpty ? PermissionsScanner.databaseURL(home: EngineActions.home).path : report.database), mono: true)
+            KeyValueRow(key: "Database", value: Format.abbreviated(report.database.isEmpty ? PrivacyTCC.userDatabase : report.database), mono: true)
             Button("Open Full Disk Access Settings") {
                 if let url = URL(string: privacyFullDiskURL) { NSWorkspace.shared.open(url) }
             }
@@ -85,7 +85,7 @@ struct PrivacyPermissionsScreen: View {
                     }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 10)], spacing: 10) {
                         ForEach(services, id: \.service) { entry in
-                            NavRow(icon: PrivacyTCC.icon(entry.service), title: PrivacyTCC.name(entry.service), subtitle: PermissionsScanner.tccutilServiceName(entry.service), value: "\(entry.grants.filter(\.allowed).count)/\(entry.grants.count)", route: .privacy(.permissionService(entry.service)))
+                            NavRow(icon: PrivacyTCC.icon(entry.service), title: PrivacyTCC.name(entry.service), subtitle: PrivacyTCC.toolName(entry.service), value: "\(entry.grants.filter(\.allowed).count)/\(entry.grants.count)", route: .privacy(.permissionService(entry.service)))
                         }
                     }
                 }
@@ -120,7 +120,7 @@ struct PrivacyPermissionServiceScreen: View {
                 StatTile(label: "Denied", value: "\(grants.count - allowed)", tint: Theme.success, icon: "xmark.shield")
                 StatTile(label: "Last change", value: Format.relative(grants.compactMap(\.lastModified).max()), detail: Format.date(grants.compactMap(\.lastModified).max()), icon: "clock")
             }
-            if let output = store.lastCommand, output.command.contains(PermissionsScanner.tccutilServiceName(service)) {
+            if let output = store.lastCommand, output.command.contains(PrivacyTCC.toolName(service)) {
                 PrivacyCommandCard(output: output)
             }
             Card("Apps with a decision", trailing: "\(grants.count)") {
@@ -139,7 +139,7 @@ struct PrivacyPermissionServiceScreen: View {
                             Button { nav.push(.apps(.appDetail(url.path))) } label: { Label("App", systemImage: "app") }
                                 .buttonStyle(EditorialButtonStyle(kind: .inline))
                         }
-                        ConfirmButton(title: "Reset", message: "Runs tccutil reset \(PermissionsScanner.tccutilServiceName(service)) \(grant.client). The app will ask for \(PrivacyTCC.name(service)) again next time it needs it.", kind: .ghost) {
+                        ConfirmButton(title: "Reset", message: "Runs tccutil reset \(PrivacyTCC.toolName(service)) \(grant.client). The app will ask for \(PrivacyTCC.name(service)) again next time it needs it.", kind: .ghost) {
                             Task { await store.resetPermission(service: service, client: grant.client) }
                         }
                         Button { nav.push(.privacy(.permissionClient(grant.client))) } label: {
@@ -197,7 +197,7 @@ struct PrivacyPermissionClientScreen: View {
                         }
                         .buttonStyle(EditorialButtonStyle(kind: .inline))
                         .help("Open System Settings › \(SystemPane.forService(grant.service).path)")
-                        ConfirmButton(title: "Reset", message: "Runs tccutil reset \(PermissionsScanner.tccutilServiceName(grant.service)) \(client).", kind: .ghost) {
+                        ConfirmButton(title: "Reset", message: "Runs tccutil reset \(PrivacyTCC.toolName(grant.service)) \(client).", kind: .ghost) {
                             Task { await store.resetPermission(service: grant.service, client: client) }
                         }
                         Button { nav.push(.privacy(.permissionService(grant.service))) } label: {

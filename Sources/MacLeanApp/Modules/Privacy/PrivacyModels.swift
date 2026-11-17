@@ -226,6 +226,14 @@ struct PrivacyFailure: Sendable, Hashable {
 // MARK: - TCC service names
 
 enum PrivacyTCC {
+    /// A service as `tccutil` names it: without the `kTCCService` prefix.
+    static func toolName(_ service: String) -> String {
+        service.hasPrefix("kTCCService") ? String(service.dropFirst("kTCCService".count)) : service
+    }
+
+    /// Where macOS keeps the user's permission grants.
+    static var userDatabase: String { NSHomeDirectory() + "/Library/Application Support/com.apple.TCC/TCC.db" }
+
     static let names: [String: String] = [
         "kTCCServiceCamera": "Camera",
         "kTCCServiceMicrophone": "Microphone",

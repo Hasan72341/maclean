@@ -667,11 +667,13 @@ final class ProtectionStore: ObservableObject {
         busy = true
         defer { busy = false }
         let arch = ProtectionUI.nativeArch
-        let report = ProtectedStoreReport(
-            isRoot: false, deletedUsers: [], documentVersions: [], systemCaches: [],
-            universalBinaries: items, errors: []
-        )
-        let result = await engine { UniversalThinner.thin(report: report, architecture: arch, apply: true, resign: true) }
+        var result: UniversalThinResult
+        do {
+            result = try await RustBackend.thin(items, architecture: arch)
+        } catch {
+            result = UniversalThinResult()
+            result.failed = items.map { DeepCleanFailure(path: $0.path, reason: error.localizedDescription) }
+        }
         let thinned = Set(result.thinned)
         let bytes = items.filter { thinned.contains(PathCanon.resolve($0.path)) }.reduce(Int64(0)) { $0 + $1.estimatedSavings }
         var summary = RemovalSummary()

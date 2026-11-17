@@ -541,8 +541,8 @@ final class PerformanceStore: ObservableObject {
         ToastCenter.shared.show(ok ? "\(action) \(label)" : "\(action) failed: \((result.stderr + result.stdout).trimmingCharacters(in: .whitespacesAndNewlines))", error: !ok)
     }
 
-    /// Mirrors `maclean performance --remove`: user-domain plists go through the
-    /// engine's ArtifactCleaner (Trash); system ones are moved to the Trash as root.
+    /// Mirrors `maclean performance --remove`: user-domain plists are moved to
+    /// the Trash by the engine; system ones are moved to the Trash as root.
     func remove(_ items: [StartupItem]) async -> RemovalSummary {
         busy = true
         defer { busy = false }
@@ -554,20 +554,18 @@ final class PerformanceStore: ObservableObject {
         if !userItems.isEmpty {
             let paths = userItems.map(\.path)
             let gui = "gui/\(uidValue)"
-            let artifacts = await engine { () -> [Artifact] in
-                paths.compactMap { path in
-                    _ = ProcessRunner.run("/bin/launchctl", ["bootout", gui, path], timeout: 15)
-                    let url = URL(fileURLWithPath: path).standardizedFileURL
-                    return ArtifactBuilder.make(path: url.path, allowedRoot: url.deletingLastPathComponent().path,
-                                                group: "Startup item", detail: url.lastPathComponent, risk: .caution, autoselect: true)
-                }
+            await engine {
+                for path in paths { _ = ProcessRunner.run("/bin/launchctl", ["bootout", gui, path], timeout: 15) }
             }
-            let missing = paths.filter { p in !artifacts.contains { $0.path == PathCanon.resolve(p) } }
-            let partial = await EngineActions.cleanArtifacts(artifacts)
-            summary.removed += partial.removed
-            summary.bytes += partial.bytes
-            summary.failures += partial.failures
-            summary.failures += missing.map { ($0, "not found or not a regular file") }
+            // The engine moves them to the Trash, and says which it could not.
+            do {
+                let partial = try await RustBackend.removeStartupItems(paths)
+                summary.removed += partial.removed
+                summary.bytes += partial.bytes
+                summary.failures += partial.failures
+            } catch {
+                summary.failures += paths.map { ($0, error.localizedDescription) }
+            }
         }
 
         if !systemItems.isEmpty {
@@ -684,11 +682,11 @@ final class PerformanceStore: ObservableObject {
     func freeRAM() async {
         let task = PerformanceTask.freeRAM
         guard runs[task]?.running != true else { return }
-        let before = await engine { PerformanceScanner.memory()?.freeBytes ?? 0 }
+        let before = (try? await RustBackend.memory())?.freeBytes ?? 0
         runs[task] = PerformanceTaskRun(startedAt: Date(), admin: true)
         let result = await engine { PerformanceShell.runAdmin("/usr/sbin/purge", timeout: 300) }
         try? await Task.sleep(nanoseconds: 600_000_000)
-        let afterStats = await engine { PerformanceScanner.memory() }
+        let afterStats = try? await RustBackend.memory()
         memoryStats = afterStats ?? memoryStats
         let after = afterStats?.freeBytes ?? 0
         let output = (result.stdout + result.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -739,9 +737,13 @@ final class PerformanceStore: ObservableObject {
         case .flushDNS:
             runs[task] = PerformanceTaskRun(startedAt: Date(), admin: false)
             Task {
-                let output = await engine { PerformanceScanner.flushDNS() }
-                let failed = output.contains("restart exit") && !output.contains("restart exit 0")
-                finish(task, status: failed ? 1 : 0, output: output)
+                do {
+                    let output = try await RustBackend.flushDNS()
+                    let failed = output.contains("restart exit") && !output.contains("restart exit 0")
+                    finish(task, status: failed ? 1 : 0, output: output)
+                } catch {
+                    finish(task, status: 1, output: error.localizedDescription)
+                }
             }
         case .admin(let command):
             runs[task] = PerformanceTaskRun(startedAt: Date(), output: "$ sudo \(command)\n", admin: true)

@@ -148,7 +148,7 @@ final class AppsStore: ObservableObject {
         appsState = .loading("Reading /Applications and ~/Applications, measuring bundles…")
         Task {
             do {
-                let catalog = try await RustBackend.installedApps()
+                let catalog = try await RustBackend.installedAppsWithLastUsed()
                 apps = await engine { AppsScan.apps(from: catalog) }
                 appsState = .loaded(Date())
                 iconCache = [:]
@@ -218,7 +218,7 @@ final class AppsStore: ObservableObject {
             while appsState.isLoading { try? await Task.sleep(nanoseconds: 300_000_000) }
             var installed = Set(apps.compactMap(\.bundleID))
             installed.formUnion(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
-            orphansState = .loading("Matching \(Leftovers.userLocations.count) Library locations against \(installed.count) installed bundle IDs…")
+            orphansState = .loading("Matching Library locations against \(installed.count) installed bundle IDs…")
             do {
                 let groups = try await RustBackend.leftoverGroups().filter { group in
                     if installed.contains(group.appID) { return false }

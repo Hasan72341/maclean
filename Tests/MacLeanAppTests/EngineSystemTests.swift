@@ -1,0 +1,231 @@
+import Foundation
+import MacLeanCore
+import XCTest
+
+@testable import MacLeanApp
+
+/// Apps, memory, permissions, startup items, thinning and the administrator
+/// retry run in the engine binary. These drive the app's side of each against
+/// the real binary, in a home folder made for the test.
+final class EngineSystemTests: XCTestCase {
+    private var home: URL!
+    private var realHome: String?
+
+    override func setUpWithError() throws {
+        try XCTSkipUnless(RustBackend.isAvailable(), "Rust backend is not built")
+        home = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("maclean-system-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: home.appendingPathComponent(".Trash"), withIntermediateDirectories: true)
+        realHome = ProcessInfo.processInfo.environment["HOME"]
+        // The engine takes the home folder from this.
+        setenv("HOME", home.path, 1)
+    }
+
+    override func tearDown() {
+        if let realHome { setenv("HOME", realHome, 1) }
+        if let home { try? FileManager.default.removeItem(at: home) }
+    }
+
+    @discardableResult
+    private func write(_ relative: String, bytes: Int) throws -> URL {
+        let url = home.appendingPathComponent(relative)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(repeating: 7, count: bytes).write(to: url)
+        return url
+    }
+
+    private func exists(_ relative: String) -> Bool {
+        FileManager.default.fileExists(atPath: home.appendingPathComponent(relative).path)
+    }
+
+    /// An app bundle in the test home's Applications folder.
+    private func makeApp(_ name: String, bundleID: String, version: String) throws -> URL {
+        let app = home.appendingPathComponent("Applications/\(name).app")
+        try FileManager.default.createDirectory(at: app.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+        let info: [String: Any] = [
+            "CFBundleIdentifier": bundleID,
+            "CFBundleName": name,
+            "CFBundleShortVersionString": version,
+            "CFBundleExecutable": name.lowercased(),
+            "CFBundlePackageType": "APPL",
+        ]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: app.appendingPathComponent("Contents/Info.plist"))
+        return app
+    }
+
+    // MARK: Apps
+
+    func testAppsComeWithTheirDetailsAndOneAppCanBeAskedFor() async throws {
+        let app = try makeApp("Sample", bundleID: "xyz.nyora.sample", version: "3.2")
+        try write("Applications/Sample.app/Contents/MacOS/sample", bytes: 60_000)
+
+        let all = try await RustBackend.installedAppsWithLastUsed()
+        let listed = try XCTUnwrap(all.first { $0.path == app.path }, "\(all.map(\.path))")
+        XCTAssertEqual(listed.name, "Sample")
+        XCTAssertEqual(listed.bundleID, "xyz.nyora.sample")
+        XCTAssertEqual(listed.version, "3.2")
+        XCTAssertGreaterThanOrEqual(listed.bytes, 60_000)
+
+        let one = try XCTUnwrap(try RustBackend.installedApp(path: app.path))
+        XCTAssertEqual(one.bundleID, "xyz.nyora.sample")
+        XCTAssertEqual(one.bytes, listed.bytes)
+        XCTAssertNil(try RustBackend.installedApp(path: home.path + "/Applications/Missing.app"))
+        XCTAssertNil(try RustBackend.installedApp(path: home.path + "/Applications"), "a folder that is not an app")
+
+        // What the screens show is built from the engine's answer.
+        let shown = try XCTUnwrap(AppsScan.singleApp(path: app.path))
+        XCTAssertEqual(shown.bundleID, "xyz.nyora.sample")
+        XCTAssertEqual(shown.bytes, one.bytes)
+        XCTAssertEqual(shown.executable, "sample")
+        XCTAssertNil(AppsScan.singleApp(path: home.path + "/Applications/Missing.app"))
+
+        let rows = AppsScan.apps(from: all)
+        XCTAssertEqual(rows.count, all.count)
+        let row = try XCTUnwrap(rows.first { $0.path == app.path })
+        XCTAssertEqual(row.version, "3.2")
+        // When it was last opened is the engine's answer, carried as it came.
+        // (Spotlight answers with the file's own date for a folder it has not
+        // indexed, such as this one, so there is a date here.)
+        XCTAssertEqual(row.lastUsed, listed.lastUsed)
+        if let opened = listed.lastUsed { XCTAssertLessThan(opened.timeIntervalSinceNow, 60) }
+    }
+
+    // MARK: Memory and permissions
+
+    func testMemoryIsReadFromTheEngine() async throws {
+        let answer = try await RustBackend.memory()
+        let memory = try XCTUnwrap(answer)
+        XCTAssertEqual(memory.totalBytes, ProcessInfo.processInfo.physicalMemory)
+        XCTAssertGreaterThan(memory.freeBytes, 0)
+        XCTAssertLessThan(memory.freeBytes, memory.totalBytes)
+    }
+
+    func testAskedNotToApplyAPermissionResetOnlyNamesItsCommand() async throws {
+        let planned = try await RustBackend.resetPermission(service: "kTCCServiceCamera", client: "com.example.app", apply: false)
+        XCTAssertFalse(planned.apply)
+        XCTAssertNil(planned.status, "nothing was run")
+        XCTAssertEqual(planned.command, "tccutil reset Camera com.example.app")
+        // The screens name the service the same way.
+        XCTAssertEqual(planned.command, "tccutil reset \(PrivacyTCC.toolName("kTCCServiceCamera")) com.example.app")
+        XCTAssertEqual(PrivacyTCC.toolName("Camera"), "Camera")
+
+        do {
+            _ = try await RustBackend.resetPermission(service: "kTCCServiceCamera", client: "", apply: false)
+            XCTFail("a reset for no app is refused")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("must not be empty"), error.localizedDescription)
+        }
+    }
+
+    // MARK: Startup items
+
+    func testAPickedLaunchAgentGoesToTheTrashAndAMissingOneIsReported() async throws {
+        let agent = try write("Library/LaunchAgents/com.example.agent.plist", bytes: 400)
+        let link = home.appendingPathComponent("Library/LaunchAgents/com.example.link.plist")
+        let kept = try write("Documents/kept.plist", bytes: 400)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: kept)
+        let missing = home.path + "/Library/LaunchAgents/com.example.missing.plist"
+
+        let summary = try await RustBackend.removeStartupItems([agent.path, link.path, missing])
+        XCTAssertEqual(summary.removed, 1)
+        XCTAssertFalse(exists("Library/LaunchAgents/com.example.agent.plist"))
+        XCTAssertTrue(exists(".Trash/com.example.agent.plist"), "moved to the Trash, not deleted")
+        XCTAssertTrue(exists("Documents/kept.plist"), "what a link points at is left alone")
+        XCTAssertEqual(Set(summary.failures.map(\.path)), [link.path, missing])
+        XCTAssertTrue(summary.failures.allSatisfy { $0.reason == "not found or not a regular file" }, "\(summary.failures)")
+    }
+
+    // MARK: Thinning
+
+    func testAUniversalAppIsCutToOneArchitectureWithABackupKept() async throws {
+        let app = try makeApp("Fat", bundleID: "xyz.nyora.fat", version: "1.0")
+        let binary = app.appendingPathComponent("Contents/MacOS/fat")
+        try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: binary.path)
+        func archs() throws -> [String] { AppsScan.architectures(executable: binary.path) }
+        let before = try archs()
+        try XCTSkipUnless(before.contains("arm64e") && before.contains("x86_64"), "needs a universal system tool to copy: \(before)")
+        let size = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: binary.path)[.size] as? Int64)
+
+        let loose = try write("Tools/loose", bytes: 100)
+        let items = [
+            UniversalBinaryItem(path: binary.path, name: "Fat", archs: ["x86_64", "arm64e"], bytes: size, estimatedSavings: size / 2, device: nil, inode: nil),
+            UniversalBinaryItem(path: loose.path, name: "loose", archs: ["x86_64", "arm64e"], bytes: 100, estimatedSavings: 50, device: nil, inode: nil),
+            UniversalBinaryItem(path: home.path + "/Applications/One.app/Contents/MacOS/one", name: "One", archs: ["arm64e"], bytes: 1, estimatedSavings: 0, device: nil, inode: nil),
+        ]
+        let result = try await RustBackend.thin(items, architecture: "arm64e")
+
+        XCTAssertEqual(result.thinned.count, 1, "\(result.failed)")
+        XCTAssertEqual(try archs(), ["arm64e"])
+        let after = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: binary.path)[.size] as? Int64)
+        XCTAssertLessThan(after, size)
+        XCTAssertEqual(result.failed.map(\.reason), ["not inside an app bundle"], "a loose file is refused; a one-architecture app is passed over")
+        XCTAssertEqual((try Data(contentsOf: loose)).count, 100)
+
+        // The untouched original is kept below the test home.
+        let backup = try XCTUnwrap(result.backups.first)
+        XCTAssertTrue(backup.contains("/Library/Application Support/MacLean/UniversalBackups/"), backup)
+        XCTAssertTrue(backup.contains(home.lastPathComponent), backup)
+        XCTAssertEqual(try XCTUnwrap(FileManager.default.attributesOfItem(atPath: backup)[.size] as? Int64), size)
+    }
+
+    // MARK: What a removal left behind
+
+    func testTheEngineSaysWhatARetryAsAdministratorCouldHelp() async throws {
+        let stuck = try write("Old Tool/data.bin", bytes: 10)
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("Documents"), withIntermediateDirectories: true)
+        let failures: [(path: String, reason: String)] = [
+            (stuck.path, "Permission denied"),
+            (home.path + "/Documents", "Permission denied"),
+            ("/usr/bin/true", "Operation not permitted"),
+            (home.path + "/gone.bin", "Permission denied"),
+            ("com.example.service", "could not be stopped"),
+            (stuck.path + "x", "refused: a top-level home folder"),
+        ]
+        let assessed = try await RustBackend.rescueAssess(failures)
+        XCTAssertEqual(assessed.map(\.path), failures.map(\.path))
+        XCTAssertEqual(assessed.map(\.verdict), ["elevate", "refused", "refused", "gone", "notAPath", "refused"])
+        XCTAssertEqual(assessed[1].why, "a protected folder in your home", "the test home is the home, however it is reached")
+        XCTAssertEqual(assessed[2].why, "protected by macOS")
+        XCTAssertEqual(assessed[2].hint?.hasPrefix("Protected by System Integrity Protection"), true)
+        XCTAssertEqual(assessed[5].why, "refused by MacLean's safety rules")
+        XCTAssertEqual(assessed[0].command, "sudo rm -rf '\(stuck.path)'")
+        XCTAssertNil(assessed[0].hint)
+
+        // The sheet offers the retry only for what it could help.
+        let (shown, retried, commands) = await MainActor.run { () -> ([RemovalRescue.Item], [String], String) in
+            let rescue = RemovalRescue()
+            rescue.present(module: "Test", title: "Remove", assessed: assessed)
+            return (rescue.items, rescue.elevatable.map(\.path), rescue.manualCommands)
+        }
+        XCTAssertEqual(shown.map(\.path), [stuck.path, home.path + "/Documents", "/usr/bin/true", stuck.path + "x"])
+        XCTAssertEqual(retried, [stuck.path])
+        XCTAssertEqual(commands, "sudo rm -rf '\(stuck.path)'", "commands are suggested only for what MacLean itself would retry")
+        XCTAssertEqual(shown[2].verdict, .refused("protected by macOS"))
+    }
+
+    func testTheRetryRemovesOnlyWhatItWouldItselfOffer() async throws {
+        let stuck = try write("Old Tool/data.bin", bytes: 10)
+        try write("Documents/letter.txt", bytes: 10)
+        let paths = [stuck.path, home.path + "/Documents", "/usr/bin/true", home.path + "/gone.bin", "not a path"]
+
+        // No password prompt: the retry runs as this user.
+        let outcome = try await RustBackend.rescueRun(paths, prompt: false)
+        XCTAssertFalse(outcome.cancelled)
+        XCTAssertNil(outcome.error)
+        let byPath = Dictionary(outcome.results.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+        XCTAssertEqual(byPath.count, paths.count)
+        XCTAssertEqual(byPath[stuck.path]?.ok, true)
+        XCTAssertEqual(byPath[stuck.path]?.message, "moved to Trash")
+        XCTAssertFalse(exists("Old Tool/data.bin"))
+        XCTAssertTrue(exists(".Trash/data.bin"))
+
+        XCTAssertEqual(byPath[home.path + "/Documents"]?.message, "refused: a protected folder in your home")
+        XCTAssertTrue(exists("Documents/letter.txt"))
+        XCTAssertEqual(byPath["/usr/bin/true"]?.message, "refused: protected by macOS")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: "/usr/bin/true"))
+        XCTAssertEqual(byPath[home.path + "/gone.bin"]?.ok, true)
+        XCTAssertEqual(byPath[home.path + "/gone.bin"]?.message, "already gone")
+        XCTAssertEqual(byPath["not a path"]?.message, "not a file path")
+        XCTAssertEqual(Set(outcome.removed), [stuck.path, home.path + "/gone.bin"])
+    }
+}

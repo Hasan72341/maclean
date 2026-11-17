@@ -442,6 +442,11 @@ struct RustRemoveJunkRequest: Encodable, Sendable {
     let permanent: Bool
 }
 
+struct RustRemoveStartupRequest: Encodable, Sendable {
+    let kind = "startup"
+    let paths: [String]
+}
+
 struct RustRemoveArtifactRequest: Encodable, Sendable {
     let kind = "artifact"
     let items: [Artifact]

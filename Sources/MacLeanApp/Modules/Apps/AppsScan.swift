@@ -15,9 +15,9 @@ enum AppsScan {
 
     // MARK: Applications
 
-    /// Adds the per-app metadata the views show to a catalog produced by the
-    /// Rust backend. The bundle walk and sizes come from the backend; these
-    /// fields are not part of the CLI's JSON payload.
+    /// Adds the per-app details the views show to the engine's catalog. The
+    /// bundle walk, the sizes and when each app was last opened come from the
+    /// engine; what is added here is read from each bundle.
     static func apps(from catalog: [InstalledApp]) -> [AppsApp] {
         let userApps = home.appendingPathComponent("Applications").path + "/"
         let box = AppsBox<[AppsApp?]>(Array(repeating: nil, count: catalog.count))
@@ -32,7 +32,7 @@ enum AppsScan {
                 bundleID: entry.bundleID,
                 version: entry.version,
                 bytes: entry.bytes,
-                lastUsed: AppCatalog.lastUsed(at: url),
+                lastUsed: entry.lastUsed,
                 added: values?.addedToDirectoryDate ?? values?.creationDate,
                 modified: values?.contentModificationDate,
                 isAppStore: FileManager.default.fileExists(atPath: url.appendingPathComponent("Contents/_MASReceipt/receipt").path),
@@ -47,8 +47,7 @@ enum AppsScan {
     static func singleApp(path: String) -> AppsApp? {
         let url = URL(fileURLWithPath: path)
         guard FileManager.default.fileExists(atPath: path) else { return nil }
-        let list = AppCatalog.list(directories: [url.deletingLastPathComponent()])
-        guard let entry = list.first(where: { $0.path == path }) else { return nil }
+        guard let entry = try? RustBackend.installedApp(path: path) else { return nil }
         let values = try? url.resourceValues(forKeys: [.addedToDirectoryDateKey, .creationDateKey, .contentModificationDateKey])
         let info = PlistReader.dictionary(at: url.appendingPathComponent("Contents/Info.plist")) ?? [:]
         return AppsApp(
@@ -57,7 +56,7 @@ enum AppsScan {
             bundleID: entry.bundleID,
             version: entry.version,
             bytes: entry.bytes,
-            lastUsed: AppCatalog.lastUsed(at: url),
+            lastUsed: entry.lastUsed,
             added: values?.addedToDirectoryDate ?? values?.creationDate,
             modified: values?.contentModificationDate,
             isAppStore: FileManager.default.fileExists(atPath: url.appendingPathComponent("Contents/_MASReceipt/receipt").path),

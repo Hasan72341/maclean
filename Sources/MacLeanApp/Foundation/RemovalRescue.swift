@@ -14,13 +14,24 @@ extension Notification.Name {
 final class RemovalRescue: ObservableObject {
     static let shared = RemovalRescue()
 
+    /// What the engine said can be done about an item.
+    enum Verdict: Equatable {
+        /// A retry with administrator rights may succeed.
+        case elevate
+        /// MacLean will not remove it; the text says why.
+        case refused(String)
+    }
+
     struct Item: Identifiable, Equatable {
         var id: String { path }
         let path: String
         var reason: String
-        var verdict: AdminRemoval.Verdict
+        var verdict: Verdict
         var adminTried = false
-        var hint: String? { AdminRemoval.hint(for: reason, path: path) }
+        /// What might help, in plain words.
+        var hint: String?
+        /// What to type in Terminal to remove it by hand.
+        var command: String
     }
 
     enum Stage: Equatable { case offer, running, done }
@@ -38,14 +49,25 @@ final class RemovalRescue: ObservableObject {
     /// Paths it is reasonable to suggest deleting by hand: never ones MacLean refused.
     var manualPaths: [String] { items.filter { $0.verdict == .elevate }.map(\.path) }
 
-    /// Called for every removal summary; opens the sheet when file paths failed.
+    /// The commands for the paths it is reasonable to delete by hand.
+    var manualCommands: String { items.filter { $0.verdict == .elevate }.map(\.command).joined(separator: "\n") }
+
+    /// Called for every removal summary; opens the sheet when file paths
+    /// failed. The engine says which of them a retry could help.
     func offer(module: String, title: String, failures: [(path: String, reason: String)]) {
-        let home = NSHomeDirectory()
-        let fresh = failures.compactMap { failure -> Item? in
-            let verdict = AdminRemoval.verdict(path: failure.path, reason: failure.reason, home: home)
-            switch verdict {
-            case .gone, .notAPath: return nil
-            default: return Item(path: failure.path, reason: failure.reason, verdict: verdict)
+        guard !failures.isEmpty else { return }
+        Task {
+            guard let assessed = try? await RustBackend.rescueAssess(failures) else { return }
+            present(module: module, title: title, assessed: assessed)
+        }
+    }
+
+    func present(module: String, title: String, assessed: [RustBackend.RescueItem]) {
+        let fresh = assessed.compactMap { item -> Item? in
+            switch item.verdict {
+            case "elevate": return Item(path: item.path, reason: item.reason, verdict: .elevate, hint: item.hint, command: item.command)
+            case "refused": return Item(path: item.path, reason: item.reason, verdict: .refused(item.why ?? "refused"), hint: item.hint, command: item.command)
+            default: return nil
             }
         }
         guard !fresh.isEmpty else { return }
@@ -73,12 +95,15 @@ final class RemovalRescue: ObservableObject {
         note = nil
         let elevated = ProcessInfo.processInfo.environment["MACLEAN_ADMIN_NO_PROMPT"] == nil && getuid() != 0
         Task {
-            let outcome = await engine(priority: .userInitiated) { AdminRemoval.run(targets, elevated: elevated) }
-            apply(outcome, targets: targets)
+            do {
+                apply(try await RustBackend.rescueRun(targets, prompt: elevated), targets: targets)
+            } catch {
+                apply(RustBackend.RescueOutcome(results: [], cancelled: false, error: error.localizedDescription), targets: targets)
+            }
         }
     }
 
-    private func apply(_ outcome: AdminRemoval.Outcome, targets: [String]) {
+    func apply(_ outcome: RustBackend.RescueOutcome, targets: [String]) {
         if outcome.cancelled {
             note = "The password prompt was cancelled. Nothing was changed."
             stage = .offer
@@ -92,13 +117,16 @@ final class RemovalRescue: ObservableObject {
         }
         let removed = Set(outcome.removed)
         removedByAdmin += outcome.removed
-        let messages = Dictionary(outcome.results.map { ($0.path, $0.message) }, uniquingKeysWith: { a, _ in a })
+        let results = Dictionary(outcome.results.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
         items = items.compactMap { item in
             guard targets.contains(item.path) else { return item }
             if removed.contains(item.path) { return nil }
             var updated = item
             updated.adminTried = true
-            if let message = messages[item.path], !message.isEmpty { updated.reason = "As administrator: \(message)" }
+            if let result = results[item.path], !result.message.isEmpty {
+                updated.reason = "As administrator: \(result.message)"
+                updated.hint = result.hint
+            }
             return updated
         }
         var summary = RemovalSummary()
@@ -197,11 +225,11 @@ struct RemovalRescueSheet: View {
                 Spacer()
                 Button("Copy all paths") { rescue.copy(rescue.items.map(\.path).joined(separator: "\n")) }
                     .buttonStyle(EditorialButtonStyle(kind: .inline))
-                Button("Copy commands") { rescue.copy(AdminRemoval.terminalCommands(for: rescue.manualPaths)) }
+                Button("Copy commands") { rescue.copy(rescue.manualCommands) }
                     .buttonStyle(EditorialButtonStyle(kind: .inline))
             }
             ScrollView(.horizontal) {
-                Text(AdminRemoval.terminalCommands(for: rescue.manualPaths))
+                Text(rescue.manualCommands)
                     .font(Type.mono(11)).foregroundStyle(Theme.ink).textSelection(.enabled)
                     .padding(10)
             }

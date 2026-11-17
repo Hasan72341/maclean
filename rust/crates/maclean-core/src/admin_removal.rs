@@ -95,7 +95,8 @@ const KEEP_FOLDERS: [&str; 21] = [
 ];
 
 /// Reasons that mean MacLean's own safety rules refused the item.
-const POLICY_MARKERS: [&str; 6] = [
+const POLICY_MARKERS: [&str; 7] = [
+    "refused:",
     "refusing",
     "outside the locations",
     "not a known",

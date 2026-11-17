@@ -46,7 +46,7 @@ public enum AdminRemoval {
         "/usr/local", "/usr/local/bin", "/usr/local/lib", "/private/var/folders",
     ]
     /// Reasons that mean MacLean's own safety rules refused the item.
-    static let policyMarkers = ["refusing", "outside the locations", "not a known", "quit it first", "outside the quarantine", "is running"]
+    static let policyMarkers = ["refused:", "refusing", "outside the locations", "not a known", "quit it first", "outside the quarantine", "is running"]
 
     public static func verdict(path: String, reason: String, home: String = NSHomeDirectory()) -> Verdict {
         guard path.hasPrefix("/") else { return .notAPath }

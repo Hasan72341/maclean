@@ -68,7 +68,7 @@ struct ParsedArgs {
     positionals: Vec<String>,
 }
 
-const VALUE_FLAGS: [&str; 43] = [
+const VALUE_FLAGS: [&str; 44] = [
     "--cache-dir",
     "--category",
     "--mode",
@@ -112,6 +112,7 @@ const VALUE_FLAGS: [&str; 43] = [
     "--keep-bytes",
     "--keep",
     "--limit",
+    "--app",
 ];
 
 impl ParsedArgs {
@@ -340,6 +341,13 @@ enum RemoveItemsRequest {
     },
     /// Everything in the user's Trash, deleted.
     Trash,
+    /// Launch agents and daemons the user picked, each removed from the
+    /// folder it sits in.
+    Startup {
+        paths: Vec<String>,
+        #[serde(default)]
+        permanent: bool,
+    },
 }
 
 #[derive(Serialize)]
@@ -754,6 +762,30 @@ fn clean_command(args: &ParsedArgs) -> Result<i32, CliError> {
 /// Cleans exactly the items a caller already confirmed, re-validating every
 /// path against the same rule roots, allowed roots and file identity checks the
 /// scanner and cleaner use. Used by the app after the user approves a selection.
+/// Removes `items` and says what could not be removed, after `failures`
+/// that were found before the removal began.
+fn artifact_removal(
+    items: &[Artifact],
+    mut failures: Vec<FailurePayload>,
+    apply: bool,
+    permanent: bool,
+    home: PathBuf,
+) -> RemoveItemsPayload {
+    let result = ArtifactCleaner::new(home).clean(items, apply, permanent, true);
+    for failure in result.skipped.iter().chain(result.failed.iter()) {
+        failures.push(FailurePayload {
+            path: failure.path.clone(),
+            reason: failure.reason.clone(),
+        });
+    }
+    RemoveItemsPayload {
+        apply,
+        removed: (result.moved_to_trash.len() + result.deleted.len()) as i64,
+        bytes: result.trashed_bytes() + result.reclaimed_bytes(),
+        failures,
+    }
+}
+
 fn remove_items_command(args: &ParsedArgs) -> Result<i32, CliError> {
     let apply = args.has("--apply");
     if apply && !args.has("--yes") {
@@ -798,25 +830,31 @@ fn remove_items_command(args: &ParsedArgs) -> Result<i32, CliError> {
             }
         }
         RemoveItemsRequest::Artifact { items, permanent } => {
-            let result = ArtifactCleaner::new(home).clean(&items, apply, permanent, true);
-            let mut failures: Vec<FailurePayload> = result
-                .skipped
-                .iter()
-                .map(|failure| FailurePayload {
-                    path: failure.path.clone(),
-                    reason: failure.reason.clone(),
-                })
-                .collect();
-            failures.extend(result.failed.iter().map(|failure| FailurePayload {
-                path: failure.path.clone(),
-                reason: failure.reason.clone(),
-            }));
-            RemoveItemsPayload {
-                apply,
-                removed: (result.moved_to_trash.len() + result.deleted.len()) as i64,
-                bytes: result.trashed_bytes() + result.reclaimed_bytes(),
-                failures,
+            artifact_removal(&items, Vec::new(), apply, permanent, home)
+        }
+        RemoveItemsRequest::Startup { paths, permanent } => {
+            let mut items: Vec<Artifact> = Vec::new();
+            let mut missing: Vec<FailurePayload> = Vec::new();
+            for path in paths {
+                let source = maclean_core::safety::standardized(&rules::expand_tilde(&path));
+                let url = PathBuf::from(&source);
+                let parent = url
+                    .parent()
+                    .map(|value| value.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let name = url
+                    .file_name()
+                    .map(|value| value.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                match ArtifactBuilder::make(&source, &parent, "Startup item", &name, Risk::Caution, true) {
+                    Some(artifact) => items.push(artifact),
+                    None => missing.push(FailurePayload {
+                        path,
+                        reason: "not found or not a regular file".to_string(),
+                    }),
+                }
             }
+            artifact_removal(&items, missing, apply, permanent, home)
         }
         RemoveItemsRequest::Files { paths, bytes } => engine_cmd::trash_files(&paths, &bytes, apply, &home),
         RemoveItemsRequest::Trash => engine_cmd::empty_trash(apply, &home),
@@ -840,6 +878,9 @@ fn remove_items_command(args: &ParsedArgs) -> Result<i32, CliError> {
 }
 
 fn apps_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    if let Some(code) = engine_cmd::apps(args)? {
+        return Ok(code);
+    }
     let home = home_directory();
     let apps = match args.last_value("--unused-days") {
         Some(raw) => {
@@ -1382,6 +1423,9 @@ fn mail_command(args: &ParsedArgs) -> Result<i32, CliError> {
 }
 
 fn performance_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    if let Some(code) = engine_cmd::performance(args)? {
+        return Ok(code);
+    }
     let home = home_directory();
 
     if let Some(path) = args.values.get("--remove").and_then(|values| values.first()) {
@@ -1835,14 +1879,33 @@ fn permissions_command(args: &ParsedArgs) -> Result<i32, CliError> {
         if apply && !args.has("--yes") {
             return Err(CliError::new("--apply requires --yes", 2));
         }
+        let command = format!(
+            "tccutil reset {} {}",
+            permissions::tccutil_service_name(service),
+            bundle
+        );
         if !apply {
-            println!(
-                "Would reset {} for {}. Pass --apply --yes to do it.",
-                service, bundle
-            );
+            if args.has("--json") {
+                print_json(&serde_json::json!({ "apply": false, "command": command }))?;
+            } else {
+                println!(
+                    "Would reset {} for {}. Pass --apply --yes to do it.",
+                    service, bundle
+                );
+            }
             return Ok(0);
         }
         let result = permissions::reset(service, bundle);
+        if args.has("--json") {
+            print_json(&serde_json::json!({
+                "apply": true,
+                "command": command,
+                "status": result.status,
+                "stdout": result.stdout,
+                "stderr": result.stderr,
+            }))?;
+            return Ok(0);
+        }
         if result.status != 0 {
             return Err(CliError::new(
                 format!("tccutil failed: {}", result.stderr.trim()),
@@ -4110,6 +4173,7 @@ fn run(raw: &[String]) -> Result<i32, CliError> {
         Some("protection") => protection_command(&args)?,
         Some("deep-clean") => engine_cmd::deep_clean(&args)?,
         Some("find") => engine_cmd::find(&args)?,
+        Some("rescue") => engine_cmd::rescue(&args)?,
         Some("status") => status_command(&args)?,
         Some("history") => history_command(&args)?,
         Some("installer") => installer_command(&args)?,
