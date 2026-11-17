@@ -680,8 +680,9 @@ enum SmokeTest {
     ///   thirty times a second), `background` (on screen behind another
     ///   app), `label` (window closed, only the menu bar number), `panel`
     ///   (window closed, the menu bar panel open), `hidden` (Cmd-H),
-    ///   `minimized` and `closed`. All but the last three are pinned, because
-    ///   the harness windows open behind whatever else is on screen; those three
+    ///   `minimized`, `closed` and `shown` (the window back after one of
+    ///   those three). All but the last four are pinned, because the
+    ///   harness windows open behind whatever else is on screen; those four
     ///   are left to what the windows really report.
     /// - `MACLEAN_SMOKE_SECTION` picks the screen (default: dashboard);
     ///   `MACLEAN_SMOKE_SCREEN` then opens one of that section's screens
@@ -803,6 +804,17 @@ enum SmokeTest {
                     visibility.forced = nil
                     NSApp.unhide(nil)
                     window?.miniaturize(nil)
+                case "shown":
+                    // The window back after `hidden`, `closed` or `minimized`,
+                    // behind whatever else is on screen and left to what it
+                    // reports: no sample comes to draw it again.
+                    visibility.forced = nil
+                    NSApp.unhide(nil)
+                    if let window, window.isMiniaturized {
+                        window.deminiaturize(nil)
+                    } else if let window, !window.isVisible {
+                        window.orderBack(nil)
+                    }
                 case "label":
                     // Only the number in the menu bar is showing.
                     NSApp.unhide(nil)

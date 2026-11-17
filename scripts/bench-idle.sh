@@ -13,7 +13,8 @@
 #   BIN=/some/dir scripts/bench-idle.sh           measure the build in that directory
 #                                                 instead of building this checkout
 #   STATES=visible,hidden scripts/bench-idle.sh   chosen states
-#   LABEL=icon scripts/bench-idle.sh              menu bar item without a number
+#   LABEL=Icon scripts/bench-idle.sh              menu bar item without a number
+#                                               (also "CPU %", "Memory %", "Free space")
 #   LIVE=swiftui scripts/bench-idle.sh            live parts drawn by SwiftUI, not Metal
 #   SHOT=/some/dir scripts/bench-idle.sh          also save pictures of the screen there
 #   SIZE=1240x1400 scripts/bench-idle.sh          window size for the run
@@ -22,7 +23,8 @@
 # States: visible (MacLean in front), resize (in front, the window resized
 # thirty times a second), background (on screen behind another app), label
 # (window closed, only the menu bar number), panel (window closed, the menu bar
-# panel open), hidden (Cmd-H), minimized, closed.
+# panel open), hidden (Cmd-H), minimized, closed, shown (the window back after
+# one of the last three, with no sample sent to draw it).
 #
 # It runs a private copy of the release build under its own bundle identifier,
 # opened in the background, so the installed MacLean and its settings are left
