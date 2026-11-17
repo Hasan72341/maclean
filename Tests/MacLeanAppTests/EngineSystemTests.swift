@@ -53,6 +53,35 @@ final class EngineSystemTests: XCTestCase {
         return app
     }
 
+    // MARK: Waiting for the engine
+
+    /// Screens read the rule book while they draw, on the main thread, from a
+    /// copy kept behind a lock. A wait that kept the main run loop turning let
+    /// a redraw start inside the wait and ask for the same copy: the thread
+    /// then waited for a lock it held itself, and the app stopped for good.
+    func testWaitingForTheEngineDoesNotLetTheMainRunLoopTurn() throws {
+        XCTAssertTrue(Thread.isMainThread)
+        var turned = 0
+        // Work waiting on the main run loop, as a redraw is.
+        func queue() { CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { turned += 1 } }
+
+        queue()
+        let book = try RustBackend.blocking(["rules", "--json", "--detail"])
+        XCTAssertFalse(book.isEmpty)
+        XCTAssertEqual(turned, 0, "the run loop turned while the engine was waited for")
+
+        // The same through the copy the screens read, twice over.
+        EngineRules.reload()
+        queue()
+        XCTAssertFalse(EngineRules.all.isEmpty)
+        XCTAssertFalse(EngineProtection.detectors().isEmpty)
+        XCTAssertEqual(turned, 0)
+
+        // What waited runs once the call is over.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(turned, 2)
+    }
+
     // MARK: Apps
 
     func testAppsComeWithTheirDetailsAndOneAppCanBeAskedFor() async throws {

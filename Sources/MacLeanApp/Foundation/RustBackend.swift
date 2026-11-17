@@ -267,6 +267,13 @@ enum RustBackend {
         environment["NO_COLOR"] = "1"
         process.environment = environment
 
+        // Signalled when the binary ends. `waitUntilExit()` is not used: it
+        // keeps the calling thread's run loop turning, and on the main thread
+        // that lets a redraw begin inside a call that holds a lock the redraw
+        // then asks for.
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
+
         do {
             try process.run()
         } catch {
@@ -328,7 +335,7 @@ enum RustBackend {
             }
         }
 
-        process.waitUntilExit()
+        exited.wait()
         flags.finish()
         group.wait()
 

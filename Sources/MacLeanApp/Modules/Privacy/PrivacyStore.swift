@@ -291,12 +291,12 @@ final class PrivacyStore: ObservableObject {
     }
 
     /// Resets one permission in the engine; what it ran and what came of it.
-    private func reset(service: String, client: String) async -> (command: String, ok: Bool, output: String, failure: String) {
+    private func reset(service: String, client: String) async -> (command: String, status: Int32, output: String, failure: String) {
         do {
             let result = try await RustBackend.resetPermission(service: service, client: client)
-            return (result.command, result.succeeded, result.output, result.failure)
+            return (result.command, result.status ?? -1, result.output, result.failure)
         } catch {
-            return ("tccutil reset \(PrivacyTCC.toolName(service)) \(client)", false, error.localizedDescription, error.localizedDescription)
+            return ("tccutil reset \(PrivacyTCC.toolName(service)) \(client)", -1, error.localizedDescription, error.localizedDescription)
         }
     }
 
@@ -305,11 +305,11 @@ final class PrivacyStore: ObservableObject {
         lastCommand = PrivacyCommandOutput(
             title: "Reset \(PrivacyTCC.name(service)) for \(client)",
             command: result.command,
-            status: result.ok ? 0 : 1,
+            status: result.status,
             output: result.output
         )
         var summary = RemovalSummary()
-        if result.ok { summary.removed = 1 } else { summary.failures = [(client, result.failure)] }
+        if result.status == 0 { summary.removed = 1 } else { summary.failures = [(client, result.failure)] }
         ActivityLog.shared.record("Privacy", "Reset \(PrivacyTCC.name(service))", summary, detail: client)
         await loadPermissions()
     }
@@ -321,8 +321,8 @@ final class PrivacyStore: ObservableObject {
         for service in services {
             let result = await reset(service: service, client: client)
             commands.append(result.command)
-            outputs.append("\(PrivacyTCC.toolName(service)): \(result.ok ? "ok" : result.output)")
-            if result.ok { summary.removed += 1 } else { summary.failures.append((service, result.failure)) }
+            outputs.append("\(PrivacyTCC.toolName(service)): \(result.status == 0 ? "ok" : result.output)")
+            if result.status == 0 { summary.removed += 1 } else { summary.failures.append((service, result.failure)) }
         }
         lastCommand = PrivacyCommandOutput(
             title: "Reset \(services.count) permissions for \(client)",

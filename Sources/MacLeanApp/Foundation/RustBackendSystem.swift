@@ -76,7 +76,6 @@ extension RustBackend {
         let stdout: String?
         let stderr: String?
 
-        var succeeded: Bool { status == 0 }
         var output: String { ((stdout ?? "") + (stderr ?? "")).trimmingCharacters(in: .whitespacesAndNewlines) }
         var failure: String {
             let text = (stderr ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
