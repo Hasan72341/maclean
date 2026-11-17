@@ -53,6 +53,7 @@ pub mod uninstaller;
 pub mod universal_thinner;
 pub mod updates;
 pub mod uuid;
+pub mod walk_pool;
 pub mod yara;
 
 pub use models::{JunkCategory, JunkItem, Risk, ScanReport};

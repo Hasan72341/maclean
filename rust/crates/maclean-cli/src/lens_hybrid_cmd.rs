@@ -659,6 +659,22 @@ fn run_and_measure_exact(
     if let Some(timeline) = timeline {
         run.ninety_seconds = timeline.finish(run.result.root.bytes);
     }
+    if trace {
+        // Absent when the map came from the cache and nothing was walked.
+        if let Some(walk) = progress.walk_report() {
+            eprintln!(
+                "trace: walk threads={} of {}-{} widened={} wide={:.2}s cpu={:.2}s computing={:.0}% directories-read={}",
+                walk.threads,
+                walk.lean,
+                walk.wide,
+                walk.widened,
+                walk.wide_seconds,
+                walk.cpu_seconds,
+                walk.duty() * 100.0,
+                walk.jobs
+            );
+        }
+    }
     Ok(run)
 }
 
