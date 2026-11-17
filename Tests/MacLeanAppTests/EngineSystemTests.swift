@@ -82,6 +82,107 @@ final class EngineSystemTests: XCTestCase {
         XCTAssertEqual(turned, 2)
     }
 
+    private final class Count: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        func add() { lock.lock(); count += 1; lock.unlock() }
+        var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+    }
+
+    /// More waits than the task pool has threads, each holding one for as long
+    /// as the engine takes. What feeds the engine and collects its answer must
+    /// not need a thread the system hands out, or none of them ever ends: the
+    /// engine waits to be fed and the tasks wait for the engine.
+    func testEveryTaskWaitingForTheEngineAtOnceGetsItsAnswer() throws {
+        let input = try JSONEncoder().encode([home.path, home.path + "/.Trash"])
+        for round in 1...6 {
+            let count = ProcessInfo.processInfo.activeProcessorCount * 3
+            let answered = Count()
+            let all = expectation(description: "every call returned")
+            all.expectedFulfillmentCount = count
+            for _ in 0..<count {
+                Task.detached(priority: .userInitiated) {
+                    if let data = try? RustBackend.blocking(["measure"], stdin: input, timeout: 60), !data.isEmpty { answered.add() }
+                    all.fulfill()
+                }
+            }
+            wait(for: [all], timeout: 20)
+            XCTAssertEqual(answered.value, count, "round \(round)")
+            if answered.value != count { break }
+        }
+    }
+
+    /// A call that is awaited does not hold a thread of the task pool while
+    /// the engine works: other tasks run meanwhile.
+    func testAwaitedEngineCallsLeaveTheTaskPoolFree() throws {
+        let count = ProcessInfo.processInfo.activeProcessorCount * 2
+        let started = Date()
+        // Each walks a large folder: a second or more.
+        let searches = (0..<count).map { _ in
+            Task.detached(priority: .userInitiated) { try await RustBackend.find(roots: ["/System/Library"], mode: .large(minBytes: 1 << 40)) }
+        }
+        let small = expectation(description: "a small task ran")
+        Thread.sleep(forTimeInterval: 0.15)
+        let asked = Date()
+        Task.detached(priority: .userInitiated) { small.fulfill() }
+        wait(for: [small], timeout: 10)
+        let waited = Date().timeIntervalSince(asked)
+
+        let ended = expectation(description: "the searches ended")
+        Task.detached {
+            var finished = 0
+            for search in searches where (try? await search.value) != nil { finished += 1 }
+            XCTAssertEqual(finished, count)
+            ended.fulfill()
+        }
+        wait(for: [ended], timeout: 120)
+        let whole = Date().timeIntervalSince(started)
+        XCTAssertLessThan(waited, 0.1, "the small task waited \(waited) s of the \(whole) s the searches took")
+        XCTAssertGreaterThan(whole, 0.4, "the searches were long enough to tell")
+    }
+
+    func testMoreThanAPipeHoldsGoesInAndComesOutWhole() async throws {
+        // Far more than the 64 KB a pipe holds, each way.
+        let paths = (0..<6_000).map { "\(home.path)/Library/Application Support/Some Application/file-\($0).bin" }
+        let input = try JSONEncoder().encode(paths)
+        XCTAssertGreaterThan(input.count, 400_000)
+
+        let awaited = try await RustBackend.data(["measure"], stdin: input)
+        XCTAssertGreaterThan(awaited.count, 400_000)
+        struct Entry: Decodable { let path: String }
+        XCTAssertEqual(try JSONDecoder().decode([Entry].self, from: awaited).map(\.path), paths)
+
+        let waited = try RustBackend.blocking(["measure"], stdin: input)
+        XCTAssertEqual(waited, awaited)
+        XCTAssertEqual(EngineFiles.measure(paths).count, paths.count)
+    }
+
+    func testACallThatTakesTooLongIsEndedAndSaysSo() async throws {
+        let began = Date()
+        do {
+            _ = try await RustBackend.data(["find", "/System/Library", "--mode", "large", "--min-bytes", "1"], timeout: 0.05)
+            XCTFail("the search cannot end in a twentieth of a second")
+        } catch RustBackendError.timedOut(let seconds) {
+            XCTAssertEqual(seconds, 0.05)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(began), 3)
+
+        // What cannot be started is an error, and leaves nothing open.
+        let before = try FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count
+        for _ in 0..<50 {
+            do {
+                _ = try RustBackend.blocking(["version"], stdin: Data([1]), binary: URL(fileURLWithPath: "/no/such/engine"))
+                XCTFail("there is no such program")
+            } catch RustBackendError.launch(let message) {
+                XCTAssertFalse(message.isEmpty)
+            }
+        }
+        // A finished call leaves nothing open either.
+        for _ in 0..<50 { _ = try RustBackend.blocking(["version"], stdin: Data([1])) }
+        let after = try FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count
+        XCTAssertLessThanOrEqual(after, before + 2, "open files before \(before), after \(after)")
+    }
+
     // MARK: Apps
 
     func testAppsComeWithTheirDetailsAndOneAppCanBeAskedFor() async throws {

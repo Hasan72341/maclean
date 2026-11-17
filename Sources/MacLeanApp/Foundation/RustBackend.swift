@@ -77,24 +77,32 @@ enum RustBackend {
 
     // MARK: - Process
 
+    /// The engine process of one call, for ending it from another thread.
     private final class ProcessHandle: @unchecked Sendable {
         private let lock = NSLock()
-        private var process: Process?
+        /// Zero before the process starts and once it has ended.
+        private var pid: pid_t = 0
 
-        func attach(_ process: Process) {
+        func attach(_ pid: pid_t) {
             lock.lock()
-            self.process = process
+            self.pid = pid
+            lock.unlock()
+        }
+
+        /// Called once the process has ended and before it is collected:
+        /// from then on its number may come to belong to another process.
+        func detach() {
+            lock.lock()
+            pid = 0
             lock.unlock()
         }
 
         @discardableResult
         func terminate() -> Bool {
             lock.lock()
-            let process = self.process
-            lock.unlock()
-            guard let process, process.isRunning else { return false }
-            process.terminate()
-            return true
+            defer { lock.unlock() }
+            guard pid > 0 else { return false }
+            return kill(pid, SIGTERM) == 0
         }
     }
 
@@ -154,6 +162,33 @@ enum RustBackend {
         }
     }
 
+    /// How many awaited calls run at once; the rest wait their turn. A call
+    /// costs a process and three threads, and the engine itself uses every
+    /// core it can.
+    private static let turns = DispatchSemaphore(value: max(4, ProcessInfo.processInfo.activeProcessorCount))
+
+    /// Runs `work` on a thread of its own and resumes when it is done. The
+    /// engine is waited for there, not on a thread of the task pool: the pool
+    /// has one thread per core, and a wait on each of them stops every other
+    /// task in the app.
+    private static func onOwnThread<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            start("maclean engine call") {
+                turns.wait()
+                let result = Result { try work() }
+                turns.signal()
+                continuation.resume(with: result)
+            }
+        }
+    }
+
+    private static func start(_ name: String, _ body: @escaping @Sendable () -> Void) {
+        let thread = Thread(block: body)
+        thread.name = name
+        thread.qualityOfService = .userInitiated
+        thread.start()
+    }
+
     static func data(
         _ arguments: [String],
         stdin: Data? = nil,
@@ -165,7 +200,7 @@ enum RustBackend {
         let flags = RunFlags()
 
         return try await withTaskCancellationHandler {
-            try await Task.detached(priority: .userInitiated) {
+            try await onOwnThread {
                 try runSync(
                     binary: binary,
                     arguments: arguments,
@@ -174,7 +209,7 @@ enum RustBackend {
                     handle: handle,
                     flags: flags
                 )
-            }.value
+            }
         } onCancel: {
             flags.cancel()
             handle.terminate()
@@ -197,7 +232,7 @@ enum RustBackend {
         let flags = RunFlags()
 
         _ = try await withTaskCancellationHandler {
-            try await Task.detached(priority: .userInitiated) {
+            try await onOwnThread {
                 try runSync(
                     binary: binary,
                     arguments: arguments,
@@ -207,7 +242,7 @@ enum RustBackend {
                     flags: flags,
                     onLine: onLine
                 )
-            }.value
+            }
         } onCancel: {
             flags.cancel()
             handle.terminate()
@@ -233,6 +268,102 @@ enum RustBackend {
         )
     }
 
+    /// Both ends of a pipe, closed in a child process unless handed to it.
+    private static func makePipe() throws -> (read: Int32, write: Int32) {
+        var ends: [Int32] = [-1, -1]
+        guard pipe(&ends) == 0 else { throw RustBackendError.launch(String(cString: strerror(errno))) }
+        for end in ends { _ = fcntl(end, F_SETFD, FD_CLOEXEC) }
+        return (ends[0], ends[1])
+    }
+
+    /// Starts the binary with the given ends as its input, output and error
+    /// output, and nothing else of this process's open files.
+    private static func spawn(binary: URL, arguments: [String], input: Int32?, output: Int32, errors: Int32) throws -> pid_t {
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        if let input {
+            posix_spawn_file_actions_adddup2(&actions, input, 0)
+        } else {
+            posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
+        }
+        posix_spawn_file_actions_adddup2(&actions, output, 1)
+        posix_spawn_file_actions_adddup2(&actions, errors, 2)
+
+        var attributes: posix_spawnattr_t?
+        posix_spawnattr_init(&attributes)
+        defer { posix_spawnattr_destroy(&attributes) }
+        // Signals as a new program expects them, whatever this app has set.
+        var all = sigset_t()
+        sigfillset(&all)
+        var none = sigset_t()
+        sigemptyset(&none)
+        posix_spawnattr_setsigdefault(&attributes, &all)
+        posix_spawnattr_setsigmask(&attributes, &none)
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
+        posix_spawnattr_set_qos_class_np(&attributes, QOS_CLASS_USER_INITIATED)
+
+        var environment = ProcessInfo.processInfo.environment
+        environment["NO_COLOR"] = "1"
+        let argv: [UnsafeMutablePointer<CChar>?] = ([binary.path] + arguments).map { strdup($0) } + [nil]
+        let envp: [UnsafeMutablePointer<CChar>?] = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer {
+            for pointer in argv { free(pointer) }
+            for pointer in envp { free(pointer) }
+        }
+
+        var pid: pid_t = 0
+        let code = posix_spawn(&pid, binary.path, &actions, &attributes, argv, envp)
+        guard code == 0 else { throw RustBackendError.launch(String(cString: strerror(code))) }
+        return pid
+    }
+
+    /// Everything that can be read from `descriptor`, which is then closed.
+    private static func readToEnd(_ descriptor: Int32) -> Data {
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 65_536)
+        while true {
+            let count = read(descriptor, &buffer, buffer.count)
+            if count > 0 {
+                data.append(buffer, count: count)
+            } else if count == 0 || errno != EINTR {
+                break
+            }
+        }
+        close(descriptor)
+        return data
+    }
+
+    /// Writes all of `data` to `descriptor`, or as much as the reader takes
+    /// before it goes away, and closes it.
+    private static func writeAll(_ data: Data, to descriptor: Int32) {
+        // A reader that has gone is an error here, not the end of this app.
+        _ = fcntl(descriptor, F_SETNOSIGPIPE, 1)
+        data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            var offset = 0
+            while offset < bytes.count {
+                let count = write(descriptor, bytes.baseAddress! + offset, bytes.count - offset)
+                if count > 0 {
+                    offset += count
+                } else if errno != EINTR {
+                    break
+                }
+            }
+        }
+        close(descriptor)
+    }
+
+    private static func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_MONOTONIC) }
+
+    /// Starts the binary, feeds it, collects what it writes and waits for it
+    /// to end, on the calling thread and two threads started for the call.
+    ///
+    /// Nothing here is handed to a system queue or left to a run loop. A wait
+    /// that turns the run loop lets the main thread begin a redraw inside a
+    /// call that holds a lock the redraw then asks for. Work handed to a
+    /// system queue may never be started while every thread of the task pool
+    /// waits for an engine call: the engine then waits to be fed, and the
+    /// tasks wait for the engine, for good.
     private static func runSync(
         binary: URL,
         arguments: [String],
@@ -244,102 +375,106 @@ enum RustBackend {
     ) throws -> Data {
         if flags.isCancelled { throw RustBackendError.cancelled }
 
-        let process = Process()
-        process.executableURL = binary
-        process.arguments = arguments
-        process.qualityOfService = .userInitiated
-
-        let outputPipe = Pipe()
-        let errorPipe = Pipe()
-        process.standardOutput = outputPipe
-        process.standardError = errorPipe
-
-        var inputPipe: Pipe?
-        if stdin != nil {
-            let pipe = Pipe()
-            inputPipe = pipe
-            process.standardInput = pipe
-        } else {
-            process.standardInput = FileHandle.nullDevice
-        }
-
-        var environment = ProcessInfo.processInfo.environment
-        environment["NO_COLOR"] = "1"
-        process.environment = environment
-
-        // Signalled when the binary ends. `waitUntilExit()` is not used: it
-        // keeps the calling thread's run loop turning, and on the main thread
-        // that lets a redraw begin inside a call that holds a lock the redraw
-        // then asks for.
-        let exited = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in exited.signal() }
-
+        let outputPipe = try makePipe()
+        var opened = [outputPipe.read, outputPipe.write]
+        let errorPipe: (read: Int32, write: Int32)
+        var inputPipe: (read: Int32, write: Int32)?
+        let pid: pid_t
         do {
-            try process.run()
+            errorPipe = try makePipe()
+            opened += [errorPipe.read, errorPipe.write]
+            if stdin != nil {
+                let pipe = try makePipe()
+                inputPipe = pipe
+                opened += [pipe.read, pipe.write]
+            }
+            pid = try spawn(binary: binary, arguments: arguments, input: inputPipe?.read, output: outputPipe.write, errors: errorPipe.write)
         } catch {
-            throw RustBackendError.launch(error.localizedDescription)
+            for descriptor in opened { close(descriptor) }
+            throw error
         }
-        handle.attach(process)
+        // The process holds its own ends now.
+        close(outputPipe.write)
+        close(errorPipe.write)
+        if let inputPipe { close(inputPipe.read) }
 
-        if flags.isCancelled {
-            handle.terminate()
-        }
+        handle.attach(pid)
+        if flags.isCancelled { handle.terminate() }
 
-        let output = DataBox()
         let errorOutput = DataBox()
-        let group = DispatchGroup()
-        group.enter()
-        DispatchQueue.global(qos: .userInitiated).async {
-            let reader = outputPipe.fileHandleForReading
+        let helpers = DispatchGroup()
+        helpers.enter()
+        start("maclean engine errors") {
+            errorOutput.append(readToEnd(errorPipe.read))
+            helpers.leave()
+        }
+        if let stdin, let inputPipe {
+            helpers.enter()
+            start("maclean engine input") {
+                writeAll(stdin, to: inputPipe.write)
+                helpers.leave()
+            }
+        }
+
+        // What the process writes, read here until it closes its output.
+        var output = Data()
+        var pending = Data()
+        var buffer = [UInt8](repeating: 0, count: 65_536)
+        var deadline: UInt64? = timeout > 0 ? now() + UInt64(timeout * 1_000_000_000) : nil
+        while true {
+            var wait: Int32 = -1
+            if let limit = deadline {
+                let current = now()
+                if current >= limit {
+                    if flags.beginTimeout() { handle.terminate() }
+                    deadline = nil
+                } else {
+                    wait = Int32(min((limit - current) / 1_000_000 + 1, 60_000))
+                }
+            }
+            var watched = pollfd(fd: outputPipe.read, events: Int16(POLLIN), revents: 0)
+            let ready = poll(&watched, 1, wait)
+            if ready == 0 { continue }
+            if ready < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            let count = read(outputPipe.read, &buffer, buffer.count)
+            if count < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            if count == 0 { break }
             guard let onLine else {
-                output.append(reader.readDataToEndOfFile())
-                group.leave()
-                return
+                output.append(buffer, count: count)
+                continue
             }
             // Whole lines as they arrive; what follows the last newline waits
             // for the rest of its line.
-            var pending = Data()
-            while true {
-                let chunk = reader.availableData
-                if chunk.isEmpty { break }
-                pending.append(chunk)
-                while let newline = pending.firstIndex(of: 0x0A) {
-                    let line = pending.subdata(in: pending.startIndex..<newline)
-                    pending.removeSubrange(pending.startIndex...newline)
-                    if !line.isEmpty { onLine(line) }
-                }
-            }
-            if !pending.isEmpty { onLine(pending) }
-            group.leave()
-        }
-        group.enter()
-        DispatchQueue.global(qos: .userInitiated).async {
-            errorOutput.append(errorPipe.fileHandleForReading.readDataToEndOfFile())
-            group.leave()
-        }
-        if let stdin, let inputPipe {
-            group.enter()
-            DispatchQueue.global(qos: .userInitiated).async {
-                let writer = inputPipe.fileHandleForWriting
-                writer.write(stdin)
-                try? writer.close()
-                group.leave()
+            pending.append(buffer, count: count)
+            while let newline = pending.firstIndex(of: 0x0A) {
+                let line = pending.subdata(in: pending.startIndex..<newline)
+                pending.removeSubrange(pending.startIndex...newline)
+                if !line.isEmpty { onLine(line) }
             }
         }
+        close(outputPipe.read)
+        if let onLine, !pending.isEmpty { onLine(pending) }
 
-        if timeout > 0 {
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
-                if flags.beginTimeout() {
-                    handle.terminate()
-                }
-            }
-        }
+        helpers.wait()
 
-        exited.wait()
+        // Wait for the end without collecting the process, so that it cannot
+        // be signalled once its number is free to be given to another.
+        var info = siginfo_t()
+        while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) == -1, errno == EINTR {}
+        handle.detach()
+        var raw: Int32 = 0
+        while waitpid(pid, &raw, 0) == -1, errno == EINTR {}
         flags.finish()
-        group.wait()
 
-        let status = process.terminationStatus
+        // The exit code, or the number of the signal that ended it.
+        let signal = raw & 0x7f
+        let status = signal == 0 ? (raw >> 8) & 0xff : signal
         if flags.isCancelled, status != 0 { throw RustBackendError.cancelled }
         if flags.didTimeOut, status != 0 { throw RustBackendError.timedOut(timeout) }
 
@@ -347,7 +482,7 @@ enum RustBackend {
             let message = String(data: errorOutput.value, encoding: .utf8) ?? ""
             throw RustBackendError.failed(code: status, message: message)
         }
-        return output.value
+        return output
     }
 
     // MARK: - JSON
