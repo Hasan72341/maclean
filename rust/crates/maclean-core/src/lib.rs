@@ -15,6 +15,7 @@ pub mod disk_images;
 pub mod document_versions;
 pub mod duplicates;
 pub mod fastwalk;
+pub mod file_finder;
 pub mod file_sizer;
 pub mod json;
 pub mod leftovers;

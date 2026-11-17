@@ -68,7 +68,7 @@ struct ParsedArgs {
     positionals: Vec<String>,
 }
 
-const VALUE_FLAGS: [&str; 39] = [
+const VALUE_FLAGS: [&str; 43] = [
     "--cache-dir",
     "--category",
     "--mode",
@@ -108,6 +108,10 @@ const VALUE_FLAGS: [&str; 39] = [
     "--corpus-status",
     "--restore-id",
     "--delete-ids",
+    "--ext",
+    "--keep-bytes",
+    "--keep",
+    "--limit",
 ];
 
 impl ParsedArgs {
@@ -1615,9 +1619,15 @@ fn duplicates_command(args: &ParsedArgs) -> Result<i32, CliError> {
     };
 
     if similar {
+        let max_distance = match args.last_value("--max-distance") {
+            Some(raw) => raw.parse::<u32>().map_err(|_| {
+                CliError::new("--max-distance expects a non-negative number", 2)
+            })?,
+            None => 10,
+        };
         let groups = duplicates::scan_similar_images(
             &roots,
-            10,
+            max_distance as _,
             std::cmp::max(min_bytes, 16 * 1024),
             8000,
         );
@@ -4099,6 +4109,7 @@ fn run(raw: &[String]) -> Result<i32, CliError> {
         Some("updates") => updates_command(&args)?,
         Some("protection") => protection_command(&args)?,
         Some("deep-clean") => engine_cmd::deep_clean(&args)?,
+        Some("find") => engine_cmd::find(&args)?,
         Some("status") => status_command(&args)?,
         Some("history") => history_command(&args)?,
         Some("installer") => installer_command(&args)?,

@@ -127,6 +127,28 @@ final class SpaceStore: ObservableObject {
 
     func cancel(_ key: String) { activeJobs[key]?.cancel() }
 
+    /// Runs a search in the engine. The scan's progress follows it, and
+    /// stopping the scan ends it with what it had found.
+    private func find(
+        _ mode: RustBackend.FindMode,
+        roots: [String] = [],
+        progress p: SpaceProgress
+    ) async -> Result<RustBackend.FindOutcome, Error> {
+        let task = Task {
+            try await RustBackend.find(roots: roots, mode: mode) {
+                p.set(scanned: $0.scanned, matched: $0.matched, current: $0.current)
+            }
+        }
+        p.whenCancelled { task.cancel() }
+        do {
+            let outcome = try await task.value
+            p.set(scanned: outcome.progress.scanned, matched: outcome.progress.matched, current: outcome.progress.current)
+            return .success(outcome)
+        } catch {
+            return .failure(error)
+        }
+    }
+
     func isCancelled(_ key: String) -> Bool { activeJobs[key]?.isCancelled ?? false }
 
     // MARK: - Overview breakdown
@@ -168,21 +190,15 @@ final class SpaceStore: ObservableObject {
         let key = "large"
         largeState = .loading("Searching your home folder for large files…")
         let (p, poll) = begin(key)
-        let minBytes: Int64 = 50 * 1_048_576
-        let roots = [FileManager.default.homeDirectoryForCurrentUser]
-        let found: [SpaceFile] = await engine {
-            var out: [SpaceFile] = []
-            SpaceWalker.walk(roots: roots, progress: p) { url, values in
-                let size = Int64(values.totalFileAllocatedSize ?? values.fileSize ?? 0)
-                if size >= minBytes { out.append(SpaceFile.make(url, values)) }
-                p.tick(url.path, matched: out.count)
-            }
-            return out.sorted { $0.bytes > $1.bytes }
-        }
-        let cancelled = p.isCancelled
+        let outcome = await find(.large(minBytes: 50 * 1_048_576), progress: p)
         end(key, p, poll)
-        largeFiles = found
-        largeState = cancelled ? .failed("Scan stopped — showing \(found.count) results found so far") : .loaded(Date())
+        switch outcome {
+        case .success(let found):
+            largeFiles = found.files.map(SpaceFile.init(found:)).sorted { $0.bytes > $1.bytes }
+            largeState = found.cancelled ? .failed("Scan stopped — showing \(largeFiles.count) results found so far") : .loaded(Date())
+        case .failure(let error):
+            largeState = .failed(error.localizedDescription)
+        }
     }
 
     var filteredLarge: [SpaceFile] {
@@ -236,18 +252,22 @@ final class SpaceStore: ObservableObject {
 
     func scanSimilar() async {
         similarState = .loading("Fingerprinting images…")
-        let roots = similarRoots.map { URL(fileURLWithPath: $0) }
+        let roots = similarRoots
         let distance = Int(similarDistance)
-        let groups = await engine { SimilarImageScanner.scan(directories: roots, maxDistance: distance) }
-        let paths = groups.flatMap(\.paths)
-        let info = await engine { () -> [String: SpaceFile] in
-            var map: [String: SpaceFile] = [:]
-            for path in paths { if let f = SpaceFile.load(path, measure: false) { map[path] = f } }
-            return map
+        do {
+            let groups = try await RustBackend.similarImages(paths: roots, maxDistance: distance)
+            let paths = groups.flatMap(\.paths)
+            let info = await engine { () -> [String: SpaceFile] in
+                var map: [String: SpaceFile] = [:]
+                for path in paths { if let f = SpaceFile.load(path, measure: false) { map[path] = f } }
+                return map
+            }
+            similar = groups
+            similarInfo = info
+            similarState = .loaded(Date())
+        } catch {
+            similarState = .failed(error.localizedDescription)
         }
-        similar = groups
-        similarInfo = info
-        similarState = .loaded(Date())
     }
 
     func similarGroup(_ key: String) -> SimilarImageGroup? { similar.first { $0.paths.first == key } }
@@ -272,17 +292,18 @@ final class SpaceStore: ObservableObject {
         let (p, poll) = begin(key)
         let recent = projectRecentDays
         let minBytes = Int64(projectMinMB) * 1_048_576
-        let found = await engine {
-            ProjectArtifactScanner.scan(
-                recentDays: recent,
-                minBytes: minBytes,
-                progress: { p.tick($0, matched: $1) },
-                isCancelled: { p.isCancelled }
-            )
+        let task = Task { try await RustBackend.projectArtifacts(recentDays: recent, minBytes: minBytes) }
+        p.whenCancelled { task.cancel() }
+        do {
+            let found = try await task.value
+            p.set(scanned: found.count, matched: found.count, current: "")
+            end(key, p, poll)
+            projectArtifacts = found
+            projectArtifactsState = .loaded(Date())
+        } catch {
+            end(key, p, poll)
+            projectArtifactsState = p.isCancelled ? .failed("Scan stopped") : .failed(error.localizedDescription)
         }
-        end(key, p, poll)
-        projectArtifacts = found
-        projectArtifactsState = .loaded(Date())
     }
 
     // MARK: - Downloads
@@ -324,34 +345,27 @@ final class SpaceStore: ObservableObject {
         typeState = .loading("Classifying files…")
         let (p, poll) = begin(key)
         let root = typeRoot
-        let rootURL = URL(fileURLWithPath: root)
-        let report: SpaceTypeReport = await engine {
-            var report = SpaceTypeReport(root: root)
-            var matched = 0
-            let keepMin: Int64 = 256 * 1024
-            SpaceWalker.walk(roots: [rootURL], skipLibrary: true, progress: p) { url, values in
-                let size = Int64(values.totalFileAllocatedSize ?? values.fileSize ?? 0)
-                let ext = url.pathExtension.lowercased()
-                let kind = SpaceKind.classify(ext)
-                report.stats[kind.rawValue, default: SpaceKindStat()].bytes += size
-                report.stats[kind.rawValue, default: SpaceKindStat()].count += 1
-                let extKey = ext.isEmpty ? "(none)" : ext
-                report.extensions[extKey, default: SpaceKindStat()].bytes += size
-                report.extensions[extKey, default: SpaceKindStat()].count += 1
-                if size >= keepMin {
-                    report.files[kind.rawValue, default: []].append(SpaceFile.make(url, values))
-                }
-                matched += 1
-                p.tick(url.path, matched: matched)
-            }
-            for (k, list) in report.files {
-                report.files[k] = Array(list.sorted { $0.bytes > $1.bytes }.prefix(3000))
-            }
-            return report
-        }
+        let outcome = await find(
+            .kinds(SpaceKind.extensionsByKind, other: SpaceKind.other.rawValue, keepBytes: 256 * 1024, keep: 3_000),
+            roots: [root],
+            progress: p
+        )
         end(key, p, poll)
-        typeReport = report
-        typeState = .loaded(Date())
+        switch outcome {
+        case .success(let found):
+            guard let kinds = found.kinds, !found.cancelled else {
+                typeState = .failed("Scan stopped")
+                return
+            }
+            var report = SpaceTypeReport(root: root)
+            report.stats = kinds.stats.mapValues { SpaceKindStat(bytes: $0.bytes, count: $0.count) }
+            report.extensions = kinds.extensions.mapValues { SpaceKindStat(bytes: $0.bytes, count: $0.count) }
+            report.files = kinds.files.mapValues { $0.map(SpaceFile.init(found:)) }
+            typeReport = report
+            typeState = .loaded(Date())
+        case .failure(let error):
+            typeState = .failed(error.localizedDescription)
+        }
     }
 
     // MARK: - Cloud
@@ -419,29 +433,15 @@ final class SpaceStore: ObservableObject {
         let key = "empty"
         emptyState = .loading("Looking for empty folders…")
         let (p, poll) = begin(key)
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let found: [SpaceFile] = await engine {
-            var out: [SpaceFile] = []
-            let fm = FileManager.default
-            SpaceWalker.walk(roots: [home], includeDirectories: true, progress: p) { url, values in
-                p.tick(url.path, matched: out.count)
-                guard values.isDirectory == true, values.isPackage != true else { return }
-                guard SpaceSafety.canRemove(url.path) else { return }
-                guard let entries = try? fm.contentsOfDirectory(atPath: url.path) else { return }
-                let meaningful = entries.filter { $0 != ".DS_Store" && $0 != ".localized" && $0 != "Icon\r" }
-                if meaningful.isEmpty {
-                    var f = SpaceFile.make(url, values)
-                    f.bytes = 0
-                    f.files = 0
-                    f.note = entries.isEmpty ? "Empty" : "Only Finder metadata"
-                    out.append(f)
-                }
-            }
-            return out.sorted { $0.path < $1.path }
-        }
+        let outcome = await find(.empty, progress: p)
         end(key, p, poll)
-        emptyFolders = found
-        emptyState = .loaded(Date())
+        switch outcome {
+        case .success(let found):
+            emptyFolders = found.files.map(SpaceFile.init(found:)).sorted { $0.path < $1.path }
+            emptyState = found.cancelled ? .failed("Scan stopped — showing \(emptyFolders.count) folders found so far") : .loaded(Date())
+        case .failure(let error):
+            emptyState = .failed(error.localizedDescription)
+        }
     }
 
     // MARK: - Archives
@@ -450,21 +450,15 @@ final class SpaceStore: ObservableObject {
         let key = "archives"
         archivesState = .loading("Looking for archives and installers…")
         let (p, poll) = begin(key)
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let exts = SpaceKind.archiveExtensions
-        let found: [SpaceFile] = await engine {
-            var out: [SpaceFile] = []
-            SpaceWalker.walk(roots: [home], includeDirectories: true, progress: p) { url, values in
-                p.tick(url.path, matched: out.count)
-                let ext = url.pathExtension.lowercased()
-                guard exts.contains(ext) else { return }
-                out.append(SpaceFile.make(url, values))
-            }
-            return SpaceFile.measuringFolders(out).sorted { $0.bytes > $1.bytes }
-        }
+        let outcome = await find(.extensions(SpaceKind.archiveExtensions), progress: p)
         end(key, p, poll)
-        archives = found
-        archivesState = .loaded(Date())
+        switch outcome {
+        case .success(let found):
+            archives = found.files.map(SpaceFile.init(found:)).sorted { $0.bytes > $1.bytes }
+            archivesState = found.cancelled ? .failed("Scan stopped — showing \(archives.count) results found so far") : .loaded(Date())
+        case .failure(let error):
+            archivesState = .failed(error.localizedDescription)
+        }
     }
 
     // MARK: - Trash & volumes

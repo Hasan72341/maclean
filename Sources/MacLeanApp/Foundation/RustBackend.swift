@@ -572,6 +572,24 @@ extension RustBackend {
         return try await json(RustDuplicatesPayload.self, arguments, timeout: scanTimeout, binary: binary).duplicateGroups
     }
 
+    /// Images that look alike, in the given folders.
+    static func similarImages(paths: [String], maxDistance: Int, binary: URL? = nil) async throws -> [SimilarImageGroup] {
+        var arguments = ["duplicates", "--similar-images", "--json", "--max-distance", String(max(0, maxDistance))]
+        for path in paths {
+            arguments.append("--path")
+            arguments.append(path)
+        }
+        return try await json(RustDuplicatesPayload.self, arguments, timeout: scanTimeout, binary: binary).similarImageGroups
+    }
+
+    /// Build folders of code projects that can be made again.
+    static func projectArtifacts(recentDays: Int, minBytes: Int64, binary: URL? = nil) async throws -> [Artifact] {
+        try await artifacts(
+            ["purge", "--json", "--recent-days", String(max(0, recentDays)), "--min-size", String(max(0, minBytes / 1_048_576))],
+            binary: binary
+        )
+    }
+
     static func removeJunk(_ items: [JunkItem], permanent: Bool, binary: URL? = nil) async throws -> RemovalSummary {
         let request = RustRemoveJunkRequest(items: items, permanent: permanent)
         let input = try makeEncoder().encode(request)

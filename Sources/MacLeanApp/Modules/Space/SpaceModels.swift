@@ -79,6 +79,23 @@ struct SpaceFile: Sendable, Hashable, Identifiable {
     }
 }
 
+extension SpaceFile {
+    /// A file the engine found, as the lists show it.
+    init(found: RustBackend.FoundFile) {
+        self.init(
+            path: found.path,
+            bytes: found.bytes,
+            modified: found.modified,
+            created: found.created,
+            accessed: found.accessed,
+            added: found.added,
+            isDirectory: found.isDirectory,
+            files: found.files,
+            note: found.note ?? ""
+        )
+    }
+}
+
 // MARK: - Kinds
 
 enum SpaceKind: String, CaseIterable, Sendable, Hashable, Identifiable {
@@ -137,6 +154,9 @@ enum SpaceKind: String, CaseIterable, Sendable, Hashable, Identifiable {
     static let installerExtensions: Set<String> = ["dmg", "pkg", "mpkg", "zip", "xip", "iso"]
 
     static func classify(_ ext: String) -> SpaceKind { map[ext] ?? .other }
+
+    /// The extensions of each kind, as the engine is told them.
+    static let extensionsByKind: [String: [String]] = Dictionary(grouping: map.keys.sorted(), by: { map[$0]?.rawValue ?? SpaceKind.other.rawValue })
 }
 
 // MARK: - Age buckets
@@ -209,16 +229,17 @@ struct SpaceProgressInfo: Sendable, Equatable {
     var current: String = ""
 }
 
+/// How far a search has got. The engine reports; the screen reads; stopping
+/// it ends the engine.
 final class SpaceProgress: @unchecked Sendable {
     private let lock = NSLock()
     private var info = SpaceProgressInfo()
     private var stop = false
+    private var onCancel: (@Sendable () -> Void)?
 
-    func tick(_ path: String, matched: Int) {
+    func set(scanned: Int, matched: Int, current: String) {
         lock.lock()
-        info.scanned += 1
-        info.matched = matched
-        if info.scanned % 64 == 0 { info.current = path }
+        info = SpaceProgressInfo(scanned: scanned, matched: matched, current: current)
         lock.unlock()
     }
 
@@ -232,54 +253,23 @@ final class SpaceProgress: @unchecked Sendable {
         return stop
     }
 
-    func cancel() {
-        lock.lock(); stop = true; lock.unlock()
+    /// What stops the work this reports on. Run at once if it was already
+    /// stopped.
+    func whenCancelled(_ handler: @escaping @Sendable () -> Void) {
+        lock.lock()
+        let already = stop
+        if !already { onCancel = handler }
+        lock.unlock()
+        if already { handler() }
     }
-}
 
-enum SpaceWalker {
-    static let home = FileManager.default.homeDirectoryForCurrentUser
-
-    /// Enumerates regular files (and optionally directories) below `roots`,
-    /// skipping hidden items, package contents, ~/Library and ~/.Trash.
-    static func walk(
-        roots: [URL],
-        skipLibrary: Bool = true,
-        includeDirectories: Bool = false,
-        progress: SpaceProgress,
-        limit: Int = 3_000_000,
-        visit: (URL, URLResourceValues) -> Void
-    ) {
-        let fm = FileManager.default
-        let skip: Set<String> = skipLibrary
-            ? [home.appendingPathComponent("Library").path, home.appendingPathComponent(".Trash").path]
-            : [home.appendingPathComponent(".Trash").path]
-        var seen = 0
-        for root in roots {
-            guard let enumerator = fm.enumerator(
-                at: root,
-                includingPropertiesForKeys: Array(SpaceFile.keys),
-                options: [.skipsHiddenFiles, .skipsPackageDescendants],
-                errorHandler: { _, _ in true }
-            ) else { continue }
-            for case let url as URL in enumerator {
-                if progress.isCancelled { return }
-                seen += 1
-                if seen > limit { return }
-                if skip.contains(url.path) {
-                    enumerator.skipDescendants()
-                    continue
-                }
-                guard let values = try? url.resourceValues(forKeys: SpaceFile.keys) else { continue }
-                if values.isSymbolicLink == true { continue }
-                if values.isDirectory == true {
-                    if values.isPackage == true { enumerator.skipDescendants() }
-                    if includeDirectories { visit(url, values) }
-                    continue
-                }
-                visit(url, values)
-            }
-        }
+    func cancel() {
+        lock.lock()
+        stop = true
+        let handler = onCancel
+        onCancel = nil
+        lock.unlock()
+        handler?()
     }
 }
 

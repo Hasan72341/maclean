@@ -594,7 +594,7 @@ const EXCLUDED_FROM_ROOT: [&str; 9] = [
     "/.vol",
 ];
 
-fn is_package_name(name: &str) -> bool {
+pub(crate) fn is_package_name(name: &str) -> bool {
     with_lower_extension(name, |extension| {
         matches!(
             extension,

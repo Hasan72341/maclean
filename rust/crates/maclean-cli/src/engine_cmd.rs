@@ -1004,21 +1004,161 @@ pub fn deep_clean(args: &ParsedArgs) -> Result<i32, CliError> {
     Ok(0)
 }
 
-// MARK: - Removing files
+// MARK: - Finding files
 
-/// Whether a file the user picked may be moved to the Trash: inside the home
-/// folder, /Applications, a mounted volume or /Users/Shared, and not one of
-/// the folders a home is made of.
-pub fn may_trash(resolved: &str, home: &str) -> bool {
-    let allowed = resolved.starts_with(&format!("{}/", home))
-        || resolved.starts_with("/Applications/")
-        || resolved.starts_with("/Volumes/")
-        || resolved.starts_with("/Users/Shared/");
-    let forbidden = ["", "/Library", "/Desktop", "/Documents", "/Downloads"]
-        .iter()
-        .any(|tail| resolved == format!("{}{}", home, tail));
-    allowed && !forbidden
+#[derive(Serialize)]
+#[serde(tag = "event", rename_all = "camelCase")]
+enum FindLine<'a> {
+    Progress {
+        scanned: u64,
+        matched: u64,
+        current: &'a str,
+    },
+    Found {
+        file: &'a maclean_core::file_finder::Found,
+    },
+    Kinds {
+        report: &'a maclean_core::file_finder::KindReport,
+    },
+    Done {
+        scanned: u64,
+        matched: u64,
+        limited: bool,
+    },
 }
+
+fn find_line(line: &FindLine) {
+    if let Ok(text) = serde_json::to_string(line) {
+        println!("{}", text);
+    }
+}
+
+/// How the app sorts files into kinds (stdin, for `--mode kinds`).
+#[derive(Deserialize)]
+struct KindsInput {
+    kinds: HashMap<String, Vec<String>>,
+    #[serde(default = "other_kind")]
+    other: String,
+}
+
+fn other_kind() -> String {
+    "other".to_string()
+}
+
+/// `find <folder>… --mode large|extensions|empty|kinds`: one walk that says
+/// what it finds while it goes, a line of JSON at a time.
+pub fn find(args: &ParsedArgs) -> Result<i32, CliError> {
+    use maclean_core::file_finder::{self, Kinds, Options, Progress, Wanted};
+    let home = home_directory();
+    let number = |flag: &str, fallback: i64| -> Result<i64, CliError> {
+        Ok(parse_bytes(args, flag)?.unwrap_or(fallback))
+    };
+    let wanted = match args.last_value("--mode").unwrap_or("large") {
+        "large" => Wanted::Large {
+            min_bytes: number("--min-bytes", 50 * 1_048_576)?,
+        },
+        "extensions" => {
+            let extensions: std::collections::HashSet<String> = args
+                .last_value("--ext")
+                .unwrap_or("")
+                .split(',')
+                .map(|extension| extension.trim().trim_start_matches('.').to_lowercase())
+                .filter(|extension| !extension.is_empty())
+                .collect();
+            if extensions.is_empty() {
+                return Err(CliError::new("--mode extensions needs --ext zip,dmg,…", 2));
+            }
+            Wanted::Extensions(extensions)
+        }
+        "empty" => Wanted::Empty {
+            home: maclean_core::safety::resolve(&home.to_string_lossy()),
+        },
+        "kinds" => {
+            let input: KindsInput = serde_json::from_str(&read_stdin()?)
+                .map_err(|error| CliError::new(format!("invalid kinds: {}", error), 2))?;
+            let mut of_extension = HashMap::new();
+            for (kind, extensions) in input.kinds {
+                for extension in extensions {
+                    of_extension.insert(extension.to_lowercase(), kind.clone());
+                }
+            }
+            Wanted::Kinds(Kinds {
+                of_extension,
+                other: input.other,
+                keep_bytes: number("--keep-bytes", 256 * 1024)?,
+                keep: number("--keep", 3_000)?.max(0) as usize,
+            })
+        }
+        other => {
+            return Err(CliError::new(
+                format!("unknown mode '{}'. Use large, extensions, empty or kinds.", other),
+                2,
+            ))
+        }
+    };
+    let roots: Vec<std::path::PathBuf> = if args.positionals.is_empty() {
+        vec![home.clone()]
+    } else {
+        args.positionals
+            .iter()
+            .map(|root| std::path::PathBuf::from(rules::expand_tilde(root)))
+            .collect()
+    };
+    let mut skip: std::collections::HashSet<std::path::PathBuf> = [home.join(".Trash")].into_iter().collect();
+    if !args.has("--include-library") {
+        skip.insert(home.join("Library"));
+    }
+    let options = Options {
+        roots,
+        skip,
+        limit: number("--limit", 3_000_000)?.max(0) as u64,
+        width: maclean_core::walk_pool::Width::for_this_mac(),
+    };
+
+    let progress = Progress::default();
+    let finished = std::sync::atomic::AtomicBool::new(false);
+    let report = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut last = (u64::MAX, u64::MAX);
+            while !finished.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(50));
+                let now = (progress.scanned(), progress.matched());
+                if now == last {
+                    continue;
+                }
+                last = now;
+                find_line(&FindLine::Progress {
+                    scanned: now.0,
+                    matched: now.1,
+                    current: &progress.current(),
+                });
+                // Often enough to watch, seldom enough to cost nothing.
+                for _ in 0..3 {
+                    if finished.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        });
+        let report = file_finder::find(&options, &wanted, &progress, &|found| {
+            find_line(&FindLine::Found { file: &found })
+        });
+        finished.store(true, std::sync::atomic::Ordering::Relaxed);
+        report
+    });
+    if let Some(report) = &report {
+        find_line(&FindLine::Kinds { report });
+    }
+    find_line(&FindLine::Done {
+        scanned: progress.scanned(),
+        matched: progress.matched(),
+        limited: progress.limited(),
+    });
+    Ok(0)
+}
+
+// MARK: - Removing files
 
 /// Moves files the user picked to the Trash. Each path is resolved first, so
 /// a link cannot lead the removal somewhere else.
@@ -1039,10 +1179,10 @@ pub fn trash_files(
     };
     for path in paths {
         let resolved = maclean_core::safety::resolve(path);
-        if !may_trash(&resolved, &home_text) {
+        if let Some(reason) = maclean_core::safety::removal_refusal(&resolved, &home_text) {
             payload.failures.push(FailurePayload {
                 path: path.clone(),
-                reason: "outside the locations MacLean may remove".to_string(),
+                reason: format!("refused: {}", reason),
             });
             continue;
         }
@@ -1106,29 +1246,6 @@ pub fn empty_trash(apply: bool, home: &std::path::Path) -> RemoveItemsPayload {
 mod tests {
     use super::*;
     use std::fs;
-
-    #[test]
-    fn only_files_in_the_users_places_may_be_trashed() {
-        let home = "/Users/example";
-        assert!(may_trash("/Users/example/Downloads/big.iso", home));
-        assert!(may_trash("/Applications/Old.app", home));
-        assert!(may_trash("/Volumes/Data/film.mov", home));
-        assert!(may_trash("/Users/Shared/thing", home));
-        for path in [
-            "/Users/example",
-            "/Users/example/Library",
-            "/Users/example/Desktop",
-            "/Users/example/Documents",
-            "/Users/example/Downloads",
-            "/System/Library/x",
-            "/usr/bin/true",
-            "/Users/other/file",
-            "/Users/examplefoo/file",
-            "/Applications",
-        ] {
-            assert!(!may_trash(path, home), "{} may not be trashed", path);
-        }
-    }
 
     #[test]
     fn a_dry_run_removes_nothing_and_a_link_out_of_the_home_is_refused() {

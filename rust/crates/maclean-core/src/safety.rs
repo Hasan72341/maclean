@@ -44,6 +44,64 @@ pub fn resolve(path: &str) -> String {
     standardized(path)
 }
 
+/// The folders a home is made of. None of them is ever offered for removal.
+const HOME_FOLDERS: [&str; 13] = [
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Library",
+    "Movies",
+    "Music",
+    "Pictures",
+    "Public",
+    "Applications",
+    "Developer",
+    "Sites",
+    ".Trash",
+    "iCloud Drive (Archive)",
+];
+
+/// Why something the user picked from a list must not be removed, or `None`
+/// when it may be. Both paths are resolved ones (see [`resolve`]).
+///
+/// What may go: things inside the home folder, /Applications, a mounted
+/// volume or /Users/Shared. What may not: the home folder, the folders it is
+/// made of, the folders directly in its Library, where a cloud provider
+/// keeps its files, and a volume itself.
+pub fn removal_refusal(resolved: &str, home: &str) -> Option<&'static str> {
+    if resolved == "/" || resolved == home {
+        return Some("the home folder itself");
+    }
+    let (parent, name) = match resolved.rfind('/') {
+        Some(0) => ("/", &resolved[1..]),
+        Some(index) => (&resolved[..index], &resolved[index + 1..]),
+        None => ("", resolved),
+    };
+    if parent == home && HOME_FOLDERS.contains(&name) {
+        return Some("a top-level home folder");
+    }
+    let library = format!("{}/Library", home);
+    if parent == library {
+        return Some("a top-level Library folder");
+    }
+    if parent == format!("{}/CloudStorage", library)
+        || resolved == format!("{}/Mobile Documents/com~apple~CloudDocs", library)
+    {
+        return Some("a cloud provider root");
+    }
+    if parent == "/Volumes" {
+        return Some("a volume root");
+    }
+    let inside = resolved.starts_with(&format!("{}/", home))
+        || ["/Volumes/", "/Users/Shared/", "/Applications/"]
+            .iter()
+            .any(|root| resolved.starts_with(root));
+    if !inside {
+        return Some("outside the locations MacLean may remove");
+    }
+    None
+}
+
 /// Lexical standardisation: makes the path absolute, collapses `//`, `.` and
 /// `..` without touching the filesystem.
 pub fn standardized(path: &str) -> String {
@@ -162,6 +220,43 @@ pub fn validate_identity(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_home_is_made_of_is_never_offered_for_removal() {
+        let home = "/Users/example";
+        for path in [
+            "/Users/example/Downloads/big.iso",
+            "/Users/example/Library/Caches/com.example/blob",
+            "/Users/example/Movies/film.mov",
+            "/Applications/Old.app",
+            "/Volumes/Data/film.mov",
+            "/Users/Shared/thing",
+            "/Users/example/Library/CloudStorage/Drive/file.bin",
+        ] {
+            assert_eq!(removal_refusal(path, home), None, "{}", path);
+        }
+        for (path, reason) in [
+            ("/", "the home folder itself"),
+            ("/Users/example", "the home folder itself"),
+            ("/Users/example/Movies", "a top-level home folder"),
+            ("/Users/example/.Trash", "a top-level home folder"),
+            ("/Users/example/Library", "a top-level home folder"),
+            ("/Users/example/Library/Caches", "a top-level Library folder"),
+            ("/Users/example/Library/CloudStorage/Drive", "a cloud provider root"),
+            (
+                "/Users/example/Library/Mobile Documents/com~apple~CloudDocs",
+                "a cloud provider root",
+            ),
+            ("/Volumes/Data", "a volume root"),
+            ("/Users/other/file", "outside the locations MacLean may remove"),
+            ("/Users/examples/file", "outside the locations MacLean may remove"),
+            ("/System/Library/x", "outside the locations MacLean may remove"),
+            ("/Applications", "outside the locations MacLean may remove"),
+            ("/etc/hosts", "outside the locations MacLean may remove"),
+        ] {
+            assert_eq!(removal_refusal(path, home), Some(reason), "{}", path);
+        }
+    }
     use std::path::PathBuf;
 
     #[test]

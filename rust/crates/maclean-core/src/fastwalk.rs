@@ -183,6 +183,73 @@ pub fn single_alloc_size(path: &Path) -> Option<i64> {
     Some(read_i64(&buffer, 4))
 }
 
+const ATTR_CMN_CRTIME: u32 = 0x0000_0200;
+const ATTR_CMN_ACCTIME: u32 = 0x0000_1000;
+const ATTR_CMN_ADDEDTIME: u32 = 0x1000_0000;
+
+/// When a file was made, last opened, and put in the folder it is in.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FileTimes {
+    pub created: Option<Date>,
+    pub accessed: Option<Date>,
+    /// Not every file system keeps this one.
+    pub added: Option<Date>,
+}
+
+/// The times of one file that a directory listing does not carry. A link is
+/// asked about itself, not about what it leads to.
+pub fn file_times(path: &Path) -> FileTimes {
+    let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
+        return FileTimes::default();
+    };
+    let wanted = ATTR_CMN_CRTIME | ATTR_CMN_ACCTIME | ATTR_CMN_ADDEDTIME;
+    let mut list = AttrList::new(ATTR_CMN_RETURNED_ATTRS | wanted, 0);
+    let mut buffer = [0u8; 96];
+    let result = unsafe {
+        getattrlist(
+            c_path.as_ptr(),
+            &mut list,
+            buffer.as_mut_ptr() as *mut libc::c_void,
+            buffer.len(),
+            FSOPT_NOFOLLOW,
+        )
+    };
+    if result != 0 {
+        return FileTimes::default();
+    }
+    // The length, then which attributes came back, then those attributes in
+    // the order of their bits.
+    let length = (read_u32(&buffer, 0) as usize).min(buffer.len());
+    if length < 24 {
+        return FileTimes::default();
+    }
+    let returned = read_u32(&buffer, 4);
+    let mut offset = 24;
+    let mut times = FileTimes::default();
+    for (bit, slot) in [
+        (ATTR_CMN_CRTIME, &mut times.created),
+        (ATTR_CMN_ACCTIME, &mut times.accessed),
+        (ATTR_CMN_ADDEDTIME, &mut times.added),
+    ] {
+        if returned & bit == 0 {
+            continue;
+        }
+        if offset + 16 > length {
+            break;
+        }
+        let secs = read_i64(&buffer, offset);
+        let nanos = read_i64(&buffer, offset + 8);
+        offset += 16;
+        if secs != 0 || nanos != 0 {
+            *slot = Some(Date {
+                secs,
+                nanos: nanos.clamp(0, 999_999_999) as u32,
+            });
+        }
+    }
+    times
+}
+
 /// Whether `path` is a directory that can be listed and holds nothing, asked
 /// of whatever the path leads to rather than of its entry in the parent. One
 /// call, where finding the same out by listing takes an open, a read and a
