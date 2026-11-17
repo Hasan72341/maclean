@@ -21,7 +21,8 @@
 #
 # States: visible (MacLean in front), resize (in front, the window resized
 # thirty times a second), background (on screen behind another app), label
-# (window closed, only the menu bar number), hidden (Cmd-H), closed.
+# (window closed, only the menu bar number), panel (window closed, the menu bar
+# panel open), hidden (Cmd-H), minimized, closed.
 #
 # It runs a private copy of the release build under its own bundle identifier,
 # opened in the background, so the installed MacLean and its settings are left

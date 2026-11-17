@@ -678,9 +678,10 @@ enum SmokeTest {
     /// - `MACLEAN_SMOKE_STATES` lists the states (default `visible,hidden,closed`):
     ///   `visible` (MacLean in front), `resize` (in front, the window resized
     ///   thirty times a second), `background` (on screen behind another
-    ///   app), `label` (window closed, only the menu bar number), `hidden`
-    ///   (Cmd-H) and `closed`. The first three are pinned, because the harness
-    ///   window opens behind whatever else is on screen; `hidden` and `closed`
+    ///   app), `label` (window closed, only the menu bar number), `panel`
+    ///   (window closed, the menu bar panel open), `hidden` (Cmd-H),
+    ///   `minimized` and `closed`. All but the last three are pinned, because
+    ///   the harness windows open behind whatever else is on screen; those three
     ///   are left to what the windows really report.
     /// - `MACLEAN_SMOKE_SECTION` picks the screen (default: dashboard);
     ///   `MACLEAN_SMOKE_SCREEN` then opens one of that section's screens
@@ -777,9 +778,20 @@ enum SmokeTest {
             }
             var rows = "state,seconds,cpu_percent,self_cpu_s,child_cpu_s,footprint_mb,demand,observed,live,frames,screen\n"
             var windowLog = ""
+            var panel: NSWindow?
             for (index, duration) in seconds.enumerated() {
                 let state = states[min(index, states.count - 1)]
+                if state != "panel", let open = panel {
+                    open.orderOut(nil)
+                    panel = nil
+                }
                 switch state {
+                case "panel":
+                    // What clicking the menu bar item shows, with no window behind it.
+                    NSApp.unhide(nil)
+                    window?.close()
+                    if panel == nil { panel = menuPanelWindow() }
+                    visibility.forced = .window
                 case "hidden":
                     visibility.forced = nil
                     NSApp.hide(nil)
@@ -787,6 +799,10 @@ enum SmokeTest {
                     visibility.forced = nil
                     NSApp.unhide(nil)
                     window?.close()
+                case "minimized":
+                    visibility.forced = nil
+                    NSApp.unhide(nil)
+                    window?.miniaturize(nil)
                 case "label":
                     // Only the number in the menu bar is showing.
                     NSApp.unhide(nil)
@@ -796,6 +812,15 @@ enum SmokeTest {
                     // On screen while another app is in front.
                     visibility.forced = .backgroundWindow
                 default:
+                    // Back from `closed`, `panel` or `minimized`: the window
+                    // is shown again. Behind everything else, so as not to
+                    // land on top of whatever is being done on this Mac.
+                    if let window, window.isMiniaturized {
+                        window.deminiaturize(nil)
+                    } else if let window, !window.isVisible {
+                        NSApp.unhide(nil)
+                        window.orderBack(nil)
+                    }
                     visibility.forced = .window
                 }
                 // Let the state change land before the clock starts.
@@ -839,9 +864,16 @@ enum SmokeTest {
                     let s = LiveVisibility.state(of: item)
                     windowLog += "  \(item.className) id=\(item.identifier?.rawValue ?? "-") level=\(item.level.rawValue) "
                         + "visible=\(s.isVisible) onScreen=\(s.isOnScreen) mini=\(s.isMiniaturized) menuBarItem=\(s.isMenuBarItem) "
-                        + "frame=\(Int(item.frame.width))x\(Int(item.frame.height))\n"
+                        + "frame=\(Int(item.frame.width))x\(Int(item.frame.height)) number=\(item.windowNumber)\n"
+                }
+                for surface in LiveHub.shared.all {
+                    windowLog += "  surface \(Int(surface.frame.width))x\(Int(surface.frame.height)) in "
+                        + "\(surface.window?.identifier?.rawValue ?? surface.window?.className ?? "no window"): \(surface.layerState)\n"
                 }
                 try? windowLog.write(to: windowsURL, atomically: true, encoding: .utf8)
+                if env["MACLEAN_SMOKE_SHOT"] != nil, let panel {
+                    snapshot(panel, to: directory.appendingPathComponent("idle-panel.png"))
+                }
             }
             NSApp.terminate(nil)
         }
@@ -849,6 +881,18 @@ enum SmokeTest {
 }
 
 extension SmokeTest {
+    /// The menu bar panel in a window of its own, sized to fit it.
+    @MainActor
+    fileprivate static func menuPanelWindow() -> NSWindow {
+        let host = NSHostingView(rootView: MenuBarPanel())
+        let panel = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 360, height: 640), styleMask: [.borderless], backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        panel.contentView = host
+        panel.setContentSize(host.fittingSize)
+        panel.orderFront(nil)
+        return panel
+    }
+
     fileprivate static func scrollViews(in view: NSView?) -> [NSScrollView] {
         guard let view else { return [] }
         if let scroll = view as? NSScrollView { return [scroll] }
