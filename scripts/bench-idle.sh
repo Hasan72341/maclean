@@ -19,6 +19,13 @@
 #   SHOT=/some/dir scripts/bench-idle.sh          also save pictures of the screen there
 #   SIZE=1240x1400 scripts/bench-idle.sh          window size for the run
 #   INTERVAL=1 scripts/bench-idle.sh              sampling interval in seconds
+#   SCREEN=cpu+cores scripts/bench-idle.sh        screens opened one on another; a screen
+#                                                 can also be named by its title, without
+#                                                 spaces: SECTION=performance SCREEN=flushdnscache
+#   SEARCH=tra SHOT=/some/dir scripts/bench-idle.sh   the search panel open with that typed
+#   NAVCHECK=1 scripts/bench-idle.sh              no measuring: go around the app (Go menu
+#                                                 keys, search, a click, the mouse's back
+#                                                 button) and print where each step led
 #
 # States: visible (MacLean in front), resize (in front, the window resized
 # thirty times a second), background (on screen behind another app), label
@@ -87,6 +94,8 @@ ARGS=(
 )
 if [[ -n "${LIVE:-}" ]]; then ARGS+=(--env "MACLEAN_LIVE=$LIVE"); fi
 if [[ -n "${SCREEN:-}" ]]; then ARGS+=(--env "MACLEAN_SMOKE_SCREEN=$SCREEN"); fi
+if [[ -n "${SEARCH+x}" ]]; then ARGS+=(--env "MACLEAN_SMOKE_SEARCH=$SEARCH"); fi
+if [[ -n "${NAVCHECK:-}" ]]; then ARGS+=(--env "MACLEAN_SMOKE_NAVCHECK=1"); fi
 if [[ -n "${SIZE:-}" ]]; then ARGS+=(--env "MACLEAN_SMOKE_SIZE=$SIZE"); fi
 if [[ -n "${SHOT:-}" ]]; then ARGS+=(--env "MACLEAN_SMOKE_SHOT=1"); fi
 # Settings for the copy, passed as launch arguments so nothing is stored.
@@ -100,6 +109,11 @@ open -g -n -W "$APP" "${ARGS[@]}"
 if [[ -n "${SHOT:-}" ]]; then
   mkdir -p "$SHOT"
   cp "$WORK"/out/*.png "$SHOT"/ 2>/dev/null || true
+fi
+if [[ -n "${NAVCHECK:-}" && -f "$WORK/out/navcheck.txt" ]]; then
+  cat "$WORK/out/navcheck.txt"
+  grep -q "^navigation: all" "$WORK/out/navcheck.txt"
+  exit $?
 fi
 if [[ -f "$WORK/out/idle.csv" ]]; then
   column -s, -t "$WORK/out/idle.csv"

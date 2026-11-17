@@ -656,7 +656,8 @@ enum SmokeTest {
                 let y = view.isFlipped ? view.bounds.height - rect.maxY : rect.minY
                 return CGRect(x: rect.minX * scale, y: y * scale, width: rect.width * scale, height: rect.height * scale)
             }
-            for surface in LiveHub.shared.all where surface.window === window && !surface.visibleRect.isEmpty {
+            // Not under the search panel: laid over the picture, they would cover it.
+            for surface in LiveHub.shared.all where surface.window === window && !surface.visibleRect.isEmpty && !QuickOpen.shared.isOpen {
                 guard let drawn = surface.snapshot() else { continue }
                 context.saveGState()
                 context.clip(to: pixels(surface.convert(surface.visibleRect, to: view)))
@@ -696,16 +697,20 @@ enum SmokeTest {
         return values.isEmpty ? nil : values
     }
 
-    /// The screen the harness opens behind a section's first one.
+    /// The screen the harness opens behind a section's first one: by one of
+    /// the short names below, or by its title in the catalog without spaces
+    /// ("flushdnscache").
     static func screen(named name: String, in section: AppSection) -> Route? {
+        let short: Route?
         switch section {
-        case .dashboard: return monitorScreens[name].map { .monitor($0) }
-        case .performance: return performanceScreens[name].map { .performance($0) }
-        case .space: return name == "diskactivity" ? .space(.diskActivity) : nil
-        case .privacy: return name == "clipboard" ? .privacy(.clipboard) : nil
-        case .apps: return name == "running" ? .apps(.runningApps) : nil
-        default: return nil
+        case .dashboard: short = monitorScreens[name].map { .monitor($0) }
+        case .performance: short = performanceScreens[name].map { .performance($0) }
+        case .space: short = name == "diskactivity" ? .space(.diskActivity) : nil
+        case .privacy: short = name == "clipboard" ? .privacy(.clipboard) : nil
+        case .apps: short = name == "running" ? .apps(.runningApps) : nil
+        default: short = nil
         }
+        return short ?? NavCatalog.all.first { $0.section == section && NavCatalog.words($0.title).joined() == name }?.route
     }
 
     /// The Performance screens the harness can open, by name.
@@ -741,9 +746,12 @@ enum SmokeTest {
             SystemMonitor.shared.start()
             Navigator.shared.go(section)
             Navigator.shared.popToRoot()
-            if let name = env["MACLEAN_SMOKE_SCREEN"], let route = screen(named: name, in: section) {
-                Navigator.shared.push(route)
+            // One screen, or several pushed one on another: "cpu+cores".
+            for name in (env["MACLEAN_SMOKE_SCREEN"] ?? "").split(separator: "+") {
+                if let route = screen(named: String(name), in: section) { Navigator.shared.push(route) }
             }
+            // MACLEAN_SMOKE_SEARCH=<text> leaves the search panel open with that typed.
+            if let text = env["MACLEAN_SMOKE_SEARCH"] { QuickOpen.shared.open(with: text) }
             // The copy is a real app with a real menu bar item: if someone
             // clicks around in it, the numbers are for some other screen.
             let screen = { "\(Navigator.shared.section.rawValue)\(Navigator.shared.path.map { "/\($0)" }.joined())".replacingOccurrences(of: ",", with: ";") }
@@ -765,6 +773,13 @@ enum SmokeTest {
             let size = (env["MACLEAN_SMOKE_SIZE"] ?? "").split(separator: "x").compactMap { Double($0) }
             if size.count == 2 { window?.setContentSize(NSSize(width: size[0], height: size[1])) }
             try? await Task.sleep(nanoseconds: UInt64(warmup * 1_000_000_000))
+            // MACLEAN_SMOKE_NAVCHECK=1 goes around the app instead of measuring it.
+            if env["MACLEAN_SMOKE_NAVCHECK"] != nil, let window {
+                let report = await navigationCheck(in: window)
+                try? report.write(to: directory.appendingPathComponent("navcheck.txt"), atomically: true, encoding: .utf8)
+                NSApp.terminate(nil)
+                return
+            }
             if env["MACLEAN_SMOKE_SHOT"] != nil, let window {
                 snapshot(window, to: directory.appendingPathComponent("idle-\(section.rawValue).png"))
                 // And the end of the screen, which a lazy stack builds only once it is scrolled to.
@@ -893,6 +908,177 @@ enum SmokeTest {
 }
 
 extension SmokeTest {
+    /// Goes around the app the way a person does (the keys of the Go menu,
+    /// typing in the search panel, a click on a result, a mouse's back
+    /// button) and writes down where each step led. The events are made here
+    /// and handed to the app, so neither the pointer nor another app is touched.
+    @MainActor
+    fileprivate static func navigationCheck(in window: NSWindow) async -> String {
+        let nav = Navigator.shared
+        let quick = QuickOpen.shared
+        var lines: [String] = []
+        var failures = 0
+        var steps = 0
+        func pause(_ seconds: Double = 0.4) async {
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+        }
+        func place() -> String {
+            ([nav.section.rawValue] + nav.path.map(\.title)).joined(separator: "/") + (quick.isOpen ? " +search" : "")
+        }
+        func check(_ step: String, _ got: String, _ expected: String) {
+            steps += 1
+            if got != expected { failures += 1 }
+            lines.append(got == expected ? "ok    \(step) -> \(got)" : "FAIL  \(step) -> \(got), expected \(expected)")
+        }
+        func keyDown(_ characters: String, _ code: UInt16, _ modifiers: NSEvent.ModifierFlags) -> NSEvent? {
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: characters,
+                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code
+            )
+        }
+        /// A key of the menu bar.
+        func menu(_ characters: String, _ code: UInt16, _ modifiers: NSEvent.ModifierFlags = .command) async {
+            if let event = keyDown(characters, code, modifiers), NSApp.mainMenu?.performKeyEquivalent(with: event) != true {
+                lines.append("      no menu item took that key")
+            }
+            await pause()
+        }
+        /// A key pressed in the window.
+        func press(_ characters: String, _ code: UInt16, _ modifiers: NSEvent.ModifierFlags = [], wait: Double = 0.4) async {
+            if let event = keyDown(characters, code, modifiers) { NSApp.postEvent(event, atStart: false) }
+            await pause(wait)
+        }
+        func type(_ text: [(String, UInt16)]) async {
+            for (character, code) in text { await press(character, code, wait: 0.12) }
+            await pause()
+        }
+        func click(at point: NSPoint) async {
+            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                if let event = NSEvent.mouseEvent(
+                    with: kind, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                    pressure: kind == .leftMouseDown ? 1 : 0
+                ) {
+                    NSApp.postEvent(event, atStart: false)
+                }
+                await pause(0.15)
+            }
+            await pause()
+        }
+        /// A side button of a mouse: 3 is back, 4 forward.
+        func sideButton(_ number: Int64) async {
+            // An event made for this window, then told which button it was.
+            let plain = NSEvent.mouseEvent(
+                with: .otherMouseDown, location: NSPoint(x: 20, y: 20), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            )
+            if let made = plain?.cgEvent {
+                made.setIntegerValueField(.mouseEventButtonNumber, value: number)
+                if let event = NSEvent(cgEvent: made) { NSApp.postEvent(event, atStart: false) }
+            }
+            await pause()
+        }
+        /// Which of two views is drawn over the other. SwiftUI orders the
+        /// layers of what it hosts itself, so it is the layers that tell.
+        func order(_ front: NSView, _ back: NSView) -> String {
+            guard let first = front.layer, let second = back.layer else { return "without layers" }
+            let above = Array(sequence(first: first, next: \.superlayer))
+            let below = Array(sequence(first: second, next: \.superlayer))
+            for (i, shared) in above.enumerated() {
+                guard let j = below.firstIndex(where: { $0 === shared }) else { continue }
+                guard i > 0, j > 0 else { return "one inside the other" }
+                let a = above[i - 1], b = below[j - 1]
+                if a.zPosition != b.zPosition { return a.zPosition > b.zPosition ? "in front" : "behind" }
+                let layers = shared.sublayers ?? []
+                let ia = layers.firstIndex { $0 === a } ?? -1
+                let ib = layers.firstIndex { $0 === b } ?? -1
+                return ia > ib ? "in front" : "behind"
+            }
+            return "in another window"
+        }
+        /// How many layers drawn after a view's cover a point of the window:
+        /// the panel's shade and its rows, over the tiles behind them.
+        func layersOver(_ back: NSView, at point: NSPoint) -> Int {
+            guard let host = window.contentView, let root = host.layer, let layer = back.layer else { return 0 }
+            let chain = Array(sequence(first: layer, next: \.superlayer))
+            guard let j = chain.firstIndex(where: { $0 === root }), j > 0,
+                  let layers = root.sublayers, let at = layers.firstIndex(where: { $0 === chain[j - 1] })
+            else { return 0 }
+            let spot = host.convert(point, from: nil)
+            return layers[(at + 1)...].filter { !$0.isHidden && $0.opacity > 0 && $0.frame.contains(spot) }.count
+        }
+        func searchField() -> NSTextField? {
+            let responder = window.firstResponder
+            return (responder as? NSTextView)?.delegate as? NSTextField ?? responder as? NSTextField
+        }
+        let up = String(UnicodeScalar(NSUpArrowFunctionKey)!)
+        let down = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        let arrows: NSEvent.ModifierFlags = [.function, .numericPad]
+
+        window.makeKey()
+        nav.go(.dashboard)
+        nav.popToRoot()
+        await pause()
+
+        // The Go menu.
+        await menu("3", 20); check("⌘3", place(), "apps")
+        await menu("6", 22); check("⌘6", place(), "space")
+        await menu("[", 33); check("⌘[ back", place(), "apps")
+        await menu("]", 30); check("⌘] forward", place(), "space")
+        await menu("1", 18); check("⌘1", place(), "dashboard")
+
+        // The search panel, over the dashboard's live tiles.
+        await menu("k", 40); check("⌘K", place(), "dashboard +search")
+        await pause(0.6)
+        check("the search field has the keyboard", searchField() == nil ? "\(Swift.type(of: window.firstResponder as Any))" : "yes", "yes")
+        await type([("t", 17), ("r", 15), ("a", 0)])
+        check("typing", quick.query, "tra")
+        check("results", quick.results.prefix(2).map(\.title).joined(separator: ", "), "Trash Bins, Trash")
+        await press(down, 125, arrows); check("↓", "row \(quick.selected)", "row 1")
+        await press(down, 125, arrows); check("↓", "row \(quick.selected)", "row 2")
+        await press(up, 126, arrows); check("↑", "row \(quick.selected)", "row 1")
+        if let field = searchField() {
+            // The second row: under the field, a rule, the list's edge and one row.
+            let frame = field.convert(field.bounds, to: nil)
+            let point = NSPoint(x: frame.midX, y: frame.midY - 88)
+            let under = LiveHub.shared.all.filter { $0.window === window && $0.convert($0.bounds, to: nil).contains(point) }
+            lines.append("      live surfaces behind the second result: \(under.count)")
+            for surface in under {
+                check("the panel, against the live tiles under it, is", order(field, surface), "in front")
+                let over = layersOver(surface, at: point)
+                check("drawn over those tiles at that row", over > 1 ? "the shade and the panel (\(over) layers)" : "\(over) layers", "the shade and the panel (\(over) layers)")
+            }
+            let hit = window.contentView?.hitTest(point)
+            let onSurface = sequence(first: hit, next: { $0?.superview }).contains { $0 is LiveSurfaceView }
+            check("a click there lands", onSurface ? "on the live surface" : "on the panel", "on the panel")
+            await click(at: point)
+            check("clicking the second result", place(), "space/Trash")
+        } else {
+            check("clicking the second result", "no search field to aim from", "space/Trash")
+        }
+
+        // Up, and the mouse's side buttons.
+        await menu(up, 126, [.command, .function, .numericPad]); check("⌘↑ up", place(), "space")
+        await sideButton(3); check("mouse back button", place(), "space/Trash")
+        await sideButton(4); check("mouse forward button", place(), "space")
+
+        // Return opens the chosen row; Esc closes the panel, and only then goes up.
+        await menu("k", 40)
+        await pause(0.6)
+        await type([("d", 2), ("n", 45), ("s", 1)])
+        check("typing", quick.query + ": " + (quick.results.first?.title ?? "nothing"), "dns: Flush DNS Cache")
+        await press("\r", 36); check("Return", place(), "performance/Flush DNS Cache")
+        await menu("k", 40); check("⌘K", place(), "performance/Flush DNS Cache +search")
+        await press("\u{1B}", 53); check("Esc with the panel open", place(), "performance/Flush DNS Cache")
+        await press("\u{1B}", 53); check("Esc", place(), "performance")
+        check("back leads", nav.backTarget?.title ?? "nowhere", "Flush DNS Cache")
+        check("recent screens", nav.recents(limit: 3).map(\.title).joined(separator: ", "), "Flush DNS Cache, Space & Files, Trash")
+
+        lines.append(failures == 0 ? "navigation: all \(steps) steps as expected" : "navigation: \(failures) of \(steps) steps FAILED")
+        return lines.joined(separator: "\n") + "\n"
+    }
+
     /// The menu bar panel in a window of its own, sized to fit it.
     @MainActor
     fileprivate static func menuPanelWindow() -> NSWindow {
