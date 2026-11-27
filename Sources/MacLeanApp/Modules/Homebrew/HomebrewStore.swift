@@ -13,6 +13,8 @@ final class HomebrewStore: ObservableObject {
     @Published private(set) var brewVersion = ""
     @Published private(set) var prefix = ""
     @Published private(set) var installedState: LoadState = .idle
+    @Published private(set) var outdatedPackages: [BrewPackage] = []
+    @Published private(set) var outdatedState: LoadState = .idle
 
     @Published private(set) var searchResults: [BrewPackage] = []
     @Published private(set) var searchState: LoadState = .idle
@@ -28,7 +30,7 @@ final class HomebrewStore: ObservableObject {
     @Published private(set) var lastError: String?
 
     var packages: [BrewPackage] { formulae + casks }
-    var outdated: [BrewPackage] { packages.filter(\.outdated) }
+    var outdated: [BrewPackage] { outdatedPackages }
     var isInstalled: Bool { !brewVersion.isEmpty }
 
     // MARK: Loading
@@ -97,6 +99,29 @@ final class HomebrewStore: ObservableObject {
         }
     }
 
+    /// The expensive query. Only the Outdated screen calls this; the overview
+    /// deliberately never does, so opening Homebrew stays responsive.
+    func loadOutdatedIfNeeded() {
+        if outdatedState == .idle { loadOutdated() }
+    }
+
+    func loadOutdated(force: Bool = false) {
+        if outdatedState.isLoading { return }
+        if !force, outdatedState.loadedAt != nil { return }
+        outdatedState = .loading("Asking Homebrew for outdated packages…")
+        Task {
+            do {
+                let list = try await RustBackend.brewOutdated()
+                outdatedPackages = list.formulae + list.casks
+                outdatedState = .loaded(Date())
+                lastError = nil
+            } catch {
+                outdatedState = .failed(error.localizedDescription)
+                lastError = error.localizedDescription
+            }
+        }
+    }
+
     func search(_ query: String) async {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -123,6 +148,7 @@ final class HomebrewStore: ObservableObject {
             try await RustBackend.brewInstall(package.name, cask: package.isCask)
         }
         loadInstalled(force: true)
+        loadOutdated(force: true)
     }
 
     func uninstall(_ package: BrewPackage) async {
@@ -130,6 +156,7 @@ final class HomebrewStore: ObservableObject {
             try await RustBackend.brewUninstall(package.name, cask: package.isCask, zap: package.isCask)
         }
         loadInstalled(force: true)
+        loadOutdated(force: true)
     }
 
     func upgrade(_ package: BrewPackage) async {
@@ -137,6 +164,7 @@ final class HomebrewStore: ObservableObject {
             try await RustBackend.brewUpgrade(package.name, cask: package.isCask)
         }
         loadInstalled(force: true)
+        loadOutdated(force: true)
     }
 
     func upgradeAll() async {
@@ -144,6 +172,7 @@ final class HomebrewStore: ObservableObject {
             try await RustBackend.brewUpgradeAll()
         }
         loadInstalled(force: true)
+        loadOutdated(force: true)
     }
 
     func startService(_ service: BrewService) async {

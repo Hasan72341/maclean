@@ -167,25 +167,24 @@ impl Brew {
             .unwrap_or_default()
     }
 
-    /// Installed formulae and casks, with the `brew outdated` answer folded in
-    /// so one call drives both the installed and outdated screens.
+    /// Installed formulae and casks from the Cellar/Caskroom listing.
+    ///
+    /// `brew list --versions` is the fast path: it does not evaluate formula
+    /// Ruby files, so it stays responsive even when one installed formula is
+    /// broken. The detailed `brew info --installed` path is only a fallback
+    /// for an empty listing.
     pub fn installed(&self) -> Result<BrewList, String> {
-        match self.installed_from_info() {
-            Ok(list) => Ok(list),
-            Err(info_error) => {
-                let formulae = self.list_versions("--formula").unwrap_or_default();
-                let casks = self.list_versions("--cask").unwrap_or_default();
-                if formulae.is_empty() && casks.is_empty() {
-                    return Err(info_error);
-                }
-                Ok(BrewList {
-                    brew_version: self.version(),
-                    prefix: self.prefix.to_string_lossy().into_owned(),
-                    formulae,
-                    casks,
-                })
-            }
+        let formulae = self.list_versions("--formula").unwrap_or_default();
+        let casks = self.list_versions("--cask").unwrap_or_default();
+        if formulae.is_empty() && casks.is_empty() {
+            return self.installed_from_info();
         }
+        Ok(BrewList {
+            brew_version: self.version(),
+            prefix: self.prefix.to_string_lossy().into_owned(),
+            formulae,
+            casks,
+        })
     }
 
     fn installed_from_info(&self) -> Result<BrewList, String> {
@@ -232,11 +231,18 @@ impl Brew {
             .collect())
     }
 
+    /// The expensive outdated query, kept separate from `installed` so the
+    /// overview never pays for it. The Outdated screen asks for it explicitly.
     pub fn outdated(&self) -> Result<BrewList, String> {
-        let mut list = self.installed()?;
-        list.formulae.retain(|package| package.outdated);
-        list.casks.retain(|package| package.outdated);
-        Ok(list)
+        let text = self.run(&["outdated", "--json=v2"], SHORT)?;
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|error| format!("could not read `brew outdated`: {error}"))?;
+        Ok(BrewList {
+            brew_version: self.version(),
+            prefix: self.prefix.to_string_lossy().into_owned(),
+            formulae: parse_outdated(value.get("formulae"), "formula"),
+            casks: parse_outdated(value.get("casks"), "cask"),
+        })
     }
 
     pub fn search(&self, query: &str) -> Result<BrewSearch, String> {
@@ -523,6 +529,43 @@ fn parse_casks(
         .collect()
 }
 
+fn parse_outdated(items: Option<&Value>, kind: &str) -> Vec<BrewPackage> {
+    items
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let name = item.get("name")?.as_str()?.to_string();
+            let installed: Vec<String> = item
+                .get("installed_versions")
+                .and_then(Value::as_array)
+                .map(|versions| {
+                    versions
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(BrewPackage {
+                name: name.clone(),
+                display_name: Some(name),
+                description: None,
+                version: installed.first().cloned(),
+                installed_versions: installed,
+                kind: kind.to_string(),
+                tap: None,
+                pinned: false,
+                outdated: true,
+                latest_version: item
+                    .get("current_version")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            })
+        })
+        .collect()
+}
+
 fn parse_search_names(text: &str, kind: &str) -> Vec<BrewPackage> {
     text.lines()
         .map(str::trim)
@@ -615,6 +658,26 @@ mod tests {
         assert_eq!(casks[0].name, "firefox");
         assert_eq!(casks[0].display_name.as_deref(), Some("Mozilla Firefox"));
         assert!(casks[0].outdated);
+    }
+
+    #[test]
+    fn outdated_output_is_parsed() {
+        let value: Value = serde_json::from_str(
+            r#"{
+                "formulae":[{"name":"wget","installed_versions":["1.21.3"],"current_version":"1.21.4"}],
+                "casks":[{"name":"firefox","installed_versions":["139.0"],"current_version":"140.0"}]
+            }"#,
+        )
+        .unwrap();
+        let formulae = parse_outdated(value.get("formulae"), "formula");
+        assert_eq!(formulae.len(), 1);
+        assert_eq!(formulae[0].name, "wget");
+        assert_eq!(formulae[0].version.as_deref(), Some("1.21.3"));
+        assert_eq!(formulae[0].latest_version.as_deref(), Some("1.21.4"));
+        assert!(formulae[0].outdated);
+        let casks = parse_outdated(value.get("casks"), "cask");
+        assert_eq!(casks.len(), 1);
+        assert_eq!(casks[0].kind, "cask");
     }
 
     #[test]

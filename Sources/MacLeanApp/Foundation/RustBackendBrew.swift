@@ -71,6 +71,10 @@ extension RustBackend {
         try await json(BrewList.self, ["brew", "--installed", "--json"], timeout: 120)
     }
 
+    static func brewOutdated() async throws -> BrewList {
+        try await json(BrewList.self, ["brew", "--outdated", "--json"], timeout: 120)
+    }
+
     static func brewSearch(_ query: String) async throws -> BrewSearchPayload {
         try await json(BrewSearchPayload.self, ["brew", "--search", query, "--json"], timeout: 120)
     }

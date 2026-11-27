@@ -45,7 +45,6 @@ struct HomebrewOverviewScreen: View {
         }
         .task {
             store.loadInstalledIfNeeded()
-            store.loadServicesIfNeeded()
             store.loadTapsIfNeeded()
         }
     }
@@ -271,7 +270,7 @@ struct HomebrewOutdatedScreen: View {
     var body: some View {
         let outdated = store.outdated
         ScreenScaffold("Outdated Packages", subtitle: "Homebrew knows a newer version for these") {
-            RefreshLine(state: store.installedState) { store.loadInstalled(force: true) }
+            RefreshLine(state: store.outdatedState) { store.loadOutdated(force: true) }
             if !outdated.isEmpty {
                 ConfirmButton(
                     title: "Upgrade All",
@@ -284,12 +283,12 @@ struct HomebrewOutdatedScreen: View {
             }
         } content: {
             AppsStateGate(
-                state: store.installedState,
+                state: store.outdatedState,
                 isEmpty: outdated.isEmpty,
                 emptyIcon: "checkmark.seal",
                 emptyTitle: "Everything is up to date",
                 emptyMessage: "Homebrew has no newer versions for the installed packages.",
-                retry: { store.loadInstalled(force: true) }
+                retry: { store.loadOutdated(force: true) }
             ) {
                 VStack(spacing: 2) {
                     ForEach(outdated) { package in
@@ -301,7 +300,7 @@ struct HomebrewOutdatedScreen: View {
                 ErrorPanel(message: error)
             }
         }
-        .task { store.loadInstalledIfNeeded() }
+        .task { store.loadOutdatedIfNeeded() }
     }
 }
 
