@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Models
 
-struct BrewPackage: Decodable, Identifiable, Hashable, Sendable {
+struct BrewPackage: Codable, Identifiable, Hashable, Sendable {
     let name: String
     let displayName: String?
     let description: String?
@@ -19,7 +19,7 @@ struct BrewPackage: Decodable, Identifiable, Hashable, Sendable {
     var title: String { displayName ?? name }
 }
 
-struct BrewTap: Decodable, Identifiable, Hashable, Sendable {
+struct BrewTap: Codable, Identifiable, Hashable, Sendable {
     let name: String
     let path: String?
     let formulaCount: Int?
@@ -27,7 +27,7 @@ struct BrewTap: Decodable, Identifiable, Hashable, Sendable {
     var id: String { name }
 }
 
-struct BrewService: Decodable, Identifiable, Hashable, Sendable {
+struct BrewService: Codable, Identifiable, Hashable, Sendable {
     let name: String
     let status: String
     let user: String?
@@ -36,7 +36,7 @@ struct BrewService: Decodable, Identifiable, Hashable, Sendable {
     var isRunning: Bool { status.lowercased() == "started" || status.lowercased() == "running" }
 }
 
-struct BrewList: Decodable, Sendable {
+struct BrewList: Codable, Sendable {
     let brewVersion: String
     let prefix: String
     let formulae: [BrewPackage]
