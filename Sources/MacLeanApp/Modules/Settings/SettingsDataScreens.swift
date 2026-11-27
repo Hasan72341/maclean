@@ -275,7 +275,7 @@ struct SettingsStatisticsScreen: View {
         }
     }
 
-    static let palette: [Color] = [Theme.accent, Theme.info, Theme.success, Theme.warning, Theme.danger, Theme.muted]
+    static let palette: [Color] = [Theme.accent, Theme.info, Theme.success, Theme.warning, Theme.plum, Theme.danger, Theme.sand, Theme.muted]
 }
 
 struct SettingsStatisticsModuleScreen: View {
@@ -393,5 +393,107 @@ struct SettingsAppDataScreen: View {
             }
         }
         .onAppear { store.loadAppDataIfNeeded() }
+    }
+}
+
+// MARK: - Caches
+
+struct SettingsCachesScreen: View {
+    @ObservedObject private var store = SettingsStore.shared
+    @ObservedObject private var lens = LensStore.shared
+
+    private var scanning: Bool {
+        lens.sessions.values.contains { $0.state.isLoading } || lens.isRefreshing
+    }
+
+    var body: some View {
+        let entries = store.cacheEntries
+        let total = entries.reduce(Int64(0)) { $0 + $1.bytes }
+        let lensBytes = entries.filter { $0.name == "Space Lens maps" }.reduce(Int64(0)) { $0 + $1.bytes }
+        let threatBytes = entries.filter { $0.name == "Threat corpus" || $0.name == "YARA rules" }.reduce(Int64(0)) { $0 + $1.bytes }
+        let files = entries.reduce(0) { $0 + $1.files }
+        ScreenScaffold("Caches", subtitle: Format.abbreviated(SettingsStore.primaryCacheRoot.path)) {
+            RefreshLine(state: store.cacheState) { Task { await store.loadCaches() } }
+        } content: {
+            TileGrid {
+                StatTile(label: "Total", value: Format.bytes(total), icon: "internaldrive")
+                StatTile(label: "Space Lens", value: Format.bytes(lensBytes), detail: "saved maps", icon: "circle.hexagongrid")
+                StatTile(label: "Threat data", value: Format.bytes(threatBytes), detail: "corpus and signatures", icon: "shield.checkered")
+                StatTile(label: "Files", value: Format.count(files), detail: "\(entries.count) caches", icon: "doc.on.doc")
+            }
+
+            HStack(spacing: 10) {
+                Button("Reveal in Finder") { EngineActions.reveal(SettingsStore.primaryCacheRoot.path) }
+                Button("Manage Space Lens maps") { Navigator.shared.go(.space, .space(.lensHome)) }
+                Spacer()
+                ConfirmButton(
+                    title: "Clear All",
+                    message: "Deletes \(Format.bytes(total)) of MacLean caches. The threat corpus is downloaded again when a scan needs it, YARA rules are unpacked again, and Space Lens maps are rebuilt when you open a place.",
+                    kind: .destructive,
+                    disabled: entries.isEmpty || store.removalBusy
+                ) {
+                    Task { await store.clearCaches(entries.map(\.path)) }
+                }
+            }
+
+            if scanning {
+                Text("A Space Lens scan is running or refreshing. Its cache is left alone until it stops.")
+                    .font(Type.text(11)).foregroundStyle(Theme.warning)
+            }
+
+            if total > 0 {
+                Card("Breakdown") {
+                    VStack(spacing: 6) {
+                        ForEach(entries) { entry in
+                            BarRow(label: entry.name, value: Double(entry.bytes), total: Double(max(1, total)), valueText: Format.bytes(entry.bytes))
+                        }
+                    }
+                }
+            }
+
+            if store.cacheState.isLoading && entries.isEmpty {
+                LoadingPanel(text: "Measuring caches…")
+            } else if entries.isEmpty {
+                EmptyPanel(icon: "internaldrive", title: "No caches", message: "MacLean has not written a cache yet. They appear as you scan.")
+            } else {
+                Card("Contents") {
+                    VStack(spacing: 6) {
+                        ForEach(entries) { entry in
+                            HStack(spacing: 10) {
+                                Image(systemName: Self.icon(entry.name)).foregroundStyle(Theme.accent).frame(width: 16)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(entry.name).font(Type.text(12, weight: .medium)).foregroundStyle(Theme.ink)
+                                    Text("\(Format.count(entry.files)) files · modified \(Format.relative(entry.modified))")
+                                        .font(Type.mono(10)).foregroundStyle(Theme.muted)
+                                }
+                                Spacer()
+                                Text(Format.bytes(entry.bytes)).font(Type.mono(11, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
+                                Button("Reveal") { EngineActions.reveal(entry.path) }.buttonStyle(EditorialButtonStyle(kind: .inline))
+                                Button("Clear") { Task { await store.clearCaches([entry.path]) } }
+                                    .buttonStyle(EditorialButtonStyle(kind: .inline))
+                                    .disabled(store.removalBusy || (scanning && entry.name.hasPrefix("Space Lens")))
+                            }
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.canvas))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.line))
+                        }
+                    }
+                }
+                if !store.lastFailures.isEmpty { FailureList(failures: store.lastFailures) }
+                Text("Cleared caches come back on demand: the threat corpus when a scan needs it, YARA rules when the corpus is unpacked, and Space Lens maps when you open a place.")
+                    .font(Type.text(11)).foregroundStyle(Theme.faint)
+            }
+        }
+        .onAppear { store.loadCachesIfNeeded() }
+    }
+
+    private static func icon(_ name: String) -> String {
+        switch name {
+        case "Space Lens maps": return "circle.hexagongrid"
+        case "Space Lens working files": return "arrow.triangle.2.circlepath"
+        case "Threat corpus": return "shield.checkered"
+        case "YARA rules": return "doc.text"
+        default: return "internaldrive"
+        }
     }
 }

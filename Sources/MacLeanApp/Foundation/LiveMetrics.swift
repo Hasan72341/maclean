@@ -625,9 +625,6 @@ final class SystemMonitor: ObservableObject {
     nonisolated static let processListSeconds: TimeInterval = 3
     /// How often a view that only needs the busiest process gets a new list.
     static let processSummarySeconds: TimeInterval = 15
-    /// The graphs start afresh once no window has been on screen for longer
-    /// than this, so they never show old readings joined to new ones.
-    static let historyGapSeconds: TimeInterval = 10
 
     private(set) var latest = MetricsSnapshot()
     private(set) var cpuHistory: [Double] = []
@@ -712,7 +709,6 @@ final class SystemMonitor: ObservableObject {
     private var lastDemand = LiveDemand.none
     private var unseenChanges = false
     private var presentedAt: TimeInterval = -.infinity
-    private var historyAt: TimeInterval?
     private var wake: CheckedContinuation<Void, Never>?
     private var pauseID = 0
     private var skipNextPause = false
@@ -728,7 +724,6 @@ final class SystemMonitor: ObservableObject {
             }
         }
         // A pause the user asked for does not empty the graphs.
-        historyAt = nil
         skipNextPause = false
         task = Task { [weak self] in
             while !Task.isCancelled {
@@ -905,8 +900,6 @@ final class SystemMonitor: ObservableObject {
         let present = sampleIsPresented(at: now)
         if present { presentedAt = now }
         presenting = present
-        if let historyAt, now - historyAt > max(Self.historyGapSeconds, 4 * intervalSeconds) { clearHistory() }
-        historyAt = now
         latest = s
         push(&cpuHistory, s.cpu.total)
         push(&cpuUserHistory, s.cpu.user)
@@ -930,24 +923,6 @@ final class SystemMonitor: ObservableObject {
         snapshotUpdates.send(s)
         MenuBarReadout.shared.offer(s)
         announce(present: present)
-    }
-
-    private func clearHistory() {
-        cpuHistory = []
-        cpuUserHistory = []
-        cpuSystemHistory = []
-        coreHistory = []
-        memoryHistory = []
-        memoryBytesHistory = []
-        swapHistory = []
-        compressedHistory = []
-        netRxHistory = []
-        netTxHistory = []
-        diskReadHistory = []
-        diskWriteHistory = []
-        loadHistory = []
-        healthHistory = []
-        historyCleared.send()
     }
 
     private func push(_ array: inout [Double], _ value: Double) {

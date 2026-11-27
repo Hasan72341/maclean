@@ -74,11 +74,13 @@ if [[ "$PROFILE" == "debug" ]]; then
     for binary in maclean maclean-monitor; do
         install -m 755 "$BIN_DIR/$binary" "$DIST/$binary"
     done
+    install -m 755 "$BIN_DIR/libmaclean_admin.dylib" "$DIST/libmaclean_admin.dylib"
 else
     if [[ ${#AVAILABLE[@]} -eq 2 ]]; then
         for target in "${AVAILABLE[@]}"; do
             cargo build --manifest-path "$MANIFEST" --release --target "$target" \
                 --bin maclean --bin maclean-monitor
+            cargo build --manifest-path "$MANIFEST" --release --target "$target" -p maclean-admin
         done
         for binary in maclean maclean-monitor; do
             lipo -create \
@@ -86,11 +88,17 @@ else
                 "$ROOT/rust/target/x86_64-apple-darwin/release/$binary" \
                 -output "$DIST/$binary"
         done
+        lipo -create \
+            "$ROOT/rust/target/aarch64-apple-darwin/release/libmaclean_admin.dylib" \
+            "$ROOT/rust/target/x86_64-apple-darwin/release/libmaclean_admin.dylib" \
+            -output "$DIST/libmaclean_admin.dylib"
     else
         cargo build --manifest-path "$MANIFEST" --release --bin maclean --bin maclean-monitor
+        cargo build --manifest-path "$MANIFEST" --release -p maclean-admin
         for binary in maclean maclean-monitor; do
             install -m 755 "$ROOT/rust/target/release/$binary" "$DIST/$binary"
         done
+        install -m 755 "$ROOT/rust/target/release/libmaclean_admin.dylib" "$DIST/libmaclean_admin.dylib"
     fi
 fi
 
@@ -98,3 +106,5 @@ for binary in maclean maclean-monitor; do
     echo "build-rust.sh: dist/$binary"
     file "$DIST/$binary" | sed 's/^/  /'
 done
+echo "build-rust.sh: dist/libmaclean_admin.dylib"
+file "$DIST/libmaclean_admin.dylib" | sed 's/^/  /'

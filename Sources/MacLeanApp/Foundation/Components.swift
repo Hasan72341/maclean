@@ -139,26 +139,7 @@ struct ScreenScaffold<Actions: View, Content: View>: View {
     }
 
     private func historyButton(forward: Bool, to target: Navigator.Location?) -> some View {
-        let name = forward ? "Forward" : "Back"
-        let key = forward ? "⌘]" : "⌘["
-        return Button {
-            if forward { nav.forward() } else { nav.back() }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: forward ? "chevron.right" : "chevron.left").font(.system(size: 11, weight: .bold))
-                if !forward { Text("Back").font(Type.text(12, weight: .medium)) }
-            }
-            .foregroundStyle(target == nil ? Theme.faint : Theme.accent)
-            .padding(.horizontal, forward ? 8 : 9)
-            .padding(.vertical, 4)
-            .frame(maxHeight: .infinity)
-            .background(RoundedRectangle(cornerRadius: 6).fill(target == nil ? Theme.line.opacity(0.35) : Theme.accent.opacity(0.1)))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(target == nil)
-        .help(target.map { "\(name) to \($0.title) (\(key))" } ?? "\(name) (\(key))")
-        .accessibilityLabel(target.map { "\(name) to \($0.title)" } ?? name)
+        HistoryButton(forward: forward, target: target)
     }
 
     /// The screens above this one, each a way up to it; the title below is
@@ -177,6 +158,47 @@ struct ScreenScaffold<Actions: View, Content: View>: View {
 
     private var crumbSeparator: some View {
         Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(Theme.faint)
+    }
+}
+
+/// Back or Forward. Gains colour and leans its arrow on hover so the pair
+/// reads as pressable, and stays quiet when there is nowhere to go.
+private struct HistoryButton: View {
+    let forward: Bool
+    let target: Navigator.Location?
+    @EnvironmentObject private var nav: Navigator
+    @State private var hovering = false
+
+    private var enabled: Bool { target != nil }
+    private var name: String { forward ? "Forward" : "Back" }
+    private var key: String { forward ? "⌘]" : "⌘[" }
+
+    var body: some View {
+        Button {
+            if forward { nav.forward() } else { nav.back() }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: forward ? "chevron.right" : "chevron.left")
+                    .font(.system(size: 11, weight: .bold))
+                    .offset(x: hovering && enabled ? (forward ? 1.5 : -1.5) : 0)
+                if !forward { Text("Back").font(Type.text(12, weight: .medium)) }
+            }
+            .foregroundStyle(enabled ? Theme.accent : Theme.faint)
+            .padding(.horizontal, forward ? 8 : 9)
+            .padding(.vertical, 4)
+            .frame(maxHeight: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(enabled ? Theme.accent.opacity(hovering ? 0.17 : 0.1) : Theme.line.opacity(0.35))
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .onHover { hovering = $0 && enabled }
+        .animation(.easeOut(duration: 0.14), value: hovering)
+        .help(target.map { "\(name) to \($0.title) (\(key))" } ?? "\(name) (\(key))")
+        .accessibilityLabel(target.map { "\(name) to \($0.title)" } ?? name)
     }
 }
 
@@ -646,48 +668,97 @@ struct CheckRow: View {
     var value: String? = nil
     var badge: String? = nil
     var badgeTint: Color = Theme.warning
+    /// False for a path the engine refuses: the row shows a lock and a click
+    /// changes nothing.
+    var selectable = true
     var onOpen: (() -> Void)? = nil
     var onReveal: (() -> Void)? = nil
     @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 10) {
-            Button { isOn.toggle() } label: {
-                Image(systemName: isOn ? "checkmark.square.fill" : "square")
-                    .font(.system(size: 15))
-                    .foregroundStyle(isOn ? Theme.accent : Theme.faint)
+            // The row is the selection target, so clicking anywhere on it
+            // reacts at once instead of waiting for a double-click to fail.
+            Button {
+                if selectable { isOn.toggle() } else { onOpen?() }
+            } label: {
+                HStack(spacing: 10) {
+                    checkbox
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(title).font(Type.text(12, weight: .medium)).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.middle)
+                            if let badge { RiskBadge(text: badge, tint: badgeTint) }
+                        }
+                        if let subtitle {
+                            Text(subtitle).font(Type.mono(10)).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    if let value {
+                        Text(value).font(Type.mono(11, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(title).font(Type.text(12, weight: .medium)).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.middle)
-                    if let badge { RiskBadge(text: badge, tint: badgeTint) }
-                }
-                if let subtitle {
-                    Text(subtitle).font(Type.mono(10)).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
-                }
-            }
-            Spacer(minLength: 8)
-            if let value {
-                Text(value).font(Type.mono(11, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
-            }
+            .simultaneousGesture(TapGesture(count: 2).onEnded { onOpen?() })
             if let onReveal, hovering {
                 Button(action: onReveal) { Image(systemName: "magnifyingglass") }
                     .buttonStyle(.plain).foregroundStyle(Theme.muted).help("Reveal in Finder")
             }
             if let onOpen {
                 Button(action: onOpen) {
-                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 24, height: 26)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).foregroundStyle(Theme.faint).help("Details")
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 7).fill(hovering ? Theme.line.opacity(0.4) : .clear))
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 7).fill(background))
+        .overlay(alignment: .leading) {
+            if isOn && selectable {
+                RoundedRectangle(cornerRadius: 1.5)
+                    .fill(Theme.accent)
+                    .frame(width: 2.5, height: 18)
+                    .padding(.leading, 2)
+            }
+        }
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .onTapGesture(count: 2) { onOpen?() }
+        .animation(.easeOut(duration: 0.12), value: hovering)
+        .help(selectable ? (isOn ? "Click to deselect" : "Click to select") : "Protected location")
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+        .accessibilityAction(named: Text(selectable ? (isOn ? "Deselect" : "Select") : "Open")) {
+            if selectable { isOn.toggle() } else { onOpen?() }
+        }
+    }
+
+    private var checkbox: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 4)
+                .fill(isOn && selectable ? Theme.accent : Color.clear)
+            RoundedRectangle(cornerRadius: 4)
+                .strokeBorder(isOn && selectable ? Theme.accent : (hovering && selectable ? Theme.muted : Theme.lineStrong), lineWidth: 1.4)
+            if !selectable {
+                Image(systemName: "lock.fill").font(.system(size: 7, weight: .bold)).foregroundStyle(Theme.muted)
+            } else if isOn {
+                Image(systemName: "checkmark").font(.system(size: 9, weight: .heavy)).foregroundStyle(Theme.paper)
+            }
+        }
+        .frame(width: 17, height: 17)
+        .frame(width: 24, height: 28)
+        .contentShape(Rectangle())
+    }
+
+    private var background: Color {
+        if isOn && selectable { return Theme.accent.opacity(hovering ? 0.16 : 0.12) }
+        if hovering { return Theme.line.opacity(0.4) }
+        return .clear
     }
 }
 
@@ -789,7 +860,11 @@ extension SelectionBar {
             Text(selectedCount == 0 ? "Nothing selected" : "\(Format.count(selectedCount)) of \(Format.count(totalCount)) selected")
                 .font(Type.text(12, weight: .medium)).foregroundStyle(selectedCount == 0 ? Theme.muted : Theme.ink)
                 .lineLimit(1)
-            if selectedBytes > 0 {
+            if selectedCount == 0 {
+                Text("Click a row to select it")
+                    .font(Type.text(10)).foregroundStyle(Theme.faint)
+                    .lineLimit(1)
+            } else if selectedBytes > 0 {
                 Text(Format.bytes(selectedBytes))
                     .font(Type.mono(11, weight: .semibold)).foregroundStyle(Theme.accent).monospacedDigit()
             }
@@ -800,7 +875,7 @@ extension SelectionBar {
     fileprivate var actionButton: some View {
         HStack(spacing: 8) {
             if busy { ProgressView().controlSize(.small) }
-            Button(actionTitle) { confirming = true }
+            Button(selectedCount > 0 ? "\(actionTitle) · \(Format.count(selectedCount))" : actionTitle) { confirming = true }
                 .buttonStyle(EditorialButtonStyle(kind: .primary))
                 .disabled(selectedCount == 0 || busy)
                 .fixedSize()
@@ -1032,21 +1107,36 @@ struct ConfirmButton: View {
 struct SearchField: View {
     @Binding var text: String
     var prompt: String = "Filter"
+    @FocusState private var focused: Bool
+    @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(Theme.faint)
-            TextField(prompt, text: $text).textFieldStyle(.plain).font(Type.text(12))
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(focused ? Theme.accent : Theme.faint)
+            TextField(prompt, text: $text)
+                .textFieldStyle(.plain)
+                .font(Type.text(12))
+                .focused($focused)
             if !text.isEmpty {
                 Button { text = "" } label: { Image(systemName: "xmark.circle.fill") }
-                    .buttonStyle(.plain).foregroundStyle(Theme.faint)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(hovering ? Theme.muted : Theme.faint)
+                    .help("Clear")
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .frame(maxWidth: 260)
         .background(RoundedRectangle(cornerRadius: 7).fill(Theme.canvas))
-        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.line))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(focused ? Theme.accent.opacity(0.55) : (hovering ? Theme.lineStrong : Theme.line))
+        )
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.14), value: focused)
+        .animation(.easeOut(duration: 0.14), value: hovering)
     }
 }
 

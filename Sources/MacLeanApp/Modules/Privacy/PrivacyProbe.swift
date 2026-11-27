@@ -240,30 +240,24 @@ enum PrivacyProbe {
             .joined(separator: "\n")
     }
 
-    /// Removes networks through one administrator prompt. Names are passed as
-    /// argv, never interpolated into the script source.
+    /// Removes networks through the shared administrator grant. Device and
+    /// names are shell-quoted, never interpolated unquoted.
     static func removeWifi(device: String, names: [String]) -> PrivacyCommandOutput {
-        let script = [
-            "on run argv",
-            "set dev to item 1 of argv",
-            "set cmd to \"\"",
-            "repeat with i from 2 to count of argv",
-            "set cmd to cmd & \"/usr/sbin/networksetup -removepreferredwirelessnetwork \" & quoted form of dev & \" \" & quoted form of (item i of argv) & \"; \"",
-            "end repeat",
-            "do shell script cmd with administrator privileges",
-            "end run",
-        ]
-        var args: [String] = []
-        for line in script { args += ["-e", line] }
-        args.append(device)
-        args += names
-        let result = ProcessRunner.run("/usr/bin/osascript", args, timeout: 180)
+        let quotedDevice = shellQuote(device)
+        let command = names
+            .map { "/usr/sbin/networksetup -removepreferredwirelessnetwork \(quotedDevice) \(shellQuote($0))" }
+            .joined(separator: "; ")
+        let result = AdminRunner.run(command, timeout: 180)
         return PrivacyCommandOutput(
             title: "Remove \(names.count) Wi-Fi network\(names.count == 1 ? "" : "s")",
             command: removeWifiCommand(device: device, names: names),
             status: result.status,
             output: (result.stdout + result.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
         )
+    }
+
+    private static func shellQuote(_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     // MARK: Quick Look

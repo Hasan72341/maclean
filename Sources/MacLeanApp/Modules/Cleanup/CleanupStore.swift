@@ -642,10 +642,8 @@ final class CleanupStore: ObservableObject {
         adminRunning = true
         adminOutput = nil
         adminStatus = nil
-        let command = rootCommand(cliPath: cli.path, apply: apply) + " 2>&1"
-        let escaped = command.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        let script = "do shell script \"\(escaped)\" with administrator privileges"
-        let result = await engine { ProcessRunner.run("/usr/bin/osascript", ["-e", script], timeout: 1_800) }
+        let command = rootCommand(cliPath: cli.path, apply: apply)
+        let result = await engine { AdminRunner.run(command, timeout: 1_800) }
         adminRunning = false
         adminStatus = result.status
         let text = [result.stdout, result.stderr].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "\n")
@@ -688,7 +686,7 @@ enum CleanupText {
         case .system: return Theme.accent
         case .dev: return Theme.info
         case .browser: return Theme.success
-        case .ai: return Color(red: 0.55, green: 0.42, blue: 0.78)
+        case .ai: return Theme.plum
         case .updates: return Theme.warning
         case .trash: return Theme.danger
         case .large: return Theme.muted

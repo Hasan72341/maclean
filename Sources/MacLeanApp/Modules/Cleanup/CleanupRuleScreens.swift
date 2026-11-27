@@ -767,7 +767,9 @@ struct CleanupScanConsoleScreen: View {
 
     var body: some View {
         let filtered = trace.lines.filter { line in
-            levels.contains(line.level) && (query.isEmpty || line.text.localizedCaseInsensitiveContains(query) || (line.path?.localizedCaseInsensitiveContains(query) ?? false) || (line.ruleID?.localizedCaseInsensitiveContains(query) ?? false))
+            levels.contains(line.level)
+                && visible(line, at: trace.verbosity)
+                && (query.isEmpty || line.text.localizedCaseInsensitiveContains(query) || (line.path?.localizedCaseInsensitiveContains(query) ?? false) || (line.ruleID?.localizedCaseInsensitiveContains(query) ?? false))
         }
         let shown = Array(filtered.suffix(3_000))
         ScreenScaffold("Scan Console", subtitle: "Everything the scanner did, line by line", scrolls: false) {
@@ -806,7 +808,7 @@ struct CleanupScanConsoleScreen: View {
                         ForEach(ScanVerbosity.allCases) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.segmented).labelsHidden().flexibleWidth(240)
-                    .help("Applies to new lines. Trace logs every measured path.")
+                    .help("What the console shows. Trace also shows every measured path; new lines follow the same detail.")
                     Toggle("Follow", isOn: $follow).toggleStyle(EditorialToggleStyle())
                     Spacer()
                     Button("Rule timings") { nav.push(.cleanup(.ruleTimings)) }.buttonStyle(EditorialButtonStyle(kind: .inline))
@@ -844,8 +846,12 @@ struct CleanupScanConsoleScreen: View {
                             EmptyPanel(icon: "terminal", title: "No scan log yet", message: "Run Smart Scan and every rule, folder, skipped entry and finding appears here live.", actionTitle: "Scan Now") { store.scan() }
                         }
                     }
-                    .onChange(of: trace.lines.last?.id) { id in
+                    .onChange(of: shown.last?.id) { id in
                         guard follow, let id else { return }
+                        proxy.scrollTo(id, anchor: .bottom)
+                    }
+                    .onChange(of: follow) { on in
+                        guard on, let id = shown.last?.id else { return }
                         proxy.scrollTo(id, anchor: .bottom)
                     }
                     .onAppear {
@@ -853,6 +859,19 @@ struct CleanupScanConsoleScreen: View {
                     }
                 }
             }
+        }
+    }
+
+    /// What the chosen detail shows: Summary keeps the rules and findings;
+    /// Detailed adds folders, skips and missing paths; Trace adds measurements.
+    private func visible(_ line: ScanLine, at verbosity: ScanVerbosity) -> Bool {
+        switch verbosity {
+        case .summary:
+            return line.level == .rule || line.level == .found || line.level == .warn
+        case .detailed:
+            return line.level != .measure
+        case .trace:
+            return true
         }
     }
 }

@@ -68,9 +68,10 @@ than failing the install.
 If a removal leaves items behind (root-owned leftovers, locked files), MacLean lists
 them with the exact path and the reason. For each one you can:
 
-1. **Try as Administrator.** macOS asks for your password. The items move to your
-   Trash and are owned by you again, so the Trash can be emptied. Launch items are
-   unloaded first.
+1. **Try as Administrator.** macOS asks for your password once per session, or for
+   Touch ID when it is enabled in Settings › Permissions Guide; every
+   later administrator action reuses the grant. The items move to your Trash and are
+   owned by you again, so the Trash can be emptied. Launch items are unloaded first.
 2. **Remove it yourself.** If something still remains, use **Copy path**,
    **Show in Finder**, or the ready-made `sudo rm` commands.
 
@@ -85,10 +86,9 @@ keychains, and symbolic links.
   anything is typed it lists the screens you were on last.
 - **The sidebar** lists the main pages of the section you are in, one click
   apart; ⌘1–⌘8 jump to the sections.
-- **Back and Forward** (⌘[ and ⌘], a mouse's side buttons, or a three-finger
-  swipe where that is switched on) return to wherever you were, in this section
-  or another. The trail above a screen's title goes up within the section, as do
-  Esc and ⌘↑.
+- **Back and Forward** (⌘[ and ⌘], or a mouse's side buttons) return to
+  wherever you were, in this section or another. The trail above a screen's
+  title goes up within the section, as do Esc and ⌘↑.
 
 ## Screen sizes and interface size
 
@@ -194,7 +194,7 @@ closes; clicking the Dock icon brings the window back. The panel shows:
 - live CPU, memory, disk-free and network tiles with graphs (click a tile to open its screen);
 - the battery;
 - one-click **Scan → Clean** for safe junk, **Free** memory (asks for the administrator
-  password) and **Empty Trash**;
+  password once per session, or Touch ID when enabled) and **Empty Trash**;
 - the three busiest apps.
 
 **Settings › Menu Bar & Background** controls how MacLean runs:
@@ -233,9 +233,9 @@ panel in light and dark mode.
     alone). A full `/` scan: 2.63 M files / 451 GB in about 95 s, peak memory ~0.5 GB
     for the home folder. Totals can exceed the disk's used space because APFS clones
     are counted per file, as `du` does.
-- **Full-disk scans as administrator**: scanning `/` shows the macOS password prompt
-  first, then the bundled CLI (`maclean lens / --archive F --progress-file P`) walks the
-  disk as root and hands the map back. Live counters come from the progress file, and Cancel
+- **Full-disk scans as administrator**: scanning `/` asks for the administrator password
+  once per session, or Touch ID when enabled in Settings › Permissions Guide, then the bundled CLI (`maclean lens / --archive F --progress-file P`)
+  walks the disk as root and hands the map back. Live counters come from the progress file, and Cancel
   creates `P.cancel`, which stops the root scan. If the prompt is dismissed, the scan runs
   without elevation and says so. `MACLEAN_LENS_NO_ADMIN=1` disables this;
   `MACLEAN_LENS_ADMIN_DRYRUN=1` runs the same pipeline unelevated (tests).
@@ -254,6 +254,11 @@ panel in light and dark mode.
     - **Treemap**: squarified, two levels.
   - Hover shows details. The explorer also has a breadcrumb trail, a "what's inside"
     breakdown by type, and a selectable list with the selection dock.
+  - Selection is whole-row: click anywhere on a selectable row to select or deselect it,
+    shift-click to extend the range, and the checkbox and tint show the state. A lock marks
+    a path the engine will not remove (those rows open instead). Double-click or the row's
+    chevron opens a folder. Hovering a chart slice keeps it in the line beneath the chart,
+    where Select picks it without aiming at the shape.
   - Sub-screens: **Largest files here**, **File types here** and **Smaller Items**, which
     lists and measures every entry folded into "N smaller items" so they can be
     selected and moved to the Trash; the map's totals update in place.
@@ -300,7 +305,7 @@ uninstaller, the app's **Applications › Leftovers** screens and `maclean lefto
   Services that ship with macOS (namespaces read from `/System/Library/Launch*`) and
   rotated log files are never reported. Items in `/Library` are flagged "needs
   administrator"; if the normal Trash move is refused, the result card offers the
-  administrator prompt (or the exact Terminal commands) to finish the job.
+  shared administrator grant (asked once per session; the exact Terminal commands are there too) to finish the job.
 - **Removal** goes through `ArtifactCleaner` (root-scoped, identity-checked, Trash by default).
   Groups can be ignored, and the result card links to the Trash and cleanup history.
 
@@ -349,26 +354,33 @@ binary. The app must ship it with the rules and YARA binaries in
 
 ### Realtime XPC monitor
 
-`maclean-monitor` is a per-user LaunchAgent that watches `~/Downloads`,
-`~/Desktop`, `~/Documents`, `~/Library/Application Support`,
-`~/Library/LaunchAgents`, `/Library/LaunchAgents`, `/Library/LaunchDaemons`, and
-`/Applications`. On FSEvents changes it debounces the paths, scans the changed
-files with the loaded corpus (including YARA), and persists findings to
+`maclean-monitor` is the Rust agent (`rust/crates/maclean-monitor`): a per-user
+LaunchAgent that watches `~/Downloads`, `~/Desktop`, `~/Documents`,
+`~/Library/Application Support`, `~/Library/LaunchAgents`, `/Library/LaunchAgents`,
+`/Library/LaunchDaemons`, and `/Applications`. It uses Apple's native APIs
+directly — FSEvents for changes (debounced in `monitor_engine.rs`) and libxpc for
+its Mach service — then scans the changed files with the loaded corpus (including
+YARA) and persists findings to
 `~/Library/Application Support/MacLean/alerts.json`.
 
-The GUI installs the agent with `launchctl bootstrap gui/$UID`; it exposes a Mach
-XPC service named `xyz.nyora.maclean.monitor` with start/stop/status/alerts/scan/
-quarantine methods. There is **no privileged helper** and no root escalation.
+The GUI installs the agent with `launchctl bootstrap gui/$UID`; the agent owns a
+Mach XPC service named `xyz.nyora.maclean.monitor` and answers JSON requests for
+start/stop/status/alerts/scan/quarantine. The app talks to it through libxpc as
+well, so no Objective-C XPC interface or privileged helper is involved. There is
+**no privileged helper** and no root escalation.
 The monitor defaults to `https://corpus.nyora.xyz/panther_corpus.sqlite`; the CLI
 still requires an explicit `--corpus` so builds without that corpus remain
 usable. Quarantine moves a file into
 `~/Library/Application Support/MacLean/Quarantine/<uuid>/` with a JSON record.
 
-You can run the monitor in the foreground for debugging:
+You can run the agent in the foreground for debugging, or ask a running agent
+over XPC:
 
 ```sh
-swift run maclean-monitor --foreground --watch ~/Downloads \
+scripts/build-rust.sh
+dist/maclean-monitor --foreground --watch ~/Downloads \
   --corpus ~/corp/panther_corpus_plaintext.sqlite --state-dir /tmp/maclean-monitor
+dist/maclean-monitor --probe status     # status|alerts|start|stop|scan|clearAlerts
 ```
 
 The XPC service is only registered when launchd starts the agent. The GUI's
@@ -500,6 +512,15 @@ maclean system --thin arm64 --apply --yes
 ```
 
 Exit codes: `0` success, `1` partial failure, `2` usage or safety refusal.
+
+### Interactive menu
+
+Run `maclean` with no arguments on a terminal. It opens the compact interactive
+menu for the main workflows. Choose an entry, run the normal CLI command, and
+return to the menu. This is a launcher, not a full-screen dashboard: the
+terminal shows the command's output, and the SwiftUI app remains the visual
+workflow. Every destructive action still goes through the same `--apply --yes`
+safety gates as the noninteractive CLI.
 
 ## Using a Panther corpus database
 
@@ -648,15 +669,102 @@ Corpus YARA behavior:
 | Photos Organize scanning | `photos`/`deep`: exact SHA-256 and optional dHash duplicate originals in `.photoslibrary/originals` |
 | Permissions kit | `permissions`: TCC `access` grants and `tccutil reset`; reads the user DB, then the system DB |
 
+## Scripting
+
+Every command is noninteractive and has a `--json` mode. Colour is off for
+pipes and when `NO_COLOR` is set; mutations require `--apply --yes`. With
+`--json`, failures are one JSON object on stderr and the process exits with the
+documented code.
+
+```sh
+# one snapshot
+maclean status --json | jq '{health: .healthScore, cpu: .cpu.usagePercent, free: .disks[0].availableBytes}'
+
+# live NDJSON; each line is a status sample and .alerts lists newly-seen
+# heavy processes (CPU >= 50% or memory >= 2 GiB)
+maclean status --watch --json --interval 2 --count 10 | jq -c '.alerts[]?'
+
+# preview and apply, both machine-readable
+maclean scan --json | jq '.totalBytes'
+maclean clean --category system --apply --yes --json
+
+# uninstall preview, then apply
+maclean uninstall "SomeApp" --json | jq '.result.totalBytes'
+maclean uninstall "SomeApp" --apply --yes --json
+```
+
+`status --watch` takes `--interval` (0.05-86400 seconds, default 2) and
+`--count`; without `--json` it prints the normal status block each interval.
+Each NDJSON line keeps the one-shot schema and adds `alerts` only when a new
+heavy process appears. Exit codes: 0 success, 1 runtime failure, 2 usage;
+Ctrl-C while watching ends with the usual 130. A non-TTY or `--json` invocation
+with no command prints help instead of starting the TUI.
+
+## CLI compared with Mole
+
+[Mole](https://github.com/tw93/Mole) 1.75.0 is the upstream CLI whose command
+surface and `~/.config/mole` file formats maclean follows. maclean is an
+independent Rust implementation, not a fork: it keeps the compatible commands
+and the same whitelist, `whitelist_optimize` and `purge_paths` files, then goes
+further.
+
+| Area | Mole 1.75 (`mo`) | maclean 0.3.7 |
+|---|---|---|
+| Distribution | Homebrew or script; standalone CLI; `mo update` / `mo remove` | Bundled with the signed app, or `scripts/package-cli.sh` for a CLI-only app; app updater; no CLI self-update |
+| Commands | `clean`, `uninstall`, `optimize`, `analyze`, `status`, `purge`, `installer`, `slim`, `touchid`, `completion`, `history`, `update`, `remove` | Mole-compatible `optimize`, `analyze`, `status`, `history`, `purge`, `installer`, `slim`, `touchid`, `completion`, `uninstall --list`; plus `scan`, `clean`, `leftovers`, `privacy`, `performance`, `duplicates`, `lens`, `mail`, `permissions`, `photos`, `system`, `deep`, `documentversions`, `diskimages`, `cloud`, `updates`, `protection`, `apps`, `quarantine`, `rules` |
+| Interaction | Separate rich terminal TUIs for clean, uninstall, analyze, purge and status | Compact interactive menu that launches the normal CLI commands; no full-screen dashboard; noninteractive CLI/JSON and the SwiftUI app are the primary workflows |
+| Clean | Interactive category/whitelist selection; `clean` deletes permanently | `scan` is read-only; `clean` is a dry run unless `--apply --yes`; Trash-first; categories, min-size, caution; JSON |
+| Uninstall | Interactive app picker with personal-data preview; `--keep-data` / `--with-data` | `uninstall <app>`, `--list`, `--force`, JSON; the app has App Leftovers |
+| Analyze | Interactive TUI with Finder preview; JSON; external volumes | `lens` / `analyze` fast/full, depth/top, repeat cache, JSON; the app has Space Lens |
+| Status | Live `status --watch`, NDJSON, process alerts and zombie diagnostics | `status --watch --json` NDJSON with interval/count and newly-seen heavy-process alerts; one-shot `status --json`; app realtime XPC monitor and menu bar |
+| Optimize / purge | `optimize`, interactive `purge`, whitelist and paths | Mole-compatible `optimize`; `purge` with paths, recent-days, min-size, dry-run and JSON |
+| Output | JSON for analyze, status, history and `uninstall --list` | `--json` on every command, including `touchid`, `help`, `version` and `completion`; the bare no-argument menu/help is text unless `--json` is passed |
+| Safety | Validates paths; `clean`, `purge` and `installer` delete permanently | Read-only `scan`; Trash-first `clean`; explicit `--apply --yes`; symlink/protected-path refusals; Touch ID |
+| Beyond Mole | — | Duplicates and similar images, privacy/TCC, permissions, Photos, Mail, system/deep, document versions, disk images, cloud, updates, YARA/corpus protection, quarantine, rules, realtime monitor, SwiftUI app |
+| License / platforms | GPL-3.0; macOS 12+, Windows and Linux branches | MIT; macOS only |
+
+**Mole is ahead in:** richer interactive TUIs (clean, uninstall, analyze,
+purge, status), zombie diagnostics, CLI self-update/removal, Homebrew
+distribution, AI-agent integrations, cross-platform branches, and a much
+longer track record.
+
+**maclean is ahead in:** scriptable `status --watch --json` NDJSON with
+heavy-process alerts, automation (JSON
+across the CLI), read-only scanning, Trash-first cleaning, explicit
+dangerous-category confirmation, the breadth of scanners outside cleanup
+(privacy, permissions, Photos, Mail, system/deep, protection), and the native
+app, menu bar and realtime monitor.
+
+### Read-only benchmark
+
+`scripts/bench.sh` measures the same commands on both binaries with a Mole
+checkout (`MOLE_REF=/path/to/Mole scripts/bench.sh`). It only runs the fixed
+read-only allowlist; it never runs a delete command or `sudo`.
+
+| task | maclean | Mole 1.75 | note |
+|---|---|---|---|
+| startup (`--version`) | 22 ms | 135 ms | maclean 6.1x faster |
+| help (`--help`) | 20 ms | 117 ms | maclean 5.9x faster |
+| analyze, fixed 4-file tree | 68 ms | 56 ms | Mole 1.2x faster |
+| clean `--dry-run` | 20 ms | 13,070 ms | not like-for-like: both used an empty temp HOME; maclean had nothing to list, Mole still probes system-wide caches |
+| purge listing | 20 ms | skipped | Mole has no verified read-only purge form |
+
+5 runs and 1 warmup, medians, on the development Mac (the machine was also
+running another CPU-heavy project). Treat these as a smoke test, not a universal speed
+claim; the script is the source of truth.
+
 ## What is out of scope
 
 Literal full parity is not achievable or appropriate for this project:
 
-- **Menu-bar app, onboarding, health monitor.** The SwiftUI app covers the main
-  modules; these shell features are not implemented.
-- **Licensing, MAS receipts, telemetry, analytics, update feeds.**
-- **Privileged helper chain.** The realtime monitor is a user LaunchAgent with a
-  Mach XPC service. maclean never installs a root helper or asks for `sudo`.
+- **First-run onboarding and licensing.** The SwiftUI app has the dashboard,
+  menu bar, realtime monitor and health views; there is no first-run licensing
+  flow.
+- **MAS receipts, telemetry, analytics.**
+- **Persistent privileged helper.** The realtime monitor is a user LaunchAgent
+  with a Mach XPC service. Root tasks use `sudo` in the CLI, or the app's
+  administrator/Touch ID bridge; maclean never installs a root helper or launch
+  daemon.
 - **Bundled malware signatures (`PANEngine`, YARA rules, `PANMalwareDatabase`).** No
   corpus or signature data is bundled. `maclean protection` implements the
   engine's configuration model and local heuristic checks, ships the open-source

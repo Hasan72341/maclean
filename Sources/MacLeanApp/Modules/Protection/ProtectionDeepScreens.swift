@@ -497,7 +497,7 @@ struct ProtectionStoreListScreen: View {
                     }
                 }
                 Card("Clean with administrator rights") {
-                    Text("These locations are owned by the system. MacLean runs its engine as root through the macOS password prompt; items are deleted permanently after path and file-identity checks.")
+                    Text("These locations are owned by the system. MacLean runs its engine as root through the shared macOS administrator grant (asked once per session); items are deleted permanently after path and file-identity checks.")
                         .font(Type.text(12)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Text(command).font(Type.mono(11)).textSelection(.enabled).lineLimit(2)

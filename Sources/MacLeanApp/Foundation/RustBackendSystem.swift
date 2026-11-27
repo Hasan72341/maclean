@@ -136,14 +136,47 @@ extension RustBackend {
         )
     }
 
-    /// Retries the removal of `paths` with administrator rights (the macOS
-    /// password prompt, unless `prompt` is false). The engine takes only the
-    /// paths it would itself offer.
+    /// Retries the removal of `paths` with administrator rights. When `prompt`
+    /// is true the engine runs as root through the app's shared administrator
+    /// grant, so it reuses the password already given and starts no prompt of
+    /// its own. The engine takes only the paths it would itself offer.
     static func rescueRun(_ paths: [String], prompt: Bool, binary: URL? = nil) async throws -> RescueOutcome {
-        try await json(
+        let input = try makeEncoder().encode(paths)
+        if prompt {
+            let binaryURL: URL
+            if let binary {
+                binaryURL = binary
+            } else {
+                binaryURL = try binaryPath()
+            }
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            let owner = "\(getuid()):\(getgid())"
+            let result = AdminRunner.run(
+                binary: binaryURL.path,
+                arguments: [
+                    "rescue", "--run", "--no-prompt",
+                    "--home=\(home)", "--owner=\(owner)",
+                ],
+                stdin: input,
+                timeout: 900
+            )
+            if result.status == AdminRunner.cancelledStatus {
+                return RescueOutcome(results: [], cancelled: true, error: nil)
+            }
+            if result.status != 0, result.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw RustBackendError.failed(code: result.status, message: result.stderr)
+            }
+            do {
+                return try makeDecoder().decode(RescueOutcome.self, from: Data(result.stdout.utf8))
+            } catch {
+                let preview = String(result.stdout.prefix(400))
+                throw RustBackendError.decode("\(error.localizedDescription) — \(preview)")
+            }
+        }
+        return try await json(
             RescueOutcome.self,
-            ["rescue", "--run"] + (prompt ? [] : ["--no-prompt"]),
-            stdin: try makeEncoder().encode(paths),
+            ["rescue", "--run", "--no-prompt"],
+            stdin: input,
             timeout: 900,
             binary: binary
         )

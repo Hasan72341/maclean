@@ -1,0 +1,13 @@
+[package]
+name = "maclean-admin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "One shared administrator authorisation for the app"
+
+[lib]
+name = "maclean_admin"
+crate-type = ["cdylib"]
+
+[dependencies]
+libc = { workspace = true }

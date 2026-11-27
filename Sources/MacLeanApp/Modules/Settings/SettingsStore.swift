@@ -63,6 +63,14 @@ struct SettingsFileEntry: Sendable, Identifiable, Hashable {
     let modified: Date?
 }
 
+/// One directory MacLean owns under ~/Library/Caches.
+struct SettingsCacheSpec: Sendable, Identifiable {
+    var id: String { path }
+    let name: String
+    let detail: String
+    let path: String
+}
+
 struct SettingsLicenseFile: Sendable, Identifiable, Hashable {
     var id: String { name }
     let name: String
@@ -101,6 +109,10 @@ final class SettingsStore: ObservableObject {
 
     @Published private(set) var appDataEntries: [SettingsFileEntry] = []
     @Published private(set) var appDataState: LoadState = .idle
+
+    @Published private(set) var cacheEntries: [SettingsFileEntry] = []
+    @Published private(set) var cacheState: LoadState = .idle
+    private var measureMemo: [String: (info: SizeInfo, at: Date)] = [:]
 
     @Published private(set) var licenses: [SettingsLicenseFile] = []
     @Published private(set) var licenseState: LoadState = .idle
@@ -158,7 +170,19 @@ final class SettingsStore: ObservableObject {
 
     func loadTrashSize() async {
         let trash = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
-        trashBytes = await engine { EngineFiles.measure(trash).bytes }
+        trashBytes = await measureCached(trash, ttl: 30, priority: .utility).bytes
+    }
+
+    /// Measurements behind settings rows are reused for a short while: going
+    /// back and forth should not re-walk the same folders. Pass `force` to
+    /// measure again after something changed.
+    func measureCached(_ url: URL, ttl: TimeInterval = 60, priority: TaskPriority = .userInitiated, force: Bool = false) async -> SizeInfo {
+        if !force, let memo = measureMemo[url.path], Date().timeIntervalSince(memo.at) < ttl {
+            return memo.info
+        }
+        let info = await engine(priority: priority) { EngineFiles.measure(url) }
+        measureMemo[url.path] = (info, Date())
+        return info
     }
 
     // MARK: Monitoring
@@ -251,15 +275,18 @@ final class SettingsStore: ObservableObject {
 
     func runPrivileged(_ shell: String, title: String) async {
         cliInstallBusy = true
+        defer { cliInstallBusy = false }
         cliInstallOutput = "Waiting for administrator authorization…"
-        let escaped = shell.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        let script = "do shell script \"\(escaped)\" with administrator privileges"
-        let result = await engine { ProcessRunner.run("/usr/bin/osascript", ["-e", script], timeout: 180) }
+        let result = await engine { AdminRunner.run(shell, timeout: 180) }
+        if result.status == AdminRunner.cancelledStatus {
+            cliInstallOutput = "Administrator authorization was cancelled."
+            ToastCenter.shared.show("\(title) cancelled", error: false)
+            return
+        }
         var lines = ["$ \(shell)", "exit status \(result.status)\(result.timedOut ? " (timed out)" : "")"]
         if !result.stdout.isEmpty { lines.append(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) }
         if !result.stderr.isEmpty { lines.append(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)) }
         cliInstallOutput = lines.joined(separator: "\n")
-        cliInstallBusy = false
         refreshCLILink()
         ToastCenter.shared.show(result.status == 0 ? "\(title) succeeded" : "\(title) failed (status \(result.status))", error: result.status != 0)
     }
@@ -367,6 +394,116 @@ final class SettingsStore: ObservableObject {
         ActivityLog.shared.clear()
         ToastCenter.shared.show("Cleared \(Format.count(count)) history entries")
         Task { await loadAppData() }
+    }
+
+    // MARK: Caches
+
+    /// Both spellings: the engine writes the corpus under `maclean`, the app
+    /// keeps Space Lens maps under `MacLean`. On a case-insensitive volume
+    /// they are one directory; the file identifier collapses them.
+    nonisolated static var cacheRoots: [URL] {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let candidates = ["MacLean", "maclean"].map { home.appendingPathComponent("Library/Caches/\($0)") }
+        var roots: [URL] = []
+        var identifiers: [AnyObject] = []
+        for url in candidates {
+            guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            if let identifier = (try? url.resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier {
+                let object = identifier as AnyObject
+                if identifiers.contains(where: { $0.isEqual(object) }) { continue }
+                identifiers.append(object)
+            }
+            roots.append(url)
+        }
+        if roots.isEmpty {
+            roots = [home.appendingPathComponent("Library/Caches/MacLean")]
+        }
+        return roots
+    }
+
+    nonisolated static var primaryCacheRoot: URL {
+        cacheRoots.first ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/MacLean")
+    }
+
+    nonisolated static func cacheSpecs() -> [SettingsCacheSpec] {
+        let known: [(folder: String, name: String, detail: String)] = [
+            ("Lens", "Space Lens maps", "Saved maps for instant folder opens"),
+            ("LensScan", "Space Lens working files", "Leftovers from interrupted scans"),
+            ("corpus", "Threat corpus", "Malware and YARA signatures, cached for 24 hours"),
+            ("yara", "YARA rules", "Unpacked signature rule files"),
+        ]
+        var specs: [SettingsCacheSpec] = []
+        var identifiers: [AnyObject] = []
+        for root in cacheRoots {
+            for item in known {
+                let url = root.appendingPathComponent(item.folder)
+                guard FileManager.default.fileExists(atPath: url.path) else { continue }
+                if let identifier = (try? url.resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier {
+                    let object = identifier as AnyObject
+                    if identifiers.contains(where: { $0.isEqual(object) }) { continue }
+                    identifiers.append(object)
+                }
+                specs.append(SettingsCacheSpec(name: item.name, detail: item.detail, path: url.path))
+            }
+        }
+        return specs
+    }
+
+    func loadCachesIfNeeded() {
+        if cacheState == .idle { Task { await loadCaches() } }
+    }
+
+    func loadCaches() async {
+        cacheState = .loading("Measuring caches…")
+        let specs = Self.cacheSpecs()
+        cacheEntries = await engine(priority: .utility) { () -> [SettingsFileEntry] in
+            specs.compactMap { spec in
+                let info = EngineFiles.measure(URL(fileURLWithPath: spec.path))
+                guard info.bytes > 0 || info.files > 0 else { return nil }
+                return SettingsFileEntry(name: spec.name, path: spec.path, bytes: info.bytes, files: info.files, isDirectory: info.isDirectory, modified: info.modified)
+            }.sorted { $0.bytes > $1.bytes }
+        }
+        cacheState = .loaded(Date())
+    }
+
+    /// Deletes MacLean's own caches. Anything removed here is rebuilt on
+    /// demand, so there is nothing to rescue.
+    func clearCaches(_ paths: [String]) async {
+        guard !paths.isEmpty else { return }
+        removalBusy = true
+        let runningScan = LensStore.shared.sessions.values.contains { $0.state.isLoading } || LensStore.shared.isRefreshing
+        let sizes = await engine(priority: .utility) { () -> [String: Int64] in
+            var sizes: [String: Int64] = [:]
+            for path in paths { sizes[path] = EngineFiles.measure(URL(fileURLWithPath: path)).bytes }
+            return sizes
+        }
+        var summary = RemovalSummary()
+        var cleared: [String] = []
+        for path in paths {
+            if runningScan, path.contains("/Lens") {
+                summary.failures.append((path, "Stop the Space Lens scan first"))
+                continue
+            }
+            do {
+                try FileManager.default.removeItem(atPath: path)
+                summary.removed += 1
+                summary.bytes += sizes[path] ?? 0
+                cleared.append(path)
+            } catch {
+                summary.failures.append((path, error.localizedDescription))
+            }
+        }
+        if cleared.contains(where: { $0.contains("/Lens") }) {
+            LensStore.shared.forgetAll()
+        }
+        lastFailures = summary.failures
+        if summary.removed > 0 || !summary.failures.isEmpty {
+            ActivityLog.shared.record("Settings", "Cleared caches", summary, detail: cleared.map(Format.abbreviated).joined(separator: "\n"))
+        }
+        measureMemo.removeAll()
+        removalBusy = false
+        await loadCaches()
+        await LensStore.shared.refreshSaved()
     }
 
     // MARK: Licenses

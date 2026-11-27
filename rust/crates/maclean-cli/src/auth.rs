@@ -8,7 +8,7 @@
 use maclean_core::process_runner::{self, ProcessResult};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -419,7 +419,28 @@ impl<'a> Privileged<'a> {
         }
     }
 
+    /// Runs each command directly. Used when the engine already runs as root,
+    /// e.g. the app's administrator bridge executing `touchid enable`.
+    pub fn direct(runner: &'a Runner) -> Privileged<'a> {
+        Privileged {
+            program: String::new(),
+            prefix: Vec::new(),
+            runner,
+        }
+    }
+
     pub fn run(&self, argv: &[String]) -> ProcessResult {
+        if self.program.is_empty() {
+            let Some(program) = argv.first() else {
+                return ProcessResult {
+                    status: -1,
+                    stdout: String::new(),
+                    stderr: "no command".to_string(),
+                    timed_out: false,
+                };
+            };
+            return (self.runner)(program, &argv[1..]);
+        }
         let mut all = self.prefix.clone();
         all.extend(argv.iter().cloned());
         (self.runner)(&self.program, &all)
@@ -429,14 +450,12 @@ impl<'a> Privileged<'a> {
 fn staging_file(content: &str) -> Result<PathBuf, String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|value| value.as_nanos())
-        .unwrap_or(0);
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
         "maclean-sudo-local-{}-{}",
         std::process::id(),
-        nanos
+        sequence
     ));
     let mut file = fs::OpenOptions::new()
         .write(true)

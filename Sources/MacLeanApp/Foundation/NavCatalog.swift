@@ -243,7 +243,7 @@ enum NavCatalog {
         func p(_ route: PerformanceRoute, _ icon: String, _ keywords: String = "", pinned: Bool = false) -> NavDestination {
             page(.performance, .performance(route), icon, keywords, pinned: pinned)
         }
-        return [
+        var items: [NavDestination] = [
             p(.startupItems, "power", "launch agents daemons boot background", pinned: true),
             p(.loginItems, "person.crop.square", "open at login", pinned: true),
             p(.memory, "memorychip", "ram pressure free up", pinned: true),
@@ -265,12 +265,17 @@ enum NavCatalog {
             p(.reindexLaunchServices, "arrow.triangle.2.circlepath", "open with menu duplicates default apps"),
             p(.rebuildSpotlight, "magnifyingglass", "search index mds"),
             p(.clearFontCaches, "textformat", "fonts garbled"),
-            p(.runPeriodicScripts, "calendar", "daily weekly monthly periodic"),
+        ]
+        if PerformanceTask.runPeriodicScripts.isAvailable {
+            items.append(p(.runPeriodicScripts, "calendar", "daily weekly monthly periodic"))
+        }
+        items.append(contentsOf: [
             p(.verifyDisk, "checkmark.shield", "first aid disk utility check"),
             p(.repairHomePermissions, "house", "home folder access"),
             p(.thinSnapshots, "scissors", "time machine reclaim space"),
             p(.freeRAM, "memorychip", "purge memory"),
-        ]
+        ])
+        return items
     }
 
     private static var space: [NavDestination] {
@@ -343,6 +348,7 @@ enum NavCatalog {
             p(.yaraRules, "shield.checkered", "signatures"),
             p(.cliInstall, "terminal", "command line install path shell"),
             p(.appData, "folder", "application support reset files"),
+            p(.caches, "internaldrive", "cache corpus yara space lens maps temporary clear"),
             p(.diagnostics, "stethoscope", "debug report logs"),
             p(.licenses, "doc.text", "open source notices"),
         ]

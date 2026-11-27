@@ -255,14 +255,11 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(nav.recents(limit: 1).map(\.title), ["CPU"])
     }
 
-    // MARK: Mouse and trackpad
+    // MARK: Mouse
 
-    func testTheSideButtonsAndASwipeGoBackAndForward() {
-        XCTAssertEqual(NavigationGestures.direction(button: 3, swipe: nil), -1)
-        XCTAssertEqual(NavigationGestures.direction(button: 4, swipe: nil), 1)
-        XCTAssertEqual(NavigationGestures.direction(button: 2, swipe: nil), 0, "the middle button is nobody's")
-        XCTAssertEqual(NavigationGestures.direction(button: nil, swipe: 1), -1)
-        XCTAssertEqual(NavigationGestures.direction(button: nil, swipe: -1), 1)
-        XCTAssertEqual(NavigationGestures.direction(button: nil, swipe: 0), 0)
+    func testTheSideButtonsGoBackAndForward() {
+        XCTAssertEqual(NavigationGestures.direction(button: 3), -1)
+        XCTAssertEqual(NavigationGestures.direction(button: 4), 1)
+        XCTAssertEqual(NavigationGestures.direction(button: 2), 0, "the middle button is nobody's")
     }
 }

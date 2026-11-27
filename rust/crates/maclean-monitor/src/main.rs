@@ -1,6 +1,8 @@
 use maclean_core::monitor_engine::MonitorEngine;
 use maclean_core::monitor_protocol;
+use maclean_core::monitor_xpc;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 fn main() {
@@ -12,11 +14,25 @@ fn main() {
 USAGE
   maclean-monitor [--foreground] [--corpus <path|url>] [--watch <dir>]...
                   [--state-dir <dir>]
+  maclean-monitor --probe [status|alerts|start|stop|scan|clearAlerts]
 
 Without --foreground it registers the XPC Mach service
-{}; launchd must start it.",
+{}; launchd must start it. --probe asks a running agent and prints its answer.",
             monitor_protocol::MACH_SERVICE_NAME
         );
+        return;
+    }
+
+    if let Some(index) = arguments.iter().position(|argument| argument == "--probe") {
+        let command = arguments.get(index + 1).cloned().unwrap_or_else(|| "status".to_string());
+        let request = serde_json::json!({ "command": command });
+        match monitor_xpc::probe(&request) {
+            Ok(answer) => println!("{}", answer),
+            Err(error) => {
+                eprintln!("maclean-monitor: {}", error);
+                std::process::exit(1);
+            }
+        }
         return;
     }
 
@@ -55,18 +71,40 @@ Without --foreground it registers the XPC Mach service
     }
 
     let engine = MonitorEngine::new(corpus_source, watch_paths, state_directory);
-    if !foreground {
-        eprintln!(
-            "maclean-monitor: the XPC service is unavailable in this build; watching in the foreground"
-        );
+
+    if foreground {
+        match engine.start() {
+            Ok(message) => eprintln!("{}", message),
+            Err(message) => eprintln!("{}", message),
+        }
+        loop {
+            std::thread::sleep(Duration::from_secs(3600));
+        }
     }
-    match engine.start() {
-        Ok(message) => eprintln!("{}", message),
-        Err(message) => eprintln!("{}", message),
+
+    // launchd starts the agent; it owns the Mach service and answers the app.
+    resume_if_enabled(&engine);
+    monitor_xpc::serve(engine);
+}
+
+/// If the user left monitoring on, pick it up again. A corpus download that is
+/// still in flight is retried, as the agent may start before the network is up.
+fn resume_if_enabled(engine: &Arc<MonitorEngine>) {
+    if !engine.was_enabled() {
+        return;
     }
-    loop {
-        std::thread::sleep(Duration::from_secs(3600));
-    }
+    let engine = Arc::clone(engine);
+    std::thread::spawn(move || {
+        for _ in 0..20 {
+            match engine.start() {
+                Ok(_) => return,
+                Err(error) if error.starts_with("Could not load corpus") => {
+                    std::thread::sleep(Duration::from_secs(30));
+                }
+                Err(_) => return,
+            }
+        }
+    });
 }
 
 fn expand_tilde(path: &str) -> PathBuf {

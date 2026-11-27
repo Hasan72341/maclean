@@ -14,6 +14,28 @@ struct RootShell: View {
     @ObservedObject private var rescue = RemovalRescue.shared
     @ObservedObject private var scale = InterfaceScale.shared
     @ObservedObject private var sidebar = SidebarState.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openWindow) private var openWindow
+
+    /// Screens enter with a short rise and fade rather than a full-width
+    /// slide: moving the whole screen dragged its Metal surfaces along and
+    /// made navigation feel heavy. Only opacity and translation animate, so
+    /// the transition stays on the GPU and the layout is left alone.
+    private var routeTransition: AnyTransition {
+        guard !reduceMotion else { return .opacity }
+        return .asymmetric(
+            insertion: .opacity.combined(with: .offset(y: 6)),
+            removal: .opacity
+        )
+    }
+
+    private var routeAnimation: Animation {
+        reduceMotion ? .easeOut(duration: 0.1) : .spring(response: 0.24, dampingFraction: 0.92)
+    }
+
+    private var sectionAnimation: Animation {
+        reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.16)
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -45,10 +67,7 @@ struct RootShell: View {
                         // must not share one's state.
                         RouteView(route: top)
                             .id(nav.path)
-                            .transition(.asymmetric(
-                                insertion: .move(edge: .trailing).combined(with: .opacity),
-                                removal: .opacity
-                            ))
+                            .transition(routeTransition)
                     } else {
                         SectionRootView(section: nav.section)
                             .id(nav.section)
@@ -57,8 +76,8 @@ struct RootShell: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .bottom) { SelectionDockView() }
-                .animation(.easeOut(duration: 0.18), value: nav.path)
-                .animation(.easeOut(duration: 0.15), value: nav.section)
+                .animation(routeAnimation, value: nav.path)
+                .animation(sectionAnimation, value: nav.section)
                 LiveStatusStrip()
             }
             .sheet(isPresented: $rescue.isPresented) { RemovalRescueSheet() }
@@ -84,6 +103,7 @@ struct RootShell: View {
                 .opacity(0)
         }
         .onAppear {
+            WindowOpener.action = openWindow
             NavigationGestures.install()
             monitor.start()
             if !smoke { SmokeTest.runIfRequested() }
@@ -97,6 +117,8 @@ private struct ShellSidebar: View {
     @Environment(\.sidebarWidth) private var width
     @Environment(\.windowWidth) private var windowWidth
     @ObservedObject private var sidebar = SidebarState.shared
+    /// The selected section's pill, sliding from one row to the next.
+    @Namespace private var sectionSelection
 
     private var groups: [(String, [AppSection])] {
         var result: [(String, [AppSection])] = []
@@ -180,7 +202,13 @@ private struct ShellSidebar: View {
                                     .font(.system(size: 15, weight: .medium))
                                     .foregroundStyle(selected ? Theme.accent : Theme.muted)
                                     .frame(width: 40, height: 34)
-                                    .background(RoundedRectangle(cornerRadius: 8).fill(selected ? Theme.accent.opacity(0.14) : .clear))
+                                    .background {
+                                        if selected {
+                                            RoundedRectangle(cornerRadius: 8)
+                                                .fill(Theme.accent.opacity(0.14))
+                                                .matchedGeometryEffect(id: "rail-selection", in: sectionSelection)
+                                        }
+                                    }
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -190,6 +218,7 @@ private struct ShellSidebar: View {
                     }
                 }
                 .frame(maxWidth: .infinity)
+                .animation(.spring(response: 0.32, dampingFraction: 0.86), value: nav.section)
             }
             .scrollIndicators(.hidden)
             .padding(.bottom, 10)
@@ -230,7 +259,8 @@ private struct ShellSidebar: View {
                                 ShellSidebarRow(
                                     section: section,
                                     selected: selected,
-                                    atRoot: !selected || nav.path.isEmpty
+                                    atRoot: !selected || nav.path.isEmpty,
+                                    namespace: sectionSelection
                                 ) {
                                     if selected {
                                         nav.popToRoot()
@@ -251,7 +281,7 @@ private struct ShellSidebar: View {
                     }
                 }
                 .padding(.vertical, 6)
-                .animation(.easeOut(duration: 0.15), value: nav.section)
+                .animation(.spring(response: 0.32, dampingFraction: 0.86), value: nav.section)
             }
             .scrollIndicators(.hidden)
 
@@ -269,6 +299,7 @@ private struct ShellSidebarRow: View {
     let selected: Bool
     /// The section's first screen is showing, not a page under it.
     let atRoot: Bool
+    let namespace: Namespace.ID
     let action: () -> Void
     @State private var hovering = false
 
@@ -286,11 +317,17 @@ private struct ShellSidebarRow: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 7)
-                    // Fainter while a page under it is the one showing.
-                    .fill(selected ? Theme.accent.opacity(atRoot ? 0.12 : (hovering ? 0.09 : 0.05)) : (hovering ? Theme.line.opacity(0.5) : .clear))
-            )
+            .background {
+                // The chosen row is one pill that slides between sections;
+                // while a page under it shows, it is quieter.
+                if selected {
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(Theme.accent.opacity(atRoot ? 0.12 : (hovering ? 0.09 : 0.05)))
+                        .matchedGeometryEffect(id: "section-selection", in: namespace)
+                } else if hovering {
+                    RoundedRectangle(cornerRadius: 7).fill(Theme.line.opacity(0.5))
+                }
+            }
             .padding(.horizontal, 8)
             .contentShape(Rectangle())
         }
@@ -336,26 +373,23 @@ private struct ShellSidebarPage: View {
     }
 }
 
-/// Back and forward from the mouse and the trackpad: the side buttons of a
-/// mouse, and a swipe with three fingers where that is switched on.
+/// Back and forward from a mouse's side buttons. Trackpad swipes are not
+/// intercepted: the system gesture fought the app's own transition and felt
+/// laggy. The buttons, ⌘[ / ⌘], and the trail remain.
 @MainActor
 enum NavigationGestures {
     private static var monitor: Any?
 
-    /// Which way an event goes: -1 back, 1 forward, 0 neither.
-    nonisolated static func direction(button: Int?, swipe: CGFloat?) -> Int {
-        if let button { return button == 3 ? -1 : (button == 4 ? 1 : 0) }
-        if let swipe { return swipe > 0 ? -1 : (swipe < 0 ? 1 : 0) }
-        return 0
+    /// Which way a mouse button goes: -1 back, 1 forward, 0 neither.
+    nonisolated static func direction(button: Int) -> Int {
+        button == 3 ? -1 : (button == 4 ? 1 : 0)
     }
 
     static func install() {
         guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.otherMouseDown, .swipe]) { event in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.otherMouseDown]) { event in
             let inMain = event.window?.identifier?.rawValue.hasPrefix("main") == true
-            let way = event.type == .swipe
-                ? direction(button: nil, swipe: event.deltaX)
-                : direction(button: event.buttonNumber, swipe: nil)
+            let way = direction(button: event.buttonNumber)
             guard inMain, way != 0 else { return event }
             MainActor.assumeIsolated {
                 if way < 0 { Navigator.shared.back() } else { Navigator.shared.forward() }
@@ -447,24 +481,32 @@ final class ToastCenter: ObservableObject {
 
 private struct ToastOverlay: View {
     @ObservedObject private var toasts = ToastCenter.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if let toast = toasts.current {
-            HStack(spacing: 8) {
-                Image(systemName: toast.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                    .foregroundStyle(toast.isError ? Theme.danger : Theme.success)
-                Text(toast.text)
-                    .font(Type.text(12, weight: .medium))
-                    .foregroundStyle(Theme.ink)
-                    .lineLimit(2)
+        ZStack(alignment: .top) {
+            if let toast = toasts.current {
+                HStack(spacing: 8) {
+                    Image(systemName: toast.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .foregroundStyle(toast.isError ? Theme.danger : Theme.success)
+                    Text(toast.text)
+                        .font(Type.text(12, weight: .medium))
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(2)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(RoundedRectangle(cornerRadius: 9).fill(Theme.canvas).shadow(color: .black.opacity(0.15), radius: 10, y: 3))
+                .overlay(RoundedRectangle(cornerRadius: 9).stroke(Theme.line))
+                .padding(.top, 14)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .onTapGesture { toasts.current = nil }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(RoundedRectangle(cornerRadius: 9).fill(Theme.canvas).shadow(color: .black.opacity(0.15), radius: 10, y: 3))
-            .overlay(RoundedRectangle(cornerRadius: 9).stroke(Theme.line))
-            .padding(.top, 14)
-            .transition(.move(edge: .top).combined(with: .opacity))
-            .onTapGesture { toasts.current = nil }
         }
+        // The toast used to appear and vanish with the data change, unanimated.
+        .animation(
+            reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.32, dampingFraction: 0.86),
+            value: toasts.current
+        )
     }
 }

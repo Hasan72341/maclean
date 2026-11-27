@@ -209,9 +209,9 @@ struct RemovalRescueSheet: View {
         switch rescue.stage {
         case .offer:
             let e = rescue.elevatable.count
-            return "\(rescue.title). \(e) of them can be retried with administrator rights: macOS will ask for your password, and the items go to your Trash."
+            return "\(rescue.title). \(e) of them can be retried with administrator rights: macOS asks for your password once per session, and the items go to your Trash."
         case .running:
-            return "Enter your password in the macOS prompt."
+            return "Authorizing as administrator…"
         case .done:
             if rescue.items.isEmpty { return "\(rescue.removedByAdmin.count) item(s) were moved to the Trash with administrator rights." }
             return "Here are the exact paths, so you can remove them yourself in Finder or Terminal."

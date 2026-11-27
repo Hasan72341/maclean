@@ -259,7 +259,7 @@ struct SettingsAboutScreen: View {
             Card("Details") {
                 VStack(spacing: 0) {
                     KeyValueRow(key: "App version", value: SettingsStore.appVersion, mono: true)
-                    KeyValueRow(key: "Engine", value: "MacLeanCore", mono: true)
+                    KeyValueRow(key: "Engine", value: "maclean (Rust)", mono: true)
                     KeyValueRow(key: "macOS", value: ProcessInfo.processInfo.operatingSystemVersionString, mono: true)
                     KeyValueRow(key: "Bundle", value: Format.abbreviated(Bundle.main.bundlePath), mono: true)
                 }
@@ -331,6 +331,10 @@ struct SettingsFullDiskAccessScreen: View {
 
 struct SettingsPermissionsGuideScreen: View {
     @ObservedObject private var store = SettingsStore.shared
+    @State private var touchIDSupported: Bool?
+    @State private var touchIDEnabled = false
+    @State private var touchIDBusy = false
+    @State private var touchIDMessage: String?
 
     private struct Item: Identifiable {
         let id: String
@@ -345,7 +349,7 @@ struct SettingsPermissionsGuideScreen: View {
         Item(id: "automation", icon: "applescript", title: "Automation", unlocks: "Quitting running apps before uninstall and asking Finder to empty the Trash.", pane: "Privacy_Automation"),
         Item(id: "files", icon: "folder", title: "Files and Folders", unlocks: "Scanning Desktop, Documents, Downloads and removable volumes for large and duplicate files.", pane: "Privacy_FilesAndFolders"),
         Item(id: "photos", icon: "photo", title: "Photos", unlocks: "Measuring the Photos library and its caches.", pane: "Privacy_Photos"),
-        Item(id: "admin", icon: "key", title: "Administrator password", unlocks: "System-wide caches and logs, installing the command-line link, flushing DNS and other maintenance tasks. Asked per operation, never stored.", pane: ""),
+        Item(id: "admin", icon: "key", title: "Administrator password", unlocks: "System-wide caches and logs, installing the command-line link, flushing DNS and other maintenance tasks. Asked once per app session, then reused; Touch ID can replace it. Never stored.", pane: ""),
     ]
 
     var body: some View {
@@ -354,6 +358,8 @@ struct SettingsPermissionsGuideScreen: View {
                 StatTile(label: "Permissions", value: Format.count(items.count), icon: "checklist")
                 StatTile(label: "Full Disk Access", value: store.fullDiskAccessGranted == true ? "Granted" : store.fullDiskAccessGranted == false ? "Missing" : "Unknown",
                          tint: store.fullDiskAccessGranted == true ? Theme.success : Theme.warning, icon: "lock.shield")
+                StatTile(label: "Touch ID", value: touchIDSupported == nil ? "…" : (touchIDSupported == true ? (touchIDEnabled ? "Enabled" : "Off") : "Unavailable"),
+                         tint: touchIDEnabled ? Theme.success : Theme.muted, icon: "touchid")
             }
             ForEach(items) { item in
                 Card {
@@ -374,9 +380,59 @@ struct SettingsPermissionsGuideScreen: View {
                     }
                 }
             }
+            Card {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "touchid").font(.system(size: 17)).foregroundStyle(Theme.accent)
+                        .frame(width: 32, height: 32)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.accent.opacity(0.12)))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Touch ID for administrator actions").font(Type.text(14, weight: .semibold)).foregroundStyle(Theme.ink)
+                        Text("Use the fingerprint sensor instead of typing the administrator password. Turning it on asks for the password once; after that macOS asks for Touch ID, and the fingerprint replaces the password.")
+                            .font(Type.text(12)).foregroundStyle(Theme.muted)
+                        if let touchIDMessage {
+                            Text(touchIDMessage).font(Type.text(11)).foregroundStyle(Theme.muted)
+                        }
+                    }
+                    Spacer()
+                    if touchIDSupported == true {
+                        Button(touchIDBusy ? "Working…" : (touchIDEnabled ? "Turn Off" : "Turn On")) {
+                            Task { await setTouchID(!touchIDEnabled) }
+                        }
+                        .disabled(touchIDBusy)
+                    } else if touchIDSupported == false {
+                        Text("No Touch ID sensor").font(Type.text(11)).foregroundStyle(Theme.faint)
+                    }
+                }
+            }
             NavRow(icon: "lock.shield", title: "Check Full Disk Access", route: .settings(.fullDiskAccess))
         }
-        .onAppear { store.loadAccessIfNeeded() }
+        .onAppear {
+            store.loadAccessIfNeeded()
+            touchIDEnabled = TouchIDAdmin.enabled
+        }
+        .task { await loadTouchID() }
+    }
+
+    private func loadTouchID() async {
+        let supported = await Task.detached(priority: .utility) { TouchIDAdmin.supported }.value
+        touchIDSupported = supported
+        touchIDEnabled = TouchIDAdmin.enabled
+    }
+
+    private func setTouchID(_ enable: Bool) async {
+        touchIDBusy = true
+        touchIDMessage = nil
+        let result = await TouchIDAdmin.set(enable)
+        touchIDEnabled = TouchIDAdmin.enabled
+        touchIDBusy = false
+        if result.status == 0 {
+            touchIDMessage = touchIDEnabled
+                ? "Touch ID is on. Administrator actions ask for your fingerprint."
+                : "Touch ID is off. Administrator actions use the administrator password."
+        } else {
+            let detail = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            touchIDMessage = detail.isEmpty ? "Touch ID could not be changed." : detail
+        }
     }
 }
 
@@ -401,15 +457,15 @@ struct InterfaceSizeCard: View {
                 HStack {
                     Text("Sidebar").font(Type.text(12)).foregroundStyle(Theme.ink)
                     Spacer()
-                    Picker("", selection: Binding(
-                        get: { sidebar.userCollapsed.map { $0 ? 2 : 1 } ?? 0 },
-                        set: { sidebar.userCollapsed = $0 == 0 ? nil : ($0 == 2) }
-                    )) {
-                        Text("Automatic").tag(0)
-                        Text("Full").tag(1)
-                        Text("Icons only").tag(2)
-                    }
-                    .pickerStyle(.segmented).labelsHidden().flexibleWidth(300)
+                    EditorialSegmented(
+                        options: [0, 1, 2],
+                        title: { $0 == 0 ? "Automatic" : ($0 == 1 ? "Full" : "Icons only") },
+                        selection: Binding(
+                            get: { sidebar.userCollapsed.map { $0 ? 2 : 1 } ?? 0 },
+                            set: { sidebar.userCollapsed = $0 == 0 ? nil : ($0 == 2) }
+                        )
+                    )
+                    .flexibleWidth(300)
                 }
                 Text("Automatic shows icons only when the window is narrow (⌃⌘S toggles).")
                     .font(Type.text(11)).foregroundStyle(Theme.muted)

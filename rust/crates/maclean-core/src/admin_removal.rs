@@ -211,8 +211,10 @@ fn unique_work_directory() -> PathBuf {
     std::env::temp_dir().join(format!("maclean-admin-{}-{}", std::process::id(), nanos))
 }
 
-/// Runs the removal behind the macOS administrator password prompt.
-pub fn run(paths: &[String], elevated: bool, home: &str) -> Outcome {
+/// Runs the removal, as the user or behind the macOS administrator prompt.
+/// `owner` is the invoking user's `uid:gid`, so an already-root engine still
+/// moves items into that user's Trash and hands them back owned by them.
+pub fn run(paths: &[String], elevated: bool, home: &str, owner: &str) -> Outcome {
     let work = unique_work_directory();
     if fs::create_dir_all(&work).is_err() {
         return Outcome {
@@ -245,9 +247,7 @@ pub fn run(paths: &[String], elevated: bool, home: &str) -> Outcome {
     }
 
     let trash = format!("{}/.Trash", home);
-    let owner = format!("{}:{}", unsafe { libc::getuid() }, unsafe {
-        libc::getgid()
-    });
+    let owner = owner.to_string();
     let command = [
         "/bin/bash".to_string(),
         script_url.to_string_lossy().into_owned(),

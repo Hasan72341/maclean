@@ -33,11 +33,18 @@ final class QuickOpen: ObservableObject {
         return (recents + sections, recents.count)
     }
 
+    /// A short spring, or a plain fade when the system asks for less motion.
+    static var animation: Animation {
+        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            ? .easeOut(duration: 0.1)
+            : .spring(response: 0.28, dampingFraction: 0.9)
+    }
+
     func open(with text: String = "") {
         query = text
         refresh()
         guard !isOpen else { return }
-        withAnimation(.easeOut(duration: 0.12)) { isOpen = true }
+        withAnimation(Self.animation) { isOpen = true }
         // The text field has the keyboard, and would use these keys itself.
         keys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let code = event.keyCode
@@ -48,7 +55,7 @@ final class QuickOpen: ObservableObject {
 
     func close() {
         guard isOpen else { return }
-        withAnimation(.easeOut(duration: 0.1)) { isOpen = false }
+        withAnimation(Self.animation) { isOpen = false }
         if let keys { NSEvent.removeMonitor(keys) }
         keys = nil
     }
@@ -106,17 +113,24 @@ struct QuickOpenOverlay: View {
     private static let headerHeight: CGFloat = 24
 
     var body: some View {
-        if quick.isOpen {
-            ZStack(alignment: .top) {
+        ZStack(alignment: .top) {
+            if quick.isOpen {
+                // The dimming fades; the panel itself lifts in, so the eye
+                // follows the place it will type rather than the whole window.
                 Color.black.opacity(0.32)
                     .contentShape(Rectangle())
                     .onTapGesture { quick.close() }
+                    .transition(.opacity)
                 panel
                     .frame(maxWidth: 560)
                     .padding(.horizontal, 40)
                     .padding(.top, 76)
+                    .transition(
+                        .opacity
+                            .combined(with: .scale(scale: 0.98, anchor: .top))
+                            .combined(with: .offset(y: -8))
+                    )
             }
-            .transition(.opacity)
         }
     }
 

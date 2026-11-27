@@ -182,20 +182,12 @@ final class MenuBarTests: XCTestCase {
         XCTAssertFalse(LiveSurfaceView.shows(windowVisible: false, miniaturized: true))
     }
 
-    func testOnlyAWindowThatIsClosedOrHiddenGivesItsPicturesBack() {
-        XCTAssertFalse(LiveSurfaceView.keepsPictures(windowVisible: false, miniaturized: false), "closed, or its app hidden")
-        XCTAssertTrue(LiveSurfaceView.keepsPictures(windowVisible: false, miniaturized: true), "it animates back with what it held")
-        XCTAssertTrue(LiveSurfaceView.keepsPictures(windowVisible: true, miniaturized: false))
-        XCTAssertGreaterThan(LiveSurfaceView.releaseSeconds, 0, "a window closed and opened again at once keeps its layer")
-    }
-
     func testASurfaceBackInAShowingWindowOwesAFrameUntilItHasOne() {
         XCTAssertFalse(LiveSurfaceView.owesFrame(stale: false, layerHidden: false, holdsPictures: true), "drawn and up to date")
         XCTAssertTrue(LiveSurfaceView.owesFrame(stale: true, layerHidden: false, holdsPictures: true), "a sample came while it was away")
         XCTAssertTrue(LiveSurfaceView.owesFrame(stale: false, layerHidden: true, holdsPictures: true))
-        XCTAssertTrue(LiveSurfaceView.owesFrame(stale: false, layerHidden: false, holdsPictures: false), "its pictures were given back, or a frame was refused")
+        XCTAssertTrue(LiveSurfaceView.owesFrame(stale: false, layerHidden: false, holdsPictures: false), "a frame was refused")
         XCTAssertGreaterThan(LiveSurfaceView.secondLookSeconds, 0)
-        XCTAssertLessThan(LiveSurfaceView.secondLookSeconds, LiveSurfaceView.releaseSeconds, "looked at again before it could be let go")
         XCTAssertGreaterThan(LiveSurfaceView.retries, 0)
     }
 }

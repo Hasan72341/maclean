@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import MacLeanCore
 import ServiceManagement
 import SwiftUI
@@ -125,16 +126,101 @@ enum MenuBarIcon {
     }()
 }
 
-/// Text shown next to the menu bar icon.
 /// Keeps SwiftUI's openWindow action reachable from AppKit callbacks
 /// (notification clicks) when no window exists.
 @MainActor enum WindowOpener {
     static var action: OpenWindowAction?
 }
 
+/// Owns the menu bar item and the panel's popover. The panel lives in the
+/// app's own `NSPopover`, so macOS's `MenuBarAgent` only draws the small status
+/// button instead of compositing the whole live panel.
+@MainActor
+final class MenuBarController: NSObject, NSPopoverDelegate {
+    static let shared = MenuBarController()
+    private var statusItem: NSStatusItem?
+    private var popover: NSPopover?
+    private var panel: NSHostingController<MenuBarPanel>?
+    private var watches: Set<AnyCancellable> = []
+
+    func start() {
+        guard statusItem == nil else { return }
+        let readout = MenuBarReadout.shared.attached()
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.target = self
+        item.button?.action = #selector(togglePanel)
+        item.button?.sendAction(on: [.leftMouseUp])
+        item.button?.toolTip = "MacLean"
+        item.isVisible = MenuBarSettings.shared.showInMenuBar
+        statusItem = item
+
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = false
+        popover.delegate = self
+        self.popover = popover
+
+        readout.$shown
+            .sink { [weak self] shown in MainActor.assumeIsolated { self?.apply(shown) } }
+            .store(in: &watches)
+        MenuBarSettings.shared.$showInMenuBar
+            .sink { [weak self] show in MainActor.assumeIsolated { self?.statusItem?.isVisible = show } }
+            .store(in: &watches)
+        apply(readout.shown)
+    }
+
+    func closePanel() {
+        popover?.performClose(nil)
+    }
+
+    @objc private func togglePanel() {
+        guard let button = statusItem?.button, let popover else { return }
+        if popover.isShown {
+            popover.performClose(nil)
+            return
+        }
+        let controller = NSHostingController(rootView: MenuBarPanel())
+        controller.view.layoutSubtreeIfNeeded()
+        let fitting = controller.view.fittingSize
+        let height = fitting.height > 1 ? fitting.height : 520
+        popover.contentViewController = controller
+        popover.contentSize = NSSize(width: 360, height: max(280, min(height, 760)))
+        panel = controller
+        NSApp.activate(ignoringOtherApps: true)
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        popover?.contentViewController = nil
+        panel = nil
+    }
+
+    private func apply(_ shown: MenuBarReadout.Shown) {
+        guard let button = statusItem?.button else { return }
+        if shown.alerts > 0 {
+            let image = NSImage(
+                systemSymbolName: "exclamationmark.shield.fill",
+                accessibilityDescription: "MacLean alert"
+            )
+            image?.isTemplate = true
+            button.image = image
+        } else {
+            button.image = MenuBarIcon.image
+        }
+        var parts: [String] = []
+        if shown.alerts > 0 { parts.append("\(shown.alerts)") }
+        if !shown.text.isEmpty { parts.append(shown.text) }
+        if shown.updateAvailable { parts.append("↓") }
+        button.title = parts.joined(separator: " ")
+        button.imagePosition = .imageLeading
+        button.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        button.setAccessibilityLabel("MacLean")
+    }
+}
+
+/// The status item's look, used by the Settings preview. The live item itself
+/// is an AppKit button drawn by `MenuBarController`.
 struct MenuBarLabel: View {
-    @Environment(\.openWindow) private var openWindow
-    // The one thing the item observes: see `MenuBarReadout` for why.
     @ObservedObject var readout = MenuBarReadout.shared.attached()
 
     var body: some View {
@@ -153,53 +239,43 @@ struct MenuBarLabel: View {
             }
             if shown.updateAvailable { Image(systemName: "arrow.down.circle.fill") }
         }
-        .onAppear { WindowOpener.action = openWindow }
     }
 }
 
 /// The popover shown from the menu bar.
-///
-/// What changes with a sample (the numbers, the graphs) is drawn in live
-/// slots by the panel's own surface; the view is worked out again only when
-/// something else about it changes.
 struct MenuBarPanel: View {
     @ObservedObject private var updater = Updater.shared
-    // Whether there is a battery, and what state it is in.
-    @ObservedObject private var shape = LiveShape.shared
     @ObservedObject private var cleanup = CleanupStore.shared
     @ObservedObject private var store = MonitorStore.shared
     @ObservedObject private var protection = ProtectionStore.shared.monitor
     @ObservedObject private var settings = MenuBarSettings.shared
-    @Environment(\.openWindow) private var openWindow
-    @State private var showSettings = false
+    @State private var snapshot = SystemMonitor.shared.latest
     @State private var busy: String?
     @State private var note: String?
 
     var body: some View {
-        LiveSurface {
-            VStack(alignment: .leading, spacing: 10) {
-                header
-                if updater.updateAvailable || updater.phase.busy { updateRow }
-                if settings.panelSections.contains(.protection) { protectionCard }
-                if settings.panelSections.contains(.metrics) { metrics }
-                if settings.panelSections.contains(.battery), shape.facts.hasBattery { batteryRow }
-                if settings.panelSections.contains(.actions) { actions }
-                if settings.panelSections.contains(.apps) {
-                    MenuBarBusiestApps(
-                        showAll: { open(.dashboard, .monitor(.processList)) },
-                        show: { open(.dashboard, .monitor(.processDetail(Int($0)))) }
-                    )
-                }
-                if let note {
-                    Text(note).font(Type.text(11)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-                }
-                if showSettings { settingsCard }
-                footer
+        VStack(alignment: .leading, spacing: 10) {
+            header
+            if updater.updateAvailable || updater.phase.busy { updateRow }
+            if settings.panelSections.contains(.protection) { protectionCard }
+            if settings.panelSections.contains(.metrics) { metrics }
+            if settings.panelSections.contains(.battery), snapshot.battery != nil { batteryRow }
+            if settings.panelSections.contains(.actions) { actions }
+            if settings.panelSections.contains(.apps) {
+                MenuBarBusiestApps(
+                    showAll: { open(.dashboard, .monitor(.processList)) },
+                    show: { open(.dashboard, .monitor(.processDetail(Int($0)))) }
+                )
             }
-            .padding(14)
-            .frame(width: 360)
+            if let note {
+                Text(note).font(Type.text(11)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            footer
         }
+        .padding(14)
+        .frame(width: 360)
         .background(Theme.paper)
+        .onReceive(SystemMonitor.shared.snapshotUpdates) { snapshot = $0 }
         .task {
             // Keep protection status fresh while the panel is open.
             while !Task.isCancelled {
@@ -210,6 +286,7 @@ struct MenuBarPanel: View {
         }
         .onAppear {
             SystemMonitor.shared.start()
+            snapshot = SystemMonitor.shared.latest
             Task { await store.loadTrash(force: true) }
         }
     }
@@ -224,10 +301,9 @@ struct MenuBarPanel: View {
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 0) {
-                LiveText(
-                    .mono(16, weight: .semibold), color: { Self.health($0.s.healthScore) },
-                    width: .like("100"), align: .trailing, label: "Health"
-                ) { "\($0.s.healthScore)" }
+                Text("\(snapshot.healthScore)")
+                    .font(Type.mono(16, weight: .semibold))
+                    .foregroundStyle(Self.health(snapshot.healthScore))
                 Text("HEALTH").font(Type.mono(8)).tracking(0.8).foregroundStyle(Theme.faint)
             }
             .contentShape(Rectangle())
@@ -239,24 +315,24 @@ struct MenuBarPanel: View {
     private var metrics: some View {
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
             tile(
-                "CPU", value: { Self.percent($0.s.cpu.total) },
-                detail: { "load \(String(format: "%.2f", $0.s.loadAverage.first ?? 0))" },
-                tint: { Self.tint($0.s.cpu.total) }, history: { $0.monitor.cpuHistory }, max: 1
+                "CPU", value: Self.percent(snapshot.cpu.total),
+                detail: "load \(String(format: "%.2f", snapshot.loadAverage.first ?? 0))",
+                tint: Self.tint(snapshot.cpu.total), history: SystemMonitor.shared.cpuHistory, max: 1
             ) { open(.dashboard, .monitor(.topCPU)) }
             tile(
-                "Memory", value: { Format.bytes($0.s.memory.used) },
-                detail: { "\($0.s.memory.pressureTitle) · of \(Format.bytes($0.s.memory.total))" },
-                tint: { Self.tint($0.s.memory.usedFraction) }, history: { $0.monitor.memoryHistory }, max: 1
+                "Memory", value: Format.bytes(snapshot.memory.used),
+                detail: "\(snapshot.memory.pressureTitle) · of \(Format.bytes(snapshot.memory.total))",
+                tint: Self.tint(snapshot.memory.usedFraction), history: SystemMonitor.shared.memoryHistory, max: 1
             ) { open(.dashboard, .monitor(.memoryOverview)) }
             tile(
-                "Disk free", value: { Format.bytes(Self.free($0.s)) },
-                detail: { "\(Self.percent($0.s.disk.usedFraction)) used of \(Format.bytes($0.s.disk.total))" },
-                tint: { Self.tint($0.s.disk.usedFraction) }, history: { $0.monitor.diskWriteHistory }, max: nil
+                "Disk free", value: Format.bytes(Self.free(snapshot)),
+                detail: "\(Self.percent(snapshot.disk.usedFraction)) used of \(Format.bytes(snapshot.disk.total))",
+                tint: Self.tint(snapshot.disk.usedFraction), history: SystemMonitor.shared.diskWriteHistory, max: nil
             ) { open(.space, nil) }
             tile(
-                "Network", value: { "↓ \(Format.rate($0.s.network.rxPerSec))" },
-                detail: { "↑ \(Format.rate($0.s.network.txPerSec))" },
-                tint: { _ in Theme.info }, history: { $0.monitor.netRxHistory }, max: nil
+                "Network", value: "↓ \(Format.rate(snapshot.network.rxPerSec))",
+                detail: "↑ \(Format.rate(snapshot.network.txPerSec))",
+                tint: Theme.info, history: SystemMonitor.shared.netRxHistory, max: nil
             ) { open(.dashboard, .monitor(.networkOverview)) }
         }
     }
@@ -292,23 +368,20 @@ struct MenuBarPanel: View {
 
     /// The graph keeps the last minute, against `max` or, without one, its own largest value.
     private func tile(
-        _ title: String, value: @escaping LiveValue<String>, detail: @escaping LiveValue<String>,
-        tint: @escaping LiveValue<Color>, history: @escaping LiveValue<[Double]>, max: Double?,
-        action: @escaping () -> Void
+        _ title: String, value: String, detail: String, tint: Color,
+        history: [Double], max: Double?, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title.uppercased()).font(Type.mono(9)).tracking(0.8).foregroundStyle(Theme.muted)
-                LiveText(.mono(15, weight: .semibold), fit: .shrink(0.7), label: title, text: value)
-                LiveText(.text(10), color: { _ in Theme.muted }, text: detail)
-                LiveSlot(content: .draw { rect, source, canvas in
-                    let values = Array(history(source).suffix(60))
-                    canvas.plot(
-                        values, in: rect, slots: values.count, peak: max ?? (values.max() ?? 1), color: tint(source),
-                        lineWidth: 1.2, fillTop: 0.15, fillBottom: 0.15
-                    )
-                })
-                .frame(height: 22)
+                Text(value)
+                    .font(Type.mono(15, weight: .semibold))
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text(detail).font(Type.text(10)).foregroundStyle(Theme.muted).lineLimit(1)
+                MenuSparkline(values: history, peak: max, tint: tint)
+                    .frame(height: 22)
             }
             .padding(9)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -319,31 +392,18 @@ struct MenuBarPanel: View {
         .buttonStyle(.plain)
     }
 
-    private static let batteryNumeral = LiveFont.mono(12, weight: .semibold)
-
-    /// The icon and its colour change with the state of the battery, which
-    /// is seldom; the charge and what follows it are drawn live.
     private var batteryRow: some View {
-        let facts = shape.facts
-        return HStack(spacing: 8) {
-            Image(systemName: facts.charging ? "battery.100.bolt" : ["battery.0", "battery.25", "battery.75"][min(2, max(0, facts.batteryBand))])
-                .foregroundStyle(facts.batteryBand == 0 && !facts.onAC ? Theme.danger : Theme.success)
-            // One slot, so that the words follow the number wherever it ends.
-            Text("0").font(Self.batteryNumeral.font).lineLimit(1).hidden()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .overlay {
-                    LiveSlot(content: .draw(label: "Battery", spoken: { $0.s.battery.map(Self.batteryWords) ?? "" }) { rect, source, canvas in
-                        guard let battery = source.s.battery else { return }
-                        canvas.run([
-                            LivePiece("\(battery.percent)%", Self.batteryNumeral, Theme.ink, gap: 8),
-                            LivePiece(Self.batteryState(battery), .text(11), Theme.muted),
-                        ], in: rect, onBaselineOf: Self.batteryNumeral)
-                    })
-                }
-            if facts.batteryHasHealth {
-                LiveText(.mono(10), color: { _ in Theme.muted }, width: .like("health 100% · 1000 cycles"), align: .trailing) { source in
-                    guard let battery = source.s.battery, let health = battery.healthFraction else { return "" }
-                    return "health \(Int((health * 100).rounded()))%\(battery.cycleCount.map { " · \($0) cycles" } ?? "")"
+        HStack(spacing: 8) {
+            if let battery = snapshot.battery {
+                let level = battery.percent <= 10 ? 0 : (battery.percent <= 50 ? 1 : 2)
+                Image(systemName: battery.isCharging ? "battery.100.bolt" : ["battery.0", "battery.25", "battery.75"][level])
+                    .foregroundStyle(battery.percent <= 10 && !battery.onAC ? Theme.danger : Theme.success)
+                Text("\(battery.percent)%").font(Type.mono(12, weight: .semibold)).foregroundStyle(Theme.ink)
+                Text(Self.batteryState(battery)).font(Type.text(11)).foregroundStyle(Theme.muted)
+                Spacer()
+                if let health = battery.healthFraction {
+                    Text("health \(Int((health * 100).rounded()))%\(battery.cycleCount.map { " · \($0) cycles" } ?? "")")
+                        .font(Type.mono(10)).foregroundStyle(Theme.muted)
                 }
             }
         }
@@ -352,10 +412,6 @@ struct MenuBarPanel: View {
 
     private static func batteryState(_ b: BatterySample) -> String {
         b.isCharging ? "charging" : (b.onAC ? "on power" : (b.minutesRemaining.map { "\($0 / 60)h \($0 % 60)m left" } ?? "on battery"))
-    }
-
-    private static func batteryWords(_ b: BatterySample) -> String {
-        "\(b.percent)%, \(batteryState(b))"
     }
 
     private var actions: some View {
@@ -368,7 +424,7 @@ struct MenuBarPanel: View {
                 else { cleanup.scan() }
             }
             actionRow(icon: "memorychip", title: "Free up memory", detail: "",
-                      liveDetail: { "\(Format.bytes($0.s.memory.cached)) cached · \(Format.bytes($0.s.memory.swapUsed)) swap" },
+                      liveDetail: { "\(Format.bytes($0.memory.cached)) cached · \(Format.bytes($0.memory.swapUsed)) swap" },
                       button: "Free", busy: busy == "ram") {
                 busy = "ram"
                 Task {
@@ -426,7 +482,7 @@ struct MenuBarPanel: View {
     }
 
     private func actionRow(
-        icon: String, title: String, detail: String, liveDetail: LiveValue<String>? = nil,
+        icon: String, title: String, detail: String, liveDetail: ((MetricsSnapshot) -> String)? = nil,
         button: String, busy: Bool, disabled: Bool = false, action: @escaping () -> Void
     ) -> some View {
         HStack(spacing: 10) {
@@ -434,7 +490,7 @@ struct MenuBarPanel: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(Type.text(12, weight: .semibold)).foregroundStyle(Theme.ink)
                 if let liveDetail {
-                    LiveText(.mono(10), color: { _ in Theme.muted }, label: title, text: liveDetail)
+                    Text(liveDetail(snapshot)).font(Type.mono(10)).foregroundStyle(Theme.muted).lineLimit(1)
                 } else {
                     Text(detail).font(Type.mono(10)).foregroundStyle(Theme.muted).lineLimit(1)
                 }
@@ -447,31 +503,6 @@ struct MenuBarPanel: View {
             }
         }
         .padding(.vertical, 2)
-    }
-
-    private var settingsCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Toggle("Open MacLean at login", isOn: Binding(get: { settings.launchAtLogin }, set: { settings.setLaunchAtLogin($0) }))
-            if let error = settings.loginError {
-                Text(error).font(Type.text(10)).foregroundStyle(Theme.warning)
-            }
-            Toggle("Keep running when the window is closed", isOn: $settings.runInBackground)
-            Toggle("Show in Dock", isOn: $settings.showInDock)
-            Picker("Menu bar shows", selection: $settings.labelStyle) {
-                ForEach(MenuBarSettings.LabelStyle.allCases) { Text($0.rawValue).tag($0) }
-            }
-            HStack {
-                Spacer()
-                Button("All menu bar settings…") { open(.settings, .settings(.menuBar)) }
-                    .buttonStyle(.plain).font(Type.text(11, weight: .semibold)).foregroundStyle(Theme.accent)
-            }
-        }
-        .font(Type.text(11))
-        .toggleStyle(.switch)
-        .controlSize(.mini)
-        .tint(Theme.accent)
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 9).fill(Theme.canvas))
     }
 
     private var updateRow: some View {
@@ -514,8 +545,8 @@ struct MenuBarPanel: View {
         HStack {
             Button("Open MacLean") { openMain() }.buttonStyle(MenuButtonStyle(kind: .primary))
             Spacer()
-            Button { showSettings.toggle() } label: { Image(systemName: "gearshape") }
-                .buttonStyle(.plain).foregroundStyle(showSettings ? Theme.accent : Theme.muted).help("Menu bar settings")
+            Button { open(.settings, .settings(.menuBar)) } label: { Image(systemName: "gearshape") }
+                .buttonStyle(.plain).foregroundStyle(Theme.muted).help("Menu bar settings")
             Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.plain).font(Type.text(11)).foregroundStyle(Theme.muted)
                 .keyboardShortcut("q")
         }
@@ -534,7 +565,7 @@ struct MenuBarPanel: View {
     }
 
     private func openMain() {
-        WindowOpener.action = openWindow
+        MenuBarController.shared.closePanel()
         Self.showMainWindow()
     }
 
@@ -631,10 +662,44 @@ struct MenuButtonStyle: ButtonStyle {
             .font(Type.text(11, weight: .semibold))
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .foregroundStyle(kind == .secondary ? Theme.ink : Color.white)
+            .foregroundStyle(kind == .secondary ? Theme.ink : Theme.paper)
             .background(RoundedRectangle(cornerRadius: 6).fill(
                 kind == .primary ? Theme.accent : (kind == .danger ? Theme.danger : Theme.line.opacity(0.6))))
             .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
+    }
+}
+
+/// A small history line for the menu bar panel, drawn with SwiftUI instead of
+/// the live Metal surface: the panel only changes with a 2-second sample, so a
+/// second renderer and its per-frame work would be pure overhead.
+private struct MenuSparkline: View {
+    let values: [Double]
+    let peak: Double?
+    let tint: Color
+
+    var body: some View {
+        Canvas { context, size in
+            let points = Array(values.suffix(60))
+            guard points.count > 1 else { return }
+            let top = max(peak ?? (points.max() ?? 1), 0.0001)
+            var line = Path()
+            for (index, value) in points.enumerated() {
+                let x = size.width * CGFloat(index) / CGFloat(points.count - 1)
+                let y = size.height * (1 - CGFloat(min(max(value / top, 0), 1)))
+                if index == 0 {
+                    line.move(to: CGPoint(x: x, y: y))
+                } else {
+                    line.addLine(to: CGPoint(x: x, y: y))
+                }
+            }
+            var fill = line
+            fill.addLine(to: CGPoint(x: size.width, y: size.height))
+            fill.addLine(to: CGPoint(x: 0, y: size.height))
+            fill.closeSubpath()
+            context.fill(fill, with: .color(tint.opacity(0.15)))
+            context.stroke(line, with: .color(tint), lineWidth: 1.2)
+        }
+        .allowsHitTesting(false)
     }
 }
 

@@ -239,6 +239,9 @@ enum PerformanceTask: String, CaseIterable, Hashable, Sendable, Identifiable {
 
     var isAvailable: Bool { FileManager.default.isExecutableFile(atPath: executable) }
 
+    /// Tasks whose system tool exists on this macOS.
+    static var available: [PerformanceTask] { allCases.filter(\.isAvailable) }
+
     var commandLine: String {
         switch kind {
         case .flushDNS: return "dscacheutil -flushcache; killall -HUP mDNSResponder"
@@ -283,10 +286,9 @@ enum PerformanceShell {
         "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    /// Runs a shell command as root through the standard macOS password prompt.
+    /// Runs a shell command as root through the shared administrator grant.
     static func runAdmin(_ command: String, timeout: TimeInterval = 3_600) -> ProcessResult {
-        let script = "do shell script \(appleScriptQuote(command + " 2>&1")) with administrator privileges"
-        return ProcessRunner.run("/usr/bin/osascript", ["-e", script], timeout: timeout)
+        AdminRunner.run(command, timeout: timeout)
     }
 
     static func runAppleScript(_ script: String, timeout: TimeInterval = 30) -> ProcessResult {

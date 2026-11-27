@@ -118,10 +118,7 @@ final class LiveRenderer {
         guard !instances.isEmpty else { return }
         if values.isEmpty { values = [0] }
         var uniforms = Uniforms(size: SIMD2(Float(size.width), Float(size.height)), scale: Float(scale))
-        guard
-            let instanceBuffer = device.makeBuffer(bytes: instances, length: MemoryLayout<Instance>.stride * instances.count, options: .storageModeShared),
-            let valueBuffer = device.makeBuffer(bytes: values, length: MemoryLayout<Float>.stride * values.count, options: .storageModeShared)
-        else { return }
+        guard let (instanceBuffer, valueBuffer) = frameBuffers(instances: instances, values: values) else { return }
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBuffer(instanceBuffer, offset: 0, index: 0)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
@@ -130,6 +127,59 @@ final class LiveRenderer {
         encoder.setFragmentBuffer(valueBuffer, offset: 0, index: 2)
         encoder.setFragmentTexture(atlas.texture, index: 0)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: instances.count)
+    }
+
+    // MARK: Reusable frame buffers
+
+    /// A small ring of host-visible buffers so a frame still in flight is not
+    /// overwritten. Allocating and copying fresh buffers every frame made the
+    /// driver find new pages each time, which landed as a hitch whenever a
+    /// sample or a SwiftUI update drew.
+    private struct FrameBuffers {
+        var instances: MTLBuffer?
+        var instanceCapacity = 0
+        var values: MTLBuffer?
+        var valueCapacity = 0
+    }
+
+    /// More slots than surfaces that can draw in one turn of the run loop,
+    /// with room for a couple of frames still being read by the GPU.
+    private var buffers = [FrameBuffers](repeating: FrameBuffers(), count: 6)
+    private var bufferCursor = 0
+
+    private func frameBuffers(instances: [Instance], values: [Float]) -> (MTLBuffer, MTLBuffer)? {
+        let index = bufferCursor % buffers.count
+        bufferCursor &+= 1
+        var slot = buffers[index]
+
+        let instanceBytes = max(1, MemoryLayout<Instance>.stride * instances.count)
+        if slot.instances == nil || slot.instanceCapacity < instanceBytes {
+            let capacity = max(instanceBytes, slot.instanceCapacity * 2)
+            guard let buffer = device.makeBuffer(length: capacity, options: .storageModeShared) else { return nil }
+            slot.instances = buffer
+            slot.instanceCapacity = capacity
+        }
+        let valueBytes = max(1, MemoryLayout<Float>.stride * values.count)
+        if slot.values == nil || slot.valueCapacity < valueBytes {
+            let capacity = max(valueBytes, slot.valueCapacity * 2)
+            guard let buffer = device.makeBuffer(length: capacity, options: .storageModeShared) else { return nil }
+            slot.values = buffer
+            slot.valueCapacity = capacity
+        }
+        buffers[index] = slot
+
+        guard let instanceBuffer = slot.instances, let valueBuffer = slot.values else { return nil }
+        instances.withUnsafeBytes { source in
+            if let base = source.baseAddress, source.count > 0 {
+                instanceBuffer.contents().copyMemory(from: base, byteCount: source.count)
+            }
+        }
+        values.withUnsafeBytes { source in
+            if let base = source.baseAddress, source.count > 0 {
+                valueBuffer.contents().copyMemory(from: base, byteCount: source.count)
+            }
+        }
+        return (instanceBuffer, valueBuffer)
     }
 
     private func build(_ ops: [LiveOp], scale: CGFloat, color resolve: (Color) -> SIMD4<Float>) -> ([Instance], [Float]) {

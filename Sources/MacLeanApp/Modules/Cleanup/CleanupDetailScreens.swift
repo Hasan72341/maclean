@@ -232,7 +232,7 @@ struct CleanupRootScreen: View {
                     Button("Dry Run with Password…") { Task { await store.runAdmin(apply: false) } }
                         .buttonStyle(EditorialButtonStyle(kind: .secondary))
                         .disabled(store.adminRunning)
-                    ConfirmButton(title: "Clean as Administrator…", message: "macOS will ask for your password, then the engine cleans the protected locations as root. " + (store.settings.permanent ? "Permanent delete is ON." : "Items move to root's Trash."), kind: .destructive, disabled: store.adminRunning) {
+                    ConfirmButton(title: "Clean as Administrator…", message: "macOS asks for your password once per session, then the engine cleans the protected locations as root. " + (store.settings.permanent ? "Permanent delete is ON." : "Items move to root's Trash."), kind: .destructive, disabled: store.adminRunning) {
                         Task { await store.runAdmin(apply: true) }
                     }
                     if store.adminRunning { ProgressView().controlSize(.small) }

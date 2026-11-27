@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/maclean-core", "crates/maclean-cli", "crates/maclean-monitor"]
+members = ["crates/maclean-core", "crates/maclean-cli", "crates/maclean-monitor", "crates/maclean-admin"]
 resolver = "2"
 
 [workspace.package]
@@ -20,3 +20,4 @@ rusqlite = { version = "0.31", features = ["bundled"] }
 ureq = "2"
 crossterm = "0.29"
 cc = "1"
+block = "0.1"

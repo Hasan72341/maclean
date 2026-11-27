@@ -51,11 +51,11 @@ struct SettingsMenuBarScreen: View {
                         .disabled(!settings.showInDock)
                     HStack(spacing: 12) {
                         Text("Next to the icon").font(Type.text(12)).foregroundStyle(Theme.ink)
-                        Picker("", selection: $settings.labelStyle) {
-                            ForEach(MenuBarSettings.LabelStyle.allCases) { Text($0.rawValue).tag($0) }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
+                        EditorialSegmented(
+                            options: MenuBarSettings.LabelStyle.allCases,
+                            title: { $0.rawValue },
+                            selection: $settings.labelStyle
+                        )
                         .frame(maxWidth: 380)
                         Spacer()
                         HStack(spacing: 4) { MenuBarLabel() }

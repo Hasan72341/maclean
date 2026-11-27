@@ -616,10 +616,10 @@ struct MonitorProcessDetailScreen: View {
                         Text("Owned by \(shape.user ?? "another user"). Quitting needs administrator rights.")
                             .font(Type.text(11)).foregroundStyle(Theme.warning)
                         HStack(spacing: 10) {
-                            ConfirmButton(title: "Quit as Administrator", message: "macOS will ask for your password, then run: kill -15 \(pid)", kind: .secondary, disabled: store.actionBusy) {
+                            ConfirmButton(title: "Quit as Administrator", message: "macOS asks for your password once per session, then runs: kill -15 \(pid)", kind: .secondary, disabled: store.actionBusy) {
                                 Task { await store.adminSignal(pid, force: false, name: name) }
                             }
-                            ConfirmButton(title: "Force Quit as Administrator", message: "macOS will ask for your password, then run: kill -9 \(pid). Killing system daemons can destabilise macOS until they relaunch.", kind: .destructive, disabled: store.actionBusy) {
+                            ConfirmButton(title: "Force Quit as Administrator", message: "macOS asks for your password once per session, then runs: kill -9 \(pid). Killing system daemons can destabilise macOS until they relaunch.", kind: .destructive, disabled: store.actionBusy) {
                                 Task { await store.adminSignal(pid, force: true, name: name) }
                             }
                         }

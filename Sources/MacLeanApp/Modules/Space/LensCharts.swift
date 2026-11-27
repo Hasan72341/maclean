@@ -148,7 +148,9 @@ struct LensSunburst: View {
                     let found = Self.hit(point, in: geometry)?.item
                     if found !== hovered { hovered = found }
                 case .ended:
-                    hovered = nil
+                    // Kept: the pointer can leave the chart for the line under
+                    // it, where the item it was over can be selected.
+                    break
                 }
             }
             .gesture(SpatialTapGesture().onEnded { value in
@@ -306,7 +308,7 @@ struct LensBubbles: View {
                 case .active(let point):
                     let found = Self.hit(point, in: bubbles)
                     if found !== hovered { hovered = found }
-                case .ended: hovered = nil
+                case .ended: break
                 }
             }
             .gesture(SpatialTapGesture().onEnded { value in
@@ -436,7 +438,7 @@ struct LensTreemapChart: View {
                 case .active(let point):
                     let found = Self.hit(point, in: cells)
                     if found !== hovered { hovered = found }
-                case .ended: hovered = nil
+                case .ended: break
                 }
             }
             .gesture(SpatialTapGesture().onEnded { value in

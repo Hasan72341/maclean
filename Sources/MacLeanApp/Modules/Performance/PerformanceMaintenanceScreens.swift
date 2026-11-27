@@ -8,7 +8,7 @@ struct PerformanceTaskGrid: View {
 
     var body: some View {
         TileGrid(minWidth: 210) {
-            ForEach(PerformanceTask.allCases) { task in
+            ForEach(PerformanceTask.available) { task in
                 Button { nav.push(.performance(task.route)) } label: { tile(task) }
                     .buttonStyle(.plain)
             }
@@ -54,16 +54,17 @@ struct PerformanceMaintenanceScreen: View {
     @ObservedObject private var store = PerformanceStore.shared
 
     var body: some View {
-        let ran = PerformanceTask.allCases.filter { store.lastRun($0) != nil }
-        let failed = PerformanceTask.allCases.filter { (store.lastRun($0)?.status ?? 0) != 0 }
-        let running = PerformanceTask.allCases.filter { store.runs[$0]?.running == true }
+        let tasks = PerformanceTask.available
+        let ran = tasks.filter { store.lastRun($0) != nil }
+        let failed = tasks.filter { (store.lastRun($0)?.status ?? 0) != 0 }
+        let running = tasks.filter { store.runs[$0]?.running == true }
         ScreenScaffold("Maintenance", subtitle: "macOS housekeeping tasks — each runs the real system tool and shows its output") {
             NavRow(icon: "list.bullet.rectangle", title: "History", value: Format.count(store.history.count), route: .performance(.maintenanceHistory))
                 .flexibleWidth(200)
         } content: {
             TileGrid {
-                StatTile(label: "Tasks", value: "\(PerformanceTask.allCases.count)", detail: "\(PerformanceTask.allCases.filter(\.needsAdmin).count) need admin", icon: "wrench.and.screwdriver")
-                StatTile(label: "Ever run", value: "\(ran.count)", detail: "of \(PerformanceTask.allCases.count)", icon: "checkmark.circle")
+                StatTile(label: "Tasks", value: "\(tasks.count)", detail: "\(tasks.filter(\.needsAdmin).count) need admin", icon: "wrench.and.screwdriver")
+                StatTile(label: "Ever run", value: "\(ran.count)", detail: "of \(tasks.count)", icon: "checkmark.circle")
                 StatTile(label: "Last failed", value: "\(failed.count)", tint: failed.isEmpty ? Theme.success : Theme.danger, icon: "xmark.octagon")
                 StatTile(label: "Running", value: "\(running.count)", tint: running.isEmpty ? Theme.ink : Theme.accent, icon: "play.circle")
                 StatTile(label: "Total runs", value: Format.count(store.history.count),
@@ -89,7 +90,7 @@ struct PerformanceTaskScreen: View {
                 Button("Stop") { store.cancel(task) }.buttonStyle(EditorialButtonStyle(kind: .destructive))
             }
             ConfirmButton(title: running ? "Running…" : "Run",
-                          message: task.details + (task.needsAdmin ? "\n\nmacOS will ask for your administrator password." : ""),
+                          message: task.details + (task.needsAdmin ? "\n\nMacLean will ask for Touch ID, or your administrator password if Touch ID is off." : ""),
                           disabled: running || !task.isAvailable) {
                 store.run(task)
             }
@@ -99,7 +100,7 @@ struct PerformanceTaskScreen: View {
             }
             TileGrid {
                 StatTile(label: "Risk", value: task.risk, tint: task.risk == "Low" ? Theme.success : Theme.warning, icon: "exclamationmark.shield")
-                StatTile(label: "Needs admin", value: task.needsAdmin ? "Yes" : "No", detail: task.needsAdmin ? "password prompt" : "runs as you", icon: "lock")
+                StatTile(label: "Needs admin", value: task.needsAdmin ? "Yes" : "No", detail: task.needsAdmin ? "Touch ID or admin password" : "runs as you", icon: "lock")
                 StatTile(label: "Last run", value: last.map { Format.relative($0.date) } ?? "Never", detail: last.map { Format.date($0.date) }, icon: "clock")
                 StatTile(label: "Last exit", value: last.map { "\($0.status)" } ?? "—",
                          detail: last.map { "took \(PerformanceTaskScreen.elapsed($0.duration))" },
@@ -259,7 +260,7 @@ struct PerformanceHistoryScreen: View {
             }
             Picker("Task", selection: $filter) {
                 Text("All tasks").tag("all")
-                ForEach(PerformanceTask.allCases) { Text($0.title).tag($0.rawValue) }
+                ForEach(PerformanceTask.available) { Text($0.title).tag($0.rawValue) }
             }
             .flexibleWidth(280)
             if list.isEmpty {

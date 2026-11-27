@@ -8,11 +8,10 @@ import SwiftUI
 
 /// Whether the live parts are drawn with Metal or by the SwiftUI fallback.
 ///
-/// The fallback is used when there is no usable GPU, and while VoiceOver is
-/// on: what Metal draws is pixels, which a screen reader cannot read, so the
-/// fallback gives each number an accessibility value instead.
-/// `defaults write xyz.nyora.maclean maclean.liveRenderer swiftui` (or the
-/// environment variable `MACLEAN_LIVE=swiftui`) forces it.
+/// The fallback is the default: it draws inside the app's window, so it cannot
+/// paint over other apps or flicker with the Metal layer's commits. Metal is
+/// opt-in for measuring (`defaults write xyz.nyora.maclean maclean.liveRenderer
+/// metal` or `MACLEAN_LIVE=metal`). VoiceOver still forces the fallback.
 @MainActor
 final class LiveRendering: ObservableObject {
     static let shared = LiveRendering()
@@ -44,7 +43,7 @@ final class LiveRendering: ObservableObject {
         } else if Self.preference == "swiftui" {
             next = false
         } else if let renderer = LiveRenderer.shared, !renderer.failed {
-            next = Self.preference == "metal" || !NSWorkspace.shared.isVoiceOverEnabled
+            next = Self.preference == "metal"
         } else {
             next = false
         }
@@ -347,19 +346,28 @@ final class LiveSurfaceView: NSView {
     private var holdsPictures = false
     private var colors: [Color: SIMD4<Float>] = [:]
     private(set) var needsFrame = false
-    /// The next frame follows a change of layout rather than a new sample.
-    private var layoutChanged = true
     /// A frame was skipped because the view was out of sight.
     private var stale = false
     private var watches: [NSObjectProtocol] = []
     private var windowWatch: NSKeyValueObservation?
-    private var release: DispatchWorkItem?
     private var secondLook: DispatchWorkItem?
+    /// The scroll view is moving right now, gesture or momentum.
+    private var liveScrolling = false
+    /// The user still holds the gesture (start seen, end not yet).
+    private var scrollTracking = false
+    /// Set after the last bounds change; when it runs, the scroll has stopped.
+    private var scrollEndWork: DispatchWorkItem?
+    /// The next frame moves the layer. It waits for the GPU so the move and
+    /// the picture land together: moved alone, the old picture would be seen
+    /// at the new place for a frame.
+    private var needsSynchronousFrame = false
     /// Frames in a row that the layer had no drawable for.
     private var refusals = 0
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = true
         canvas.isHidden = true
         addSubview(canvas)
     }
@@ -372,11 +380,9 @@ final class LiveSurfaceView: NSView {
     /// Clicks go to the SwiftUI buttons underneath.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    /// Asks for a frame at the end of this turn of the run loop. `layout`
-    /// says the slots moved or changed size, as opposed to new numbers.
-    func setNeedsFrame(layout: Bool = true) {
+    /// Asks for a frame at the end of this turn of the run loop.
+    func setNeedsFrame() {
         needsFrame = true
-        if layout { layoutChanged = true }
         LiveHub.shared.frameWanted()
     }
 
@@ -395,17 +401,6 @@ final class LiveSurfaceView: NSView {
         return visible.isNull ? .zero : visible
     }
 
-    /// Whether a window that is not showing still needs the pictures its
-    /// layers hold. A minimised one does: it comes back in an animation, with
-    /// whatever it held when it left.
-    nonisolated static func keepsPictures(windowVisible: Bool, miniaturized: Bool) -> Bool {
-        windowVisible || miniaturized
-    }
-
-    /// How long a window has to stay away before its pictures are given
-    /// back, so that one closed and opened again at once keeps its layer.
-    nonisolated static let releaseSeconds: TimeInterval = 2
-
     /// How long after a window comes back its surfaces are looked at again.
     /// The first frame is asked for while the window is still being put
     /// back (the app still calls itself hidden), and with no sample on its
@@ -422,11 +417,21 @@ final class LiveSurfaceView: NSView {
         stale || layerHidden || !holdsPictures
     }
 
+    /// The layer is allowed to reach beyond the part in sight so scrolling
+    /// does not need a new frame. It must never reach beyond the app's own
+    /// window: the window content view has to clip its sublayers, otherwise
+    /// the margin is drawn over whatever is behind the app.
+    private func clipToWindow(_ window: NSWindow) {
+        wantsLayer = true
+        layer?.masksToBounds = true
+        window.contentView?.wantsLayer = true
+        window.contentView?.layer?.masksToBounds = true
+    }
+
     /// The window was closed, hidden, minimised or shown again.
     private func windowChanged() {
         guard let window else { return }
-        release?.cancel()
-        release = nil
+        clipToWindow(window)
         if Self.shows(windowVisible: window.isVisible, miniaturized: window.isMiniaturized) {
             // Draw what arrived while it was away.
             guard Self.owesFrame(stale: stale, layerHidden: canvas.isHidden, holdsPictures: holdsPictures) else { return }
@@ -441,13 +446,9 @@ final class LiveSurfaceView: NSView {
             secondLook = work
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.secondLookSeconds, execute: work)
         } else {
+            // Freeze the last frame while the window is away. The layer keeps
+            // it, so coming back shows it until the next sample replaces it.
             stale = true
-            guard holdsPictures else { return }
-            let work = DispatchWorkItem { [weak self] in
-                MainActor.assumeIsolated { self?.letGo() }
-            }
-            release = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.releaseSeconds, execute: work)
         }
     }
 
@@ -456,24 +457,6 @@ final class LiveSurfaceView: NSView {
         guard let window, Self.shows(windowVisible: window.isVisible, miniaturized: window.isMiniaturized),
               Self.owesFrame(stale: stale, layerHidden: canvas.isHidden, holdsPictures: holdsPictures) else { return }
         setNeedsFrame()
-    }
-
-    /// Gives back the pictures the layer holds: two the size of the layer,
-    /// some 25 MB for a window's main surface, which a closed window kept for
-    /// as long as the app ran. The layer goes with them and a new one is made
-    /// for the next frame.
-    private func letGo() {
-        release = nil
-        guard let window else { return }
-        // Back without a word: what it missed is drawn instead.
-        guard !Self.keepsPictures(windowVisible: window.isVisible, miniaturized: window.isMiniaturized) else { return drawIfOwed() }
-        guard holdsPictures else { return }
-        holdsPictures = false
-        stale = true
-        canvas.removeFromSuperview()
-        canvas = LiveCanvasView()
-        canvas.isHidden = true
-        addSubview(canvas)
     }
 
     /// Where the layer goes for a part in sight: that part and a margin, kept
@@ -498,14 +481,17 @@ final class LiveSurfaceView: NSView {
         for watch in watches { NotificationCenter.default.removeObserver(watch) }
         watches = []
         windowWatch = nil
-        release?.cancel()
-        release = nil
         secondLook?.cancel()
         secondLook = nil
+        scrollEndWork?.cancel()
+        scrollEndWork = nil
+        liveScrolling = false
+        scrollTracking = false
         guard let window else {
             LiveHub.shared.remove(self)
             return
         }
+        clipToWindow(window)
         LiveHub.shared.add(self)
         // Told as the window is ordered in, so the frame lands with it.
         windowWatch = window.observe(\.isVisible) { [weak self] _, _ in
@@ -520,21 +506,72 @@ final class LiveSurfaceView: NSView {
         watches.append(NotificationCenter.default.addObserver(forName: NSApplication.didUnhideNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.windowChanged() }
         })
-        if let clip = enclosingScrollView?.contentView {
+        if let scroll = enclosingScrollView {
+            let clip = scroll.contentView
             clip.postsBoundsChangedNotifications = true
             clip.postsFrameChangedNotifications = true
-            for name in [NSView.boundsDidChangeNotification, NSView.frameDidChangeNotification] {
-                watches.append(NotificationCenter.default.addObserver(forName: name, object: clip, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.scrolled() }
-                })
-            }
+            watches.append(NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.scrolled() }
+            })
+            watches.append(NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.scrolled() }
+            })
+            // Scrolling moves the layer with the content. Its frames must not
+            // wait for the GPU on the main thread mid-gesture: that wait is
+            // what costs the scroll its frames. The layer is moved and drawn
+            // again once the view stops moving.
+            watches.append(NotificationCenter.default.addObserver(forName: NSScrollView.willStartLiveScrollNotification, object: scroll, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.scrollTracking = true
+                    self.liveScrolling = true
+                    self.noteScrolling()
+                }
+            })
+            // Momentum keeps the clip view changing after the fingers lift, and
+            // this notification comes at the end of tracking. Wait for the
+            // changes to go quiet before moving the layer.
+            watches.append(NotificationCenter.default.addObserver(forName: NSScrollView.didEndLiveScrollNotification, object: scroll, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.scrollTracking = false
+                    self.noteScrolling()
+                }
+            })
         }
         setNeedsFrame()
+    }
+
+    /// Pushes the end of scrolling a short way out. Every bounds change while
+    /// scrolling calls this, so momentum keeps it postponed until the view has
+    /// actually stopped moving.
+    private func noteScrolling() {
+        scrollEndWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.scrollEndWork = nil
+                // A pause with the fingers still down is not the end: were it
+                // taken for one, resuming the drag would move the layer and
+                // wait for the GPU in the middle of a scroll.
+                guard !self.scrollTracking else { return }
+                self.liveScrolling = false
+                self.setNeedsFrame()
+            }
+        }
+        scrollEndWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
     }
 
     /// The scroll view moved or changed size: a frame is needed only once the
     /// layer no longer covers what is in sight.
     private func scrolled() {
+        // Mid-scroll the layer is left exactly where it is: it moves with the
+        // content anyway, so what it holds stays aligned. What it no longer
+        // covers is drawn once the view stops moving. Moving it now, without
+        // making the move wait for its new picture, would show the old one
+        // shifted for a frame.
+        guard !liveScrolling else { return noteScrolling() }
         let visible = inSight
         guard !visible.isEmpty else { return }
         if stale || canvas.isHidden || !Self.covers(canvas.frame, visible: visible, in: bounds)
@@ -562,7 +599,7 @@ final class LiveSurfaceView: NSView {
 
     /// New numbers: draw again, unless nobody could see them.
     func sampleArrived() {
-        if inSight.isEmpty { stale = true } else { setNeedsFrame(layout: false) }
+        if inSight.isEmpty { stale = true } else { setNeedsFrame() }
     }
 
     // MARK: Drawing
@@ -609,25 +646,34 @@ final class LiveSurfaceView: NSView {
         var frame = canvas.frame
         let wanted = Self.window(for: visible, in: bounds)
         if canvas.isHidden || frame.size != wanted.size || !Self.covers(frame, visible: visible, in: bounds) {
+            // Mid-scroll the layer stays put; drawing what it no longer covers
+            // would mean moving it first, and a move without its picture is
+            // the jump. The gesture's end draws it in its new place.
+            if liveScrolling {
+                stale = true
+                return
+            }
+            let heldPicture = !canvas.isHidden
             frame = wanted
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             canvas.frame = frame
             canvas.isHidden = false
             CATransaction.commit()
-            // The layer moved: its new picture must land with the move.
-            layoutChanged = true
+            // A visible layer moved is only right if the move and the new
+            // picture land together; a hidden one has nothing to misplace.
+            if heldPicture { needsSynchronousFrame = true }
         }
 
         let scale = window.backingScaleFactor
         let pixels = CGSize(width: (frame.width * scale).rounded(), height: (frame.height * scale).rounded())
         guard pixels.width >= 1, pixels.height >= 1, pixels.width <= 16_384, pixels.height <= 16_384 else { return }
-        // A frame that follows a change of layout goes out with the same
-        // Core Animation transaction as the layout, so numbers never lag
-        // their cards while the window is resized or scrolled. A frame that
-        // only carries new numbers is handed over without waiting for the GPU.
-        let withLayout = layoutChanged
-        layoutChanged = false
+        // A frame waits for the GPU only when it moves a visible layer, and
+        // while the user is resizing the window by hand (Core Animation commits
+        // outside this run loop there). Samples, SwiftUI updates, screen
+        // changes and scrolls are handed over without a wait: that wait is
+        // what stuttered.
+        let withLayout = !liveScrolling && (needsSynchronousFrame || window.inLiveResize)
         if metal.presentsWithTransaction != withLayout { metal.presentsWithTransaction = withLayout }
         if metal.contentsScale != scale { metal.contentsScale = scale }
         if metal.drawableSize != pixels { metal.drawableSize = pixels }
@@ -659,6 +705,7 @@ final class LiveSurfaceView: NSView {
             commands.commit()
         }
         holdsPictures = true
+        needsSynchronousFrame = false
         refusals = 0
         LiveHub.shared.counts.frames += 1
     }
@@ -706,9 +753,9 @@ private final class LiveCanvasView: NSView {
         layer.framebufferOnly = true
         layer.isOpaque = false
         layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
-        // A frame a second needs no deeper queue, and each drawable is the
-        // size of the whole layer.
-        layer.maximumDrawableCount = 2
+        // Two for steady samples, a third so a frame drawn while the previous
+        // one is still in flight never waits for a free drawable.
+        layer.maximumDrawableCount = 3
         return layer
     }
 }

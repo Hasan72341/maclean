@@ -37,7 +37,7 @@ struct PerformanceSnapshotsScreen: View {
             Card {
                 HStack(spacing: 10) {
                     Image(systemName: "info.circle").foregroundStyle(Theme.info)
-                    Text("Deleting a snapshot runs tmutil deletelocalsnapshots as root (macOS asks for your password). Backups on external disks are untouched.")
+                    Text("Deleting a snapshot runs tmutil deletelocalsnapshots as root (macOS asks for your password once per session). Backups on external disks are untouched.")
                         .font(Type.text(11)).foregroundStyle(Theme.muted)
                     Spacer()
                     NavRow(icon: "scissors", title: "Thin snapshots", subtitle: "reclaim up to 10 GB", route: .performance(.thinSnapshots))
@@ -99,7 +99,7 @@ struct PerformanceMemoryScreen: View {
         let running = store.runs[.freeRAM]?.running == true
         ScreenScaffold("Memory", subtitle: "Live memory composition, pressure and the apps using it") {
             ConfirmButton(title: running ? "Freeing…" : "Free Up RAM",
-                          message: "Runs purge as administrator to flush inactive disk caches. macOS will ask for your password.",
+                          message: "Runs purge as administrator to flush inactive disk caches. macOS asks for your password once per session.",
                           disabled: running) {
                 Task { await store.freeRAM() }
             }

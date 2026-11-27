@@ -62,11 +62,12 @@ struct PrivacyPermissionsScreen: View {
             if store.permissionState.isLoading && grants.isEmpty {
                 LoadingPanel(text: "Reading TCC database…")
             } else if !grants.isEmpty {
-                Picker("", selection: $showApps) {
-                    Text("By service").tag(false)
-                    Text("By app").tag(true)
-                }
-                .pickerStyle(.segmented).flexibleWidth(240).labelsHidden()
+                EditorialSegmented(
+                    options: [false, true],
+                    title: { $0 ? "By app" : "By service" },
+                    selection: $showApps
+                )
+                .flexibleWidth(240)
                 if showApps {
                     Card("Apps", trailing: "\(clients.count)") {
                         ForEach(clients, id: \.client) { entry in

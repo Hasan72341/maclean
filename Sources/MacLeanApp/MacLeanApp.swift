@@ -159,7 +159,6 @@ enum Format {
 @MainActor
 struct MacLeanApp: App {
     @NSApplicationDelegateAdaptor(MacLeanAppDelegate.self) private var delegate
-    @ObservedObject private var menuSettings = MenuBarSettings.shared
 
     init() {
         // Live numbers for the menu bar even before a window opens.
@@ -218,18 +217,6 @@ struct MacLeanApp: App {
                 Button("System Settings › Privacy & Security") { SystemPane.privacySecurity.open() }
             }
         }
-
-        // Only write when the value really changes: MenuBarExtra sets this
-        // binding during updates, and an unconditional write re-renders forever.
-        MenuBarExtra(isInserted: Binding(
-            get: { menuSettings.showInMenuBar },
-            set: { if $0 != menuSettings.showInMenuBar { menuSettings.showInMenuBar = $0 } }
-        )) {
-            MenuBarPanel()
-        } label: {
-            MenuBarLabel()
-        }
-        .menuBarExtraStyle(.window)
     }
 }
 
@@ -245,6 +232,7 @@ final class MacLeanAppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             let settings = MenuBarSettings.shared
             settings.applyActivationPolicy()
+            if SmokeTest.directory == nil { MenuBarController.shared.start() }
             ThreatWatcher.shared.start()
             Notifier.configure()
             if SmokeTest.directory == nil { Updater.shared.start() }

@@ -19,14 +19,14 @@ enum LensChartStyle: String, CaseIterable, Identifiable {
 enum LensColors {
     static func kind(_ kind: LensKind) -> Color {
         switch kind {
-        case .apps: return Color(nsColor: .systemIndigo)
+        case .apps: return Theme.info
         case .video: return Theme.accent
-        case .audio: return Theme.info
+        case .audio: return Theme.plum
         case .images: return Theme.success
         case .documents: return Theme.warning
         case .archives: return Theme.danger
-        case .developer: return Color(nsColor: .systemPurple)
-        case .other: return Color(nsColor: .systemGray)
+        case .developer: return Theme.sand
+        case .other: return Theme.faint
         }
     }
 
@@ -71,7 +71,7 @@ final class LensStore: ObservableObject {
         var rateHistory: [Double] = []
         /// Opened from a saved map instead of a fresh scan.
         var fromDisk = false
-        /// Scanned by the CLI as root after the administrator password prompt.
+        /// Scanned by the CLI as root through the shared administrator grant.
         var elevated = false
         /// The file whose appearance stops the engine's scan.
         var cancelFile: String?
@@ -80,6 +80,8 @@ final class LensStore: ObservableObject {
         var header: LensArchive.Header?
         var note: String?
         var scanned: Date?
+        /// When the map was last checked against the journal.
+        var verified: Date?
         var bytesHistory: [Double] = []
         var id: String { root }
 
@@ -92,6 +94,11 @@ final class LensStore: ObservableObject {
     /// Saved maps on disk, by root.
     @Published private(set) var saved: [String: LensArchive.Header] = [:]
     private var pendingSaves: Set<String> = []
+    /// Roots being refreshed from the engine's journal cache.
+    @Published private(set) var revalidating: Set<String> = []
+    private var revalidatedAt: [String: Date] = [:]
+
+    var isRefreshing: Bool { !revalidating.isEmpty }
 
     init() {
         Task { await refreshSaved() }
@@ -214,12 +221,12 @@ final class LensStore: ObservableObject {
             var succeeded = false
             if elevated {
                 func q(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-                let command = ([binary.path] + arguments).map(q).joined(separator: " ") + " 2>&1"
-                let escaped = command.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+                let command = ([binary.path] + arguments).map(q).joined(separator: " ")
                 // MACLEAN_LENS_ADMIN_DRYRUN runs the same pipeline without elevation (tests).
                 let elevate = ProcessInfo.processInfo.environment["MACLEAN_LENS_ADMIN_DRYRUN"] == nil
-                let script = elevate ? "do shell script \"\(escaped)\" with administrator privileges with prompt \"MacLean needs your password to measure system folders in a full-disk scan.\"" : "do shell script \"\(escaped)\""
-                let run = await engine(priority: .userInitiated) { ProcessRunner.run("/usr/bin/osascript", ["-e", script], timeout: 3_600) }
+                let run = elevate
+                    ? await engine(priority: .userInitiated) { AdminRunner.run(command, timeout: 3_600) }
+                    : await engine(priority: .userInitiated) { ProcessRunner.run("/bin/sh", ["-c", command], timeout: 3_600) }
                 succeeded = run.status == 0
                 output = run.stdout + run.stderr
             } else {
@@ -294,6 +301,7 @@ final class LensStore: ObservableObject {
                 session.header = loaded.header
                 session.scanned = loaded.header.scanned
                 session.state = .loaded(loaded.header.scanned)
+                scheduleRevalidation(root)
             } else {
                 sessions[root] = nil
                 saved[root] = nil
@@ -302,6 +310,71 @@ final class LensStore: ObservableObject {
             }
             revision += 1
         }
+    }
+
+    /// Brings a saved map up to date in the background from the engine's
+    /// journal cache: the scan reads only what changed since the map's own
+    /// journal point, so a map does not stay stale until Rescan is pressed.
+    /// Root scans are left alone — they need administrator rights, and a
+    /// user scan would produce a worse map.
+    private func scheduleRevalidation(_ root: String) {
+        let key = Self.normalize(root)
+        guard key != "/" else { return }
+        guard let session = sessions[key], session.fromDisk, session.result != nil,
+              session.header?.journal != nil else { return }
+        let age = Date().timeIntervalSince(session.scanned ?? .distantPast)
+        guard age > 60, age < 6 * 3_600 else { return }
+        if let at = revalidatedAt[key], Date().timeIntervalSince(at) < 300 { return }
+        guard revalidating.isEmpty, !sessions.values.contains(where: { $0.state.isLoading }) else { return }
+        guard let binary = try? RustBackend.binaryPath() else { return }
+
+        revalidating.insert(key)
+        let work = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/MacLean/LensScan")
+        try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let files = RustBackend.LensFiles(directory: work)
+        let arguments = RustBackend.lensScanArguments(root: key, files: files, elevated: false)
+        Task {
+            defer {
+                files.remove()
+                revalidating.remove(key)
+                revalidatedAt[key] = Date()
+            }
+            do {
+                _ = try await RustBackend.data(arguments, timeout: 300, binary: binary)
+                guard let loaded = await engine(priority: .utility, { LensArchive.read(URL(fileURLWithPath: files.archive)) }) else { return }
+                guard let session = sessions[key], !session.progress.isCancelled,
+                      case .loaded = session.state else { return }
+                if let current = session.scanned, loaded.header.scanned < current { return }
+                let changed = loaded.header.bytes != (session.result?.root.bytes ?? -1)
+                    || loaded.header.files != (session.result?.root.files ?? -1)
+                    || loaded.header.folders != (session.result?.root.folders ?? -1)
+                session.result = loaded.result
+                session.header = loaded.header
+                session.scanned = loaded.header.scanned
+                session.verified = Date()
+                session.live = LensProgress.Snapshot(files: loaded.result.root.files, folders: loaded.result.root.folders,
+                                                     bytes: loaded.result.root.bytes, unreadable: loaded.result.root.unreadable, current: "")
+                if changed {
+                    session.fromDisk = false
+                    session.note = "Map refreshed in the background."
+                    save(key)
+                }
+                revision += 1
+            } catch {
+                // A failed refresh leaves the saved map and its Rescan button.
+            }
+        }
+    }
+
+    /// Drops every map from memory and forgets the saved set. Used when the
+    /// cache screen deletes the files.
+    func forgetAll() {
+        for session in sessions.values { session.progress.cancel() }
+        sessions.removeAll()
+        saved.removeAll()
+        revalidating.removeAll()
+        revalidatedAt.removeAll()
+        revision += 1
     }
 
     /// Saves a session's tree: encoded here (the tree belongs to the main

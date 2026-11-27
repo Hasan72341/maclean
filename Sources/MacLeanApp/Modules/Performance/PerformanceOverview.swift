@@ -91,7 +91,7 @@ struct PerformanceOverviewScreen: View {
                 .liveCardNote(like: "0,000 procs") { _ in "\(Format.count(LiveProcesses.shared.all.count)) procs" }
             }
 
-            SectionHeader(title: "Maintenance", detail: "\(PerformanceTask.allCases.count) tasks")
+            SectionHeader(title: "Maintenance", detail: "\(PerformanceTask.available.count) tasks")
             PerformanceTaskGrid()
 
             SectionHeader(title: "Explore")
@@ -116,7 +116,7 @@ struct PerformanceOverviewScreen: View {
                            route: .performance(.energy))
                 }
                 NavRow(icon: "wrench.and.screwdriver", title: "Maintenance", subtitle: "Run macOS maintenance tasks with full output",
-                       value: "\(PerformanceTask.allCases.count)", route: .performance(.maintenance))
+                       value: "\(PerformanceTask.available.count)", route: .performance(.maintenance))
                 NavRow(icon: "list.bullet.rectangle", title: "Maintenance History", subtitle: "Every task run with exit status and output",
                        value: Format.count(store.history.count), route: .performance(.maintenanceHistory))
             }

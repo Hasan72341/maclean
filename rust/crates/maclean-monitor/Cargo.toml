@@ -10,3 +10,4 @@ path = "src/main.rs"
 
 [dependencies]
 maclean-core = { path = "../maclean-core" }
+serde_json = { workspace = true }

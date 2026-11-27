@@ -132,19 +132,30 @@ struct CleanupItemList: View {
         return sort.apply(base)
     }
 
+    private var sortSelector: some View {
+        EditorialSegmented(
+            options: CleanupSort.allCases,
+            title: { $0.rawValue },
+            selection: $sort
+        )
+        .flexibleWidth(210)
+    }
+
     var body: some View {
         let list = filtered
         let selected = list.filter { store.selection.contains($0.path) }
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                SearchField(text: $query, prompt: "Filter \(Format.count(items.count)) items")
-                Spacer()
-                Picker("Sort", selection: $sort) {
-                    ForEach(CleanupSort.allCases) { Text($0.rawValue).tag($0) }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    SearchField(text: $query, prompt: "Filter \(Format.count(items.count)) items")
+                    Spacer()
+                    sortSelector
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .flexibleWidth(210)
+                VStack(alignment: .leading, spacing: 8) {
+                    SearchField(text: $query, prompt: "Filter \(Format.count(items.count)) items")
+                        .frame(maxWidth: .infinity)
+                    sortSelector.frame(maxWidth: .infinity)
+                }
             }
             SelectionBar(
                 selectedCount: selected.count,

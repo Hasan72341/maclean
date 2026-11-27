@@ -2,18 +2,20 @@ import AppKit
 import SwiftUI
 
 enum Theme {
-    static let paper = dynamic(light: 0xF4F1E9, dark: 0x12110F)
-    static let canvas = dynamic(light: 0xFBF8F1, dark: 0x191715)
-    static let ink = dynamic(light: 0x171510, dark: 0xF2EEE5)
-    static let muted = dynamic(light: 0x6D675C, dark: 0xA39A8D)
-    static let faint = dynamic(light: 0xB6AE9F, dark: 0x5A544A)
-    static let line = dynamic(light: 0xD8D1C2, dark: 0x332F2A)
-    static let lineStrong = dynamic(light: 0xB9B0A0, dark: 0x514A40)
-    static let accent = dynamic(light: 0xC24726, dark: 0xF07B56)
-    static let success = dynamic(light: 0x2E6A4E, dark: 0x83C9A4)
-    static let warning = dynamic(light: 0x956015, dark: 0xE2B15A)
-    static let danger = dynamic(light: 0xA32E28, dark: 0xFF8D80)
-    static let info = dynamic(light: 0x315D7A, dark: 0x8CB8D5)
+    static let paper = dynamic(light: 0xF7F0E9, dark: 0x161112)
+    static let canvas = dynamic(light: 0xFFFAF4, dark: 0x20191A)
+    static let ink = dynamic(light: 0x241C1B, dark: 0xF5ECE6)
+    static let muted = dynamic(light: 0x74635E, dark: 0xBAA9A4)
+    static let faint = dynamic(light: 0xB8A49E, dark: 0x806F6B)
+    static let line = dynamic(light: 0xE7D8D0, dark: 0x362B2C)
+    static let lineStrong = dynamic(light: 0xCFBBB3, dark: 0x524445)
+    static let accent = dynamic(light: 0x98515E, dark: 0xF1CCC6)
+    static let success = dynamic(light: 0x4F6E59, dark: 0xA2C6AC)
+    static let warning = dynamic(light: 0x845062, dark: 0xDDABC0)
+    static let danger = dynamic(light: 0x8F2F43, dark: 0xEF8492)
+    static let info = dynamic(light: 0x4F667D, dark: 0xA3BED4)
+    static let plum = dynamic(light: 0x6F5377, dark: 0xC9AED6)
+    static let sand = dynamic(light: 0xA88A74, dark: 0xD9C6B5)
 
     private static func color(_ hex: UInt32) -> NSColor {
         NSColor(
@@ -158,6 +160,7 @@ struct EditorialToggleStyle: ToggleStyle {
                     .font(Type.text(12))
                     .foregroundStyle(Theme.ink)
             }
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityValue(configuration.isOn ? "On" : "Off")
@@ -179,29 +182,138 @@ struct EditorialTextFieldStyle: TextFieldStyle {
     }
 }
 
+/// The app's menu selector: the current value in the same hand as the rest of
+/// the interface, with a check on the chosen row and a hover that says it can
+/// be opened. Label and control sit side by side where they fit and stack in
+/// a narrow window.
 struct EditorialPicker<T: Hashable>: View {
     let label: String
     @Binding var selection: T
     let options: [T]
     let title: (T) -> String
+    @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            Text(label.uppercased())
-                .font(Type.label)
-                .tracking(1.1)
-                .foregroundStyle(Theme.faint)
-            Picker("", selection: $selection) {
-                ForEach(options, id: \.self) { option in
-                    Text(title(option)).tag(option)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) { labelView; selector }
+            VStack(alignment: .leading, spacing: 6) { labelView; selector }
+        }
+    }
+
+    private var labelView: some View {
+        Text(label.uppercased())
+            .font(Type.label)
+            .tracking(1.1)
+            .foregroundStyle(Theme.faint)
+            .lineLimit(1)
+    }
+
+    private var selector: some View {
+        Menu {
+            ForEach(options, id: \.self) { option in
+                Button {
+                    selection = option
+                } label: {
+                    if option == selection {
+                        Label(title(option), systemImage: "checkmark")
+                    } else {
+                        Text(title(option))
+                    }
                 }
             }
-            .labelsHidden()
-            .pickerStyle(.menu)
-            .tint(Theme.accent)
-            .controlSize(.small)
-            .fixedSize()
+        } label: {
+            HStack(spacing: 7) {
+                Text(title(selection))
+                    .font(Type.text(12, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(hovering ? Theme.accent : Theme.faint)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 7).fill(hovering ? Theme.line.opacity(0.4) : Theme.paper))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(hovering ? Theme.lineStrong : Theme.line))
+            .contentShape(Rectangle())
         }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.14), value: hovering)
+        .help("\(label): \(title(selection))")
+    }
+}
+
+/// A segmented selector in the app's own hand: the chosen segment is a card
+/// that slides to the new choice, the labels keep tabular figures so numbers
+/// do not jitter, and the whole row shrinks before it overflows.
+struct EditorialSegmented<Option: Hashable>: View {
+    let options: [Option]
+    let title: (Option) -> String
+    @Binding var selection: Option
+    @Namespace private var namespace
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(options, id: \.self) { option in
+                segment(option)
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.paper))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(focused ? Theme.accent.opacity(0.5) : Theme.line))
+        .focusable()
+        .focused($focused)
+        .onMoveCommand { direction in
+            switch direction {
+            case .left: step(-1)
+            case .right: step(+1)
+            default: break
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityValue(title(selection))
+    }
+
+    private func segment(_ option: Option) -> some View {
+        let selected = option == selection
+        return Button {
+            guard !selected else { return }
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { selection = option }
+            focused = true
+        } label: {
+            Text(title(option))
+                .font(Type.text(12, weight: selected ? .semibold : .regular))
+                .monospacedDigit()
+                .foregroundStyle(selected ? Theme.ink : Theme.muted)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity)
+                .background {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(Theme.canvas)
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.line, lineWidth: 1))
+                            .matchedGeometryEffect(id: "segment", in: namespace)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func step(_ delta: Int) {
+        guard let index = options.firstIndex(of: selection) else { return }
+        let next = min(max(index + delta, 0), options.count - 1)
+        guard next != index else { return }
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.88)) { selection = options[next] }
     }
 }
 

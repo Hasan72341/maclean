@@ -285,7 +285,7 @@ enum AppsScan {
     }
 }
 
-/// Root-only removals: either the macOS password prompt via osascript or a
+/// Root-only removals: either the shared macOS administrator grant or a
 /// copyable sudo command. Restricted to direct children of known system folders.
 enum AppsAdmin {
     static let allowedParents: Set<String> = [
@@ -340,14 +340,12 @@ enum AppsAdmin {
         commands(for: paths).map { "sudo sh -c \(quote($0))" }.joined(separator: "\n")
     }
 
-    /// Runs with the macOS administrator prompt. Returns (success, output).
+    /// Runs through the shared administrator grant. Returns (success, output).
     static func moveToTrash(_ paths: [String]) -> (Bool, String) {
         let cmds = commands(for: paths)
         guard !cmds.isEmpty else { return (false, "No eligible system paths.") }
         let shell = cmds.joined(separator: " && ")
-        let escaped = shell.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        let script = "do shell script \"\(escaped)\" with administrator privileges"
-        let result = ProcessRunner.run("/usr/bin/osascript", ["-e", script], timeout: 300)
+        let result = AdminRunner.run(shell, timeout: 300)
         let output = (result.stdout + result.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
         return (result.status == 0, output.isEmpty ? (result.status == 0 ? "Moved \(cmds.count) item(s) to the Trash." : "osascript exited \(result.status)") : output)
     }

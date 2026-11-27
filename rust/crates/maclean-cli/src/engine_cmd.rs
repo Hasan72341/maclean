@@ -1164,8 +1164,24 @@ fn rescue_item(path: String, reason: String, home: &str) -> RescueItem {
 /// unless `--no-prompt`; it takes only the paths it would itself offer.
 pub fn rescue(args: &ParsedArgs) -> Result<i32, CliError> {
     use maclean_core::admin_removal::{self, Verdict};
-    // As paths are compared once resolved, so is the home folder.
-    let home = maclean_core::safety::resolve(&home_directory().to_string_lossy());
+    // As paths are compared once resolved, so is the home folder. When the app
+    // runs this engine as root it passes the invoking user's home and owner, so
+    // the Trash and the returned ownership stay theirs.
+    let home = args
+        .last_value("--home")
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| home_directory().to_string_lossy().into_owned());
+    let home = maclean_core::safety::resolve(&home);
+    let owner = args
+        .last_value("--owner")
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| {
+            format!(
+                "{}:{}",
+                unsafe { libc::getuid() },
+                unsafe { libc::getgid() }
+            )
+        });
     if args.has("--assess") {
         let failures: Vec<RescueFailure> = serde_json::from_str(&read_stdin()?)
             .map_err(|error| CliError::new(format!("invalid list: {}", error), 2))?;
@@ -1211,7 +1227,7 @@ pub fn rescue(args: &ParsedArgs) -> Result<i32, CliError> {
         };
         if !allowed.is_empty() {
             let elevated = !args.has("--no-prompt") && unsafe { libc::geteuid() } != 0;
-            let run = admin_removal::run(&allowed, elevated, &home);
+            let run = admin_removal::run(&allowed, elevated, &home, &owner);
             outcome.cancelled = run.cancelled;
             outcome.error = run.error;
             outcome.results.extend(run.results.into_iter().map(|result| RescueResult {

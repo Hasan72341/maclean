@@ -14,6 +14,7 @@ sha2 = { workspace = true }
 regex = { workspace = true }
 rusqlite = { workspace = true }
 ureq = { workspace = true }
+block = { workspace = true }
 
 [build-dependencies]
 cc = { workspace = true }

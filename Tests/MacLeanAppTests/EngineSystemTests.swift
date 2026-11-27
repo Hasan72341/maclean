@@ -137,8 +137,10 @@ final class EngineSystemTests: XCTestCase {
         }
         wait(for: [ended], timeout: 120)
         let whole = Date().timeIntervalSince(started)
-        XCTAssertLessThan(waited, 0.1, "the small task waited \(waited) s of the \(whole) s the searches took")
+        // On a pool thread held by a search it would have waited for a search
+        // to end. The machine is busy with the searches, so not "at once".
         XCTAssertGreaterThan(whole, 0.4, "the searches were long enough to tell")
+        XCTAssertLessThan(waited, min(1, whole / 2), "the small task waited \(waited) s of the \(whole) s the searches took")
     }
 
     func testMoreThanAPipeHoldsGoesInAndComesOutWhole() async throws {
@@ -180,7 +182,41 @@ final class EngineSystemTests: XCTestCase {
         // A finished call leaves nothing open either.
         for _ in 0..<50 { _ = try RustBackend.blocking(["version"], stdin: Data([1])) }
         let after = try FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count
-        XCTAssertLessThanOrEqual(after, before + 2, "open files before \(before), after \(after)")
+        // A hundred calls: one file left open by each would show plainly.
+        XCTAssertLessThan(after, before + 20, "open files before \(before), after \(after)")
+    }
+
+    /// Work that waits, handed to `engine`, waits on a thread of its own and
+    /// not on one of the task pool's: other tasks of the app run meanwhile.
+    func testWorkThatWaitsLeavesTheTaskPoolFree() async {
+        let count = ProcessInfo.processInfo.activeProcessorCount * 2
+        let ran = Count()
+        let work = (0..<count).map { _ in
+            Task {
+                await engine {
+                    Thread.sleep(forTimeInterval: 0.6)
+                    ran.add()
+                }
+            }
+        }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        let asked = Date()
+        await Task.detached(priority: .userInitiated) {}.value
+        let waited = Date().timeIntervalSince(asked)
+        for task in work { await task.value }
+        XCTAssertEqual(ran.value, count)
+        XCTAssertLessThan(waited, 0.3, "a task of the pool waited \(waited) s behind work that only waits")
+
+        // What the work returns or throws comes back to the caller.
+        struct Refused: Error {}
+        let answer = await engine(priority: .utility) { Thread.current.isMainThread ? -1 : 42 }
+        XCTAssertEqual(answer, 42)
+        do {
+            _ = try await engine { () throws -> Int in throw Refused() }
+            XCTFail("the error is the caller's to see")
+        } catch {
+            XCTAssertTrue(error is Refused)
+        }
     }
 
     // MARK: Apps

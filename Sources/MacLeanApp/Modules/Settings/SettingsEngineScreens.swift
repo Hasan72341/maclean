@@ -9,7 +9,7 @@ struct SettingsEngineScreen: View {
 
     var body: some View {
         let info = store.engineInfo
-        ScreenScaffold("Engine", subtitle: "MacLeanCore, the maclean CLI and bundled rule sets") {
+        ScreenScaffold("Engine", subtitle: "The maclean engine (Rust) and bundled rule sets") {
             RefreshLine(state: store.engineState) { Task { await store.loadEngine() } }
         } content: {
             TileGrid {
@@ -190,7 +190,7 @@ struct SettingsRuleDetailScreen: View {
                 HStack(spacing: 10) {
                     if let path, FileManager.default.fileExists(atPath: path) {
                         Button("Reveal in Finder") { EngineActions.reveal(path) }
-                        Button("Measure") { Task { await measure(path) } }.disabled(measuring)
+                        Button("Measure") { Task { await measure(path, force: true) } }.disabled(measuring)
                     } else {
                         Text("Location not present on this Mac").font(Type.text(12)).foregroundStyle(Theme.muted)
                     }
@@ -208,9 +208,9 @@ struct SettingsRuleDetailScreen: View {
         }
     }
 
-    private func measure(_ path: String) async {
+    private func measure(_ path: String, force: Bool = false) async {
         measuring = true
-        size = await engine { EngineFiles.measure(URL(fileURLWithPath: path)) }
+        size = await SettingsStore.shared.measureCached(URL(fileURLWithPath: path), ttl: 60, force: force)
         measuring = false
     }
 }

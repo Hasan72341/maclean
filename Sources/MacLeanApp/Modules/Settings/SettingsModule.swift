@@ -17,6 +17,7 @@ enum SettingsRoute: Hashable {
     case yaraRules
     case cliInstall
     case appData
+    case caches
     case shortcuts
     case diagnostics
     case licenses
@@ -48,6 +49,7 @@ enum SettingsModule {
         case .yaraRules: SettingsYaraRulesScreen()
         case .cliInstall: SettingsCLIInstallScreen()
         case .appData: SettingsAppDataScreen()
+        case .caches: SettingsCachesScreen()
         case .shortcuts: SettingsShortcutsScreen()
         case .diagnostics: SettingsDiagnosticsScreen()
         case .licenses: SettingsLicensesScreen()
@@ -73,6 +75,7 @@ enum SettingsModule {
         case .yaraRules: return "YARA Rules"
         case .cliInstall: return "Command-Line Tool"
         case .appData: return "App Data"
+        case .caches: return "Caches"
         case .shortcuts: return "Keyboard Shortcuts"
         case .diagnostics: return "Diagnostics"
         case .licenses: return "Licenses"
@@ -136,6 +139,7 @@ struct SettingsHomeScreen: View {
                 NavRow(icon: "clock.arrow.circlepath", title: "History", subtitle: "Every clean, removal and failure", value: Format.count(log.entries.count), route: .settings(.history))
                 NavRow(icon: "chart.bar.xaxis", title: "Statistics", subtitle: "Freed space per module and per day", value: Format.bytes(log.totalFreed), route: .settings(.statistics))
                 NavRow(icon: "folder", title: "App Data", subtitle: "~/Library/Application Support/MacLean", value: Format.bytes(store.appDataEntries.reduce(0) { $0 + $1.bytes }), route: .settings(.appData))
+                NavRow(icon: "internaldrive", title: "Caches", subtitle: "Threat corpus, YARA rules and Space Lens maps", value: Format.bytes(store.cacheEntries.reduce(0) { $0 + $1.bytes }), route: .settings(.caches))
                 NavRow(icon: "stethoscope", title: "Diagnostics", subtitle: "System and app report to copy or save", route: .settings(.diagnostics))
             }
 
@@ -150,6 +154,7 @@ struct SettingsHomeScreen: View {
             store.loadEngineIfNeeded()
             store.loadAccessIfNeeded()
             store.loadAppDataIfNeeded()
+            store.loadCachesIfNeeded()
             store.loadLicensesIfNeeded()
         }
     }

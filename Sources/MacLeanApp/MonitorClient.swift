@@ -1,7 +1,12 @@
 import Darwin
 import Foundation
 import MacLeanCore
+import XPC
 
+/// The app's side of the realtime agent. The agent is the Rust `maclean-monitor`
+/// process that launchd starts for the `xyz.nyora.maclean.monitor` Mach service;
+/// this client speaks to it with Apple's libxpc directly. Each request is JSON
+/// in the message's `"request"` string and each answer is JSON in `"response"`.
 @MainActor
 final class MonitorClient: ObservableObject {
     @Published private(set) var status: MonitorStatus?
@@ -10,7 +15,7 @@ final class MonitorClient: ObservableObject {
     @Published var message: String?
     @Published var errorMessage: String?
 
-    private var connection: NSXPCConnection?
+    private var connection: xpc_connection_t?
 
     init() {
         agentInstalled = FileManager.default.fileExists(atPath: Self.agentPlistURL.path)
@@ -24,121 +29,194 @@ final class MonitorClient: ObservableObject {
 
     func connect() {
         if connection != nil { return }
-        let connection = NSXPCConnection(
-            machServiceName: MonitorDefaults.machServiceName,
-            options: []
-        )
-        connection.remoteObjectInterface = NSXPCInterface(with: MonitorXPCProtocol.self)
-        connection.invalidationHandler = Self.signal(self) { client in client.connection = nil }
-        connection.interruptionHandler = Self.signal(self) { client in
-            client.set(\.errorMessage, "The background monitor was interrupted.")
+        let connection = xpc_connection_create_mach_service(MonitorDefaults.machServiceName, nil, 0)
+        xpc_connection_set_event_handler(connection) { [weak self] event in
+            guard xpc_get_type(event) == XPC_TYPE_ERROR else { return }
+            Task { @MainActor in
+                guard let self, self.connection != nil else { return }
+                self.connection = nil
+                self.set(\.errorMessage, "The background monitor is not reachable.")
+            }
         }
-        connection.resume()
+        // Install before resuming: an immediate error must find the connection
+        // here, or a dead one would be kept and never replaced.
         self.connection = connection
+        xpc_connection_resume(connection)
     }
 
-    // XPC invokes these callbacks on its own queue. Building them in
-    // nonisolated functions guarantees they never inherit main-actor
-    // isolation (which traps at runtime under Swift 6).
-    nonisolated private static func reply<T: Sendable>(
-        _ client: MonitorClient,
-        _ apply: @escaping @MainActor @Sendable (MonitorClient, T) -> Void
-    ) -> @Sendable (T) -> Void {
-        { [weak client] value in
-            Task { @MainActor in
-                guard let client else { return }
-                apply(client, value)
-            }
+    // MARK: - Answers
+
+    private struct Answer: Sendable {
+        let ok: Bool
+        let data: Data?
+        let error: String?
+    }
+
+    private func request(
+        _ body: [String: Any],
+        completion: @escaping @Sendable (Answer) -> Void
+    ) {
+        // The agent may have started after the app did, or been reinstalled;
+        // connect again rather than staying silent once a connection failed.
+        connect()
+        guard let connection else { return }
+        guard let encoded = try? JSONSerialization.data(withJSONObject: body),
+              let text = String(data: encoded, encoding: .utf8)
+        else { return }
+        let message = xpc_dictionary_create(nil, nil, 0)
+        xpc_dictionary_set_string(message, "request", text)
+        xpc_connection_send_message_with_reply(connection, message, DispatchQueue.main) { reply in
+            completion(Self.answer(from: reply))
         }
     }
 
-    nonisolated private static func signal(
-        _ client: MonitorClient,
-        _ apply: @escaping @MainActor @Sendable (MonitorClient) -> Void
-    ) -> @Sendable () -> Void {
-        { [weak client] in
-            Task { @MainActor in
-                guard let client else { return }
-                apply(client)
+    nonisolated private static func answer(from reply: xpc_object_t) -> Answer {
+        if xpc_get_type(reply) == XPC_TYPE_ERROR {
+            return Answer(ok: false, data: nil, error: "The background monitor is not running.")
+        }
+        guard let pointer = xpc_dictionary_get_string(reply, "response") else {
+            return Answer(ok: false, data: nil, error: "The monitor sent no answer.")
+        }
+        let raw = String(cString: pointer)
+        guard let encoded = raw.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        else {
+            return Answer(ok: false, data: nil, error: "The monitor's answer could not be read.")
+        }
+        let ok = object["ok"] as? Bool ?? false
+        let error = object["error"] as? String
+        var payload: Data?
+        if let value = object["data"] {
+            if JSONSerialization.isValidJSONObject(value) {
+                payload = try? JSONSerialization.data(withJSONObject: value)
+            } else if let text = value as? String {
+                payload = try? JSONEncoder().encode(text)
             }
         }
+        return Answer(ok: ok, data: payload, error: error)
+    }
+
+    nonisolated private static func makeDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            let text = try container.decode(String.self)
+            let formatter = ISO8601DateFormatter()
+            if let date = formatter.date(from: text) { return date }
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = formatter.date(from: text) { return date }
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unrecognised date \(text)")
+        }
+        return decoder
+    }
+
+    nonisolated private static func decode<T: Decodable>(_ type: T.Type, from data: Data?) -> T? {
+        guard let data else { return nil }
+        return try? makeDecoder().decode(T.self, from: data)
     }
 
     /// Stores an answer from the agent, announcing it only when it differs
-    /// from the last one. The agent is asked every few seconds for as long
-    /// as the app runs and nearly always answers what it answered before; an
-    /// announcement for each answer had everything that watches this client
-    /// worked out again, the menu bar item included, which macOS then redraws
-    /// once for every Space and display.
+    /// from the last one. The agent is asked every few seconds for as long as
+    /// the app runs and nearly always answers what it answered before.
     private func set<Value: Equatable>(_ path: ReferenceWritableKeyPath<MonitorClient, Value>, _ value: Value) {
         if self[keyPath: path] != value { self[keyPath: path] = value }
     }
 
-    private var proxy: MonitorXPCProtocol? {
-        connect()
-        let handler: @Sendable (any Error) -> Void = Self.reply(self) { (client: MonitorClient, error: any Error) in
-            client.set(\.errorMessage, error.localizedDescription)
-        }
-        return connection?.remoteObjectProxyWithErrorHandler(handler) as? MonitorXPCProtocol
-    }
+    // MARK: - Commands
 
     func refresh() {
-        guard let proxy else { return }
-        proxy.status(reply: Self.reply(self) { (client: MonitorClient, data: Data) in
-            let decoded = try? JSONDecoder().decode(MonitorStatus.self, from: data)
-            client.set(\.status, decoded)
-            if let decoded { client.set(\.errorMessage, decoded.error) }
-        })
-        proxy.alerts(reply: Self.reply(self) { (client: MonitorClient, data: Data) in
-            client.set(\.alerts, (try? JSONDecoder().decode([MonitorAlert].self, from: data)) ?? [])
-        })
+        request(["command": "status"]) { [weak self] answer in
+            Task { @MainActor in
+                guard let self else { return }
+                if answer.ok, let status = Self.decode(MonitorStatus.self, from: answer.data) {
+                    self.set(\.status, status)
+                    self.set(\.errorMessage, status.error)
+                } else {
+                    self.set(\.errorMessage, answer.error ?? "The background monitor is not running.")
+                }
+            }
+        }
+        request(["command": "alerts"]) { [weak self] answer in
+            Task { @MainActor in
+                guard let self else { return }
+                if answer.ok, let alerts = Self.decode([MonitorAlert].self, from: answer.data) {
+                    self.set(\.alerts, alerts)
+                }
+            }
+        }
     }
 
     func start() {
-        proxy?.startMonitoring(reply: Self.reply(self) { (client: MonitorClient, message: String) in
-            client.message = message
-            client.refresh()
-        })
+        request(["command": "start"]) { [weak self] answer in
+            Task { @MainActor in
+                guard let self else { return }
+                if answer.ok {
+                    self.message = Self.decode(String.self, from: answer.data) ?? "Monitoring started."
+                } else {
+                    self.errorMessage = answer.error
+                }
+                self.refresh()
+            }
+        }
     }
 
     func stop() {
-        proxy?.stopMonitoring(reply: Self.reply(self) { (client: MonitorClient, message: String) in
-            client.message = message
-            client.refresh()
-        })
+        request(["command": "stop"]) { [weak self] answer in
+            Task { @MainActor in
+                guard let self else { return }
+                if answer.ok {
+                    self.message = Self.decode(String.self, from: answer.data) ?? "Monitoring stopped."
+                } else {
+                    self.errorMessage = answer.error
+                }
+                self.refresh()
+            }
+        }
     }
 
     func clearAlerts() {
-        proxy?.clearAlerts(reply: Self.reply(self) { (client: MonitorClient, data: Data) in
-            client.alerts = (try? JSONDecoder().decode([MonitorAlert].self, from: data)) ?? []
-            client.refresh()
-        })
+        request(["command": "clearAlerts"]) { [weak self] answer in
+            Task { @MainActor in
+                guard let self else { return }
+                if answer.ok, let alerts = Self.decode([MonitorAlert].self, from: answer.data) {
+                    self.set(\.alerts, alerts)
+                }
+                self.refresh()
+            }
+        }
     }
 
     func scanWatched() {
         guard let paths = status?.watchedPaths, !paths.isEmpty else { return }
-        proxy?.scanPaths(paths, reply: Self.reply(self) { (client: MonitorClient, data: Data) in
-            client.alerts = (try? JSONDecoder().decode([MonitorAlert].self, from: data)) ?? []
-            client.refresh()
-        })
+        request(["command": "scan", "paths": paths]) { [weak self] answer in
+            Task { @MainActor in
+                guard let self else { return }
+                if answer.ok, let alerts = Self.decode([MonitorAlert].self, from: answer.data) {
+                    self.set(\.alerts, alerts)
+                }
+                self.refresh()
+            }
+        }
     }
 
     func quarantine(_ alert: MonitorAlert) {
         let title = alert.title
-        proxy?.quarantine(
-            path: alert.path,
-            reason: "Realtime alert: \(title)",
-            reply: Self.reply(self) { (client: MonitorClient, data: Data) in
-                let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-                if let error = object?["error"] as? String {
-                    client.errorMessage = error
+        request(
+            ["command": "quarantine", "path": alert.path, "reason": "Realtime alert: \(title)"]
+        ) { [weak self] answer in
+            Task { @MainActor in
+                guard let self else { return }
+                if answer.ok {
+                    self.message = "Quarantined \(title)."
+                    self.refresh()
                 } else {
-                    client.message = "Quarantined \(title)."
-                    client.refresh()
+                    self.errorMessage = answer.error ?? "Could not quarantine \(title)."
                 }
             }
-        )
+        }
     }
+
+    // MARK: - Agent lifecycle
 
     func installAgent() async {
         guard let monitor = locateMonitorBinary() else {
@@ -175,14 +253,19 @@ final class MonitorClient: ObservableObject {
                 )
             }.value
             message = "Monitoring agent installed."
-            connection?.invalidate()
-            connection = nil
+            disconnect()
             try? await Task.sleep(for: .milliseconds(300))
             connect()
             refresh()
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func disconnect() {
+        let existing = connection
+        connection = nil
+        if let existing { xpc_connection_cancel(existing) }
     }
 
     private func locateMonitorBinary() -> String? {

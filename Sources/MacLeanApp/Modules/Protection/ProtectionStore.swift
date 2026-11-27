@@ -171,13 +171,9 @@ enum ProtectionUI {
         return summary
     }
 
-    /// Runs a shell command with the macOS administrator password prompt.
+    /// Runs a shell command through the shared administrator grant.
     static func runAdmin(_ command: String) async -> ProtectionAdminResult {
-        let escaped = command
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-        let script = "do shell script \"\(escaped)\" with administrator privileges"
-        let result = await engine { ProcessRunner.run("/usr/bin/osascript", ["-e", script], timeout: 1800) }
+        let result = await engine { AdminRunner.run(command, timeout: 1800) }
         return ProtectionAdminResult(command: command, status: result.status, stdout: result.stdout, stderr: result.stderr)
     }
 }

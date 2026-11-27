@@ -586,6 +586,13 @@ impl MonitorEngine {
             .unwrap_or_default()
     }
 
+    /// Scans the given paths now and answers the alerts there are afterwards,
+    /// which is what the GUI's "Scan watched places" action asks for.
+    pub fn scan_paths(&self, paths: &[String]) -> Vec<MonitorAlert> {
+        self.scan_batch(paths);
+        self.alerts()
+    }
+
     pub fn clear_alerts(&self) {
         if let Ok(mut alerts) = self.alerts.lock() {
             alerts.clear();

@@ -186,6 +186,7 @@ struct SpaceLensScreen: View {
     @State private var sortByName = false
     @State private var showAll = false
     @State private var busy = false
+    @State private var anchorPath: String?
     @State private var failures: [(path: String, reason: String)] = []
 
     var body: some View {
@@ -221,7 +222,11 @@ struct SpaceLensScreen: View {
         if let session, let scanned = session.scanned {
             HStack(spacing: 8) {
                 Image(systemName: session.fromDisk ? "externaldrive.badge.checkmark" : "checkmark.circle").foregroundStyle(session.fromDisk ? Theme.info : Theme.success)
-                Text((session.fromDisk ? "Saved map from \(Format.relative(scanned)) — files may have changed since." : "Scanned \(Format.relative(scanned))\(session.elevated ? " as administrator" : "") · map saved for next launch") + (session.note.map { " " + $0 } ?? ""))
+                Text((session.fromDisk
+                    ? (session.verified.map { "Saved map from \(Format.relative(scanned)) · checked \(Format.relative($0)) · no changes" }
+                        ?? "Saved map from \(Format.relative(scanned)) — files may have changed since.")
+                    : "Scanned \(Format.relative(scanned))\(session.elevated ? " as administrator" : "") · map saved for next launch")
+                    + (session.note.map { " " + $0 } ?? ""))
                     .font(Type.text(11)).foregroundStyle(Theme.muted)
                 Spacer()
                 if session.fromDisk {
@@ -260,7 +265,15 @@ struct SpaceLensScreen: View {
                         .frame(height: lensChartHeight)
                         .id(item.path + store.style.rawValue)
                         .transition(.opacity.combined(with: .scale(scale: 0.97)))
-                    LensHoverLine(item: hovered ?? item, parent: item, isHover: hovered != nil)
+                    LensHoverLine(
+                        item: hovered ?? item,
+                        parent: item,
+                        isHover: hovered != nil,
+                        selected: hovered.map { selection.contains($0.path) } ?? false,
+                        selectable: hovered.map { !$0.isAggregate && SpaceSafety.canRemove($0.path) } ?? false,
+                        onToggle: { if let hovered { toggleHovered(hovered) } },
+                        onOpen: { if let hovered { LensStore.open(hovered, nav: nav) } }
+                    )
                 }
             }
             .frame(minWidth: 300)
@@ -304,6 +317,7 @@ struct SpaceLensScreen: View {
         let q = search.lowercased()
         let list = item.children.filter { q.isEmpty || $0.name.lowercased().contains(q) }
         let rows = sortByName ? list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending } : list
+        let shown = showAll ? rows : Array(rows.prefix(11))
         let chosen = item.children.filter { selection.contains($0.path) }
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -317,23 +331,24 @@ struct SpaceLensScreen: View {
                 actionTitle: "Move to Trash",
                 confirmMessage: "\(chosen.count) items (\(Format.bytes(chosen.reduce(0) { $0 + $1.bytes }))) move to the Trash. Protected folders are refused by the engine.",
                 busy: busy,
-                onSelectAll: { selection = Set(rows.filter { !$0.isAggregate && SpaceSafety.canRemove($0.path) }.map(\.path)) },
-                onSelectNone: { selection = [] },
+                onSelectAll: { selection = Set(rows.filter { !$0.isAggregate && SpaceSafety.canRemove($0.path) }.map(\.path)); anchorPath = nil },
+                onSelectNone: { selection = []; anchorPath = nil },
                 action: { remove(chosen) }
             )
             VStack(spacing: 0) {
-                    ForEach(Array((showAll ? rows : Array(rows.prefix(11))).enumerated()), id: \.element.path) { index, child in
+                    ForEach(shown, id: \.path) { child in
                         LensRow(
                             item: child,
                             parentBytes: max(item.bytes, 1),
-                            color: LensColors.child(child, index: item.children.firstIndex { $0 === child } ?? index),
+                            color: LensColors.child(child, index: item.children.firstIndex { $0 === child } ?? 0),
                             selected: Binding(
                                 get: { selection.contains(child.path) },
                                 set: { on in if on { selection.insert(child.path) } else { selection.remove(child.path) } }
                             ),
                             highlighted: hovered.map { $0 === child || $0.path.hasPrefix(child.path + "/") } ?? false,
                             protected: child.isAggregate || !SpaceSafety.canRemove(child.path),
-                            onHover: { inside in hovered = inside ? child : (hovered === child ? nil : hovered) }
+                            onHover: { inside in hovered = inside ? child : (hovered === child ? nil : hovered) },
+                            onSelect: { toggle(child, in: shown) }
                         ) { LensStore.open(child, nav: nav) }
                         Divider().opacity(0.35)
                     }
@@ -346,6 +361,36 @@ struct SpaceLensScreen: View {
             .background(RoundedRectangle(cornerRadius: 10).fill(Theme.canvas))
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line))
         }
+        .onChange(of: search) { _ in anchorPath = nil }
+        .onChange(of: sortByName) { _ in anchorPath = nil }
+    }
+
+    /// Clicking a row toggles it; ⇧-click takes the whole run from the last
+    /// row clicked, so picking several items never needs a precise target.
+    /// The anchor is a path so sorting, filtering or showing the rest of a
+    /// long folder cannot slide the run onto different rows.
+    private func toggle(_ child: LensItem, in shown: [LensItem]) {
+        let shift = NSEvent.modifierFlags.contains(.shift)
+        if shift,
+           let anchorPath,
+           let anchor = shown.firstIndex(where: { $0.path == anchorPath }),
+           let index = shown.firstIndex(where: { $0.path == child.path }) {
+            let lower = min(anchor, index), upper = max(anchor, index)
+            let paths = shown[lower...upper]
+                .filter { !$0.isAggregate && SpaceSafety.canRemove($0.path) }
+                .map(\.path)
+            if selection.contains(child.path) { selection.subtract(paths) } else { selection.formUnion(paths) }
+        } else {
+            if selection.contains(child.path) { selection.remove(child.path) } else { selection.insert(child.path) }
+            anchorPath = child.path
+        }
+        if selection.isEmpty { anchorPath = nil }
+    }
+
+    /// The same toggle, for the item under the pointer in the chart.
+    private func toggleHovered(_ child: LensItem) {
+        if selection.contains(child.path) { selection.remove(child.path) } else { selection.insert(child.path) }
+        anchorPath = nil
     }
 
     private func remove(_ items: [LensItem]) {
@@ -391,6 +436,10 @@ private struct LensHoverLine: View {
     let item: LensItem
     let parent: LensItem
     let isHover: Bool
+    var selected = false
+    var selectable = false
+    var onToggle: (() -> Void)? = nil
+    var onOpen: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 10) {
@@ -404,6 +453,32 @@ private struct LensHoverLine: View {
                 Text(Format.percent(Double(item.bytes) / Double(parent.bytes), digits: 1)).font(Type.mono(11)).foregroundStyle(Theme.accent)
             }
             Text(Format.bytes(item.bytes)).font(Type.mono(13, weight: .semibold)).foregroundStyle(Theme.ink)
+            if isHover, selectable {
+                // The chart is a picture; asking for a click inside a small
+                // bubble is a precision test. Hovering is easy, so the item
+                // under the pointer can be selected from here.
+                Button { onToggle?() } label: {
+                    Label(selected ? "Deselect" : "Select", systemImage: selected ? "checkmark.square.fill" : "square")
+                        .font(Type.text(11, weight: .medium))
+                        .foregroundStyle(selected ? Theme.accent : Theme.ink)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Capsule().fill(selected ? Theme.accent.opacity(0.14) : Theme.paper))
+                        .overlay(Capsule().stroke(selected ? Theme.accent.opacity(0.6) : Theme.line))
+                }
+                .buttonStyle(.plain)
+                .help(selected ? "Deselect this item" : "Select this item")
+            }
+            if isHover, let onOpen, !item.isAggregate {
+                Button(action: onOpen) {
+                    Image(systemName: "arrow.up.forward.square")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 22, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Open \(item.name)")
+            }
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 8).fill(Theme.line.opacity(0.3)))
@@ -414,7 +489,17 @@ private struct LensHoverLine: View {
         if item.isDirectory || item.isAggregate { parts.append("\(Format.count(item.files)) files") }
         if item.folders > 0 { parts.append("\(Format.count(item.folders)) folders") }
         if let modified = item.modified { parts.append("changed \(Format.relative(modified))") }
-        if !isHover { parts.append("hover for details") } else if item.isAggregate { parts.append("grouped small items") } else { parts.append(Format.abbreviated(item.path)) }
+        if !isHover {
+            parts.append("hover for details")
+        } else if item.isAggregate {
+            parts.append("grouped small items")
+        } else if selected {
+            parts.append("selected · double-click to open")
+        } else if selectable {
+            parts.append("Select to pick it · double-click to open")
+        } else {
+            parts.append(Format.abbreviated(item.path))
+        }
         return parts.joined(separator: " · ")
     }
 }
@@ -427,52 +512,116 @@ struct LensRow: View {
     var highlighted: Bool
     var protected: Bool
     var onHover: (Bool) -> Void = { _ in }
+    var onSelect: () -> Void = {}
     let open: () -> Void
     @State private var hovering = false
+
+    private var selectable: Bool { !protected && !item.isAggregate }
 
     var body: some View {
         let fraction = Double(item.bytes) / Double(parentBytes)
         HStack(spacing: 9) {
-            Button { if !protected { selected.toggle() } } label: {
-                Image(systemName: protected ? (item.isAggregate ? "minus" : "lock.fill") : (selected ? "checkmark.square.fill" : "square"))
-                    .font(.system(size: protected ? 10 : 14))
-                    .foregroundStyle(selected ? Theme.accent : Theme.faint)
-                    .frame(width: 16)
+            // The row is a button, so a click selects at once instead of
+            // waiting out a double-click recognizer. Opening has its own
+            // target; a double-click still opens for the muscle memory.
+            Button {
+                if selectable { onSelect() } else { open() }
+            } label: {
+                HStack(spacing: 9) {
+                    checkbox
+                    RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 4, height: 26)
+                    Image(systemName: LensColors.icon(item)).foregroundStyle(item.isDirectory ? Theme.info : LensColors.kind(item.kind)).frame(width: 16)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.name).font(Type.text(12, weight: .medium)).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.middle)
+                        GeometryReader { proxy in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Theme.line.opacity(0.5))
+                                Capsule().fill(color).frame(width: max(2, proxy.size.width * CGFloat(min(1, fraction))))
+                            }
+                        }
+                        .frame(height: 3)
+                    }
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text(Format.bytes(item.bytes)).font(Type.mono(11, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
+                        Text(Format.percent(fraction, digits: 1)).font(Type.mono(9)).foregroundStyle(Theme.muted)
+                    }
+                    .frame(width: 72, alignment: .trailing)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(protected)
-            .help(item.isAggregate ? "Small items are grouped; click the row to review them one by one" : (protected ? "Protected location" : "Select"))
-            RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 4, height: 26)
-            Image(systemName: LensColors.icon(item)).foregroundStyle(item.isDirectory ? Theme.info : LensColors.kind(item.kind)).frame(width: 16)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.name).font(Type.text(12, weight: .medium)).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.middle)
-                GeometryReader { proxy in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Theme.line.opacity(0.5))
-                        Capsule().fill(color).frame(width: max(2, proxy.size.width * CGFloat(min(1, fraction))))
-                    }
-                }
-                .frame(height: 3)
+            .simultaneousGesture(TapGesture(count: 2).onEnded { open() })
+            Button(action: open) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(hovering ? Theme.accent : Theme.faint)
+                    .frame(width: 26, height: 28)
+                    .contentShape(Rectangle())
             }
-            VStack(alignment: .trailing, spacing: 1) {
-                Text(Format.bytes(item.bytes)).font(Type.mono(11, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
-                Text(Format.percent(fraction, digits: 1)).font(Type.mono(9)).foregroundStyle(Theme.muted)
-            }
-            .frame(width: 72, alignment: .trailing)
-            Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.faint)
+            .buttonStyle(.plain)
+            .help("Open \(item.name)")
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background((hovering || highlighted) ? Theme.line.opacity(0.4) : .clear)
+        .padding(.vertical, 5)
+        .background(rowBackground)
+        .overlay(alignment: .leading) {
+            if selected {
+                RoundedRectangle(cornerRadius: 1.5)
+                    .fill(Theme.accent)
+                    .frame(width: 2.5, height: 20)
+                    .padding(.leading, 2)
+            }
+        }
         .contentShape(Rectangle())
         .onHover { inside in hovering = inside; onHover(inside) }
-        .onTapGesture { open() }
         .contextMenu {
+            if selectable {
+                Button(selected ? "Deselect" : "Select") { onSelect() }
+            }
             if !item.isAggregate {
                 Button("Open") { open() }
                 Button("Reveal in Finder") { EngineActions.reveal(item.path) }
             }
         }
+        .animation(.easeOut(duration: 0.1), value: hovering)
+        .help(helpText)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityAction(named: Text(selectable ? (selected ? "Deselect" : "Select") : "Open")) {
+            if selectable { onSelect() } else { open() }
+        }
+    }
+
+    private var checkbox: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 5)
+                .fill(selected ? Theme.accent : Color.clear)
+            RoundedRectangle(cornerRadius: 5)
+                .strokeBorder(selected ? Theme.accent : (hovering && selectable ? Theme.muted : Theme.lineStrong), lineWidth: 1.4)
+            if item.isAggregate {
+                Image(systemName: "minus").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.muted)
+            } else if protected {
+                Image(systemName: "lock.fill").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.muted)
+            } else if selected {
+                Image(systemName: "checkmark").font(.system(size: 10, weight: .heavy)).foregroundStyle(Theme.paper)
+            }
+        }
+        .frame(width: 18, height: 18)
+        .frame(width: 26, height: 30)
+        .contentShape(Rectangle())
+    }
+
+    private var rowBackground: Color {
+        if selected { return Theme.accent.opacity(hovering ? 0.16 : 0.12) }
+        if hovering || highlighted { return Theme.line.opacity(0.4) }
+        return .clear
+    }
+
+    private var helpText: String {
+        if item.isAggregate { return "Grouped small items · click to review them one by one" }
+        if protected { return "Protected location · click to open" }
+        return selected ? "Click to deselect · double-click to open" : "Click to select · double-click to open"
     }
 }
 

@@ -24,7 +24,15 @@ if [[ "${UNIVERSAL:-0}" == "1" ]]; then
 else
   ARCH_FLAGS=()
 fi
-swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} 2>&1 | grep -E "error|warning: |Compiling|Build complete" | grep -v "^\[" | tail -3 || true
+BUILD_LOG="$(mktemp -t maclean-build)"
+if ! swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} >"$BUILD_LOG" 2>&1; then
+  cat "$BUILD_LOG" >&2
+  rm -f "$BUILD_LOG"
+  echo "release build failed; not packaging a stale app" >&2
+  exit 1
+fi
+grep -E "Compiling|Build complete" "$BUILD_LOG" | tail -3 || true
+rm -f "$BUILD_LOG"
 BIN_DIR="$(swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --show-bin-path)"
 for product in MacLeanApp maclean-monitor; do
   [[ -x "$BIN_DIR/$product" ]] || { echo "missing build product: $product" >&2; exit 1; }
@@ -51,13 +59,28 @@ elif [[ -d "$ROOT/Sources/MacLeanCore/Resources/bin" ]]; then
 fi
 
 # The app runs this binary for scans, listings and removals. local-sign.sh signs
-# every Mach-O file in Contents/Resources/bin with the app's stable identifier.
+# every Mach-O file with the app's stable identifier.
 "$ROOT/scripts/build-rust.sh"
 RUST_BIN="$ROOT/dist/maclean"
 [[ -x "$RUST_BIN" ]] || { echo "missing Rust backend: $RUST_BIN" >&2; exit 1; }
 mkdir -p "$APP/Contents/Resources/bin"
 cp "$RUST_BIN" "$APP/Contents/Resources/bin/maclean"
 chmod 755 "$APP/Contents/Resources/bin/maclean"
+
+# One shared administrator grant lives in this Rust library. The app opens it
+# at runtime (AuthorizationExecuteWithPrivileges is unavailable to Swift), and
+# local-sign.sh signs it with the rest of Resources/bin.
+RUST_ADMIN="$ROOT/dist/libmaclean_admin.dylib"
+[[ -f "$RUST_ADMIN" ]] || { echo "missing Rust administrator bridge: $RUST_ADMIN" >&2; exit 1; }
+cp "$RUST_ADMIN" "$APP/Contents/Resources/bin/libmaclean_admin.dylib"
+chmod 755 "$APP/Contents/Resources/bin/libmaclean_admin.dylib"
+
+# The realtime agent is the Rust monitor too: it owns the XPC Mach service and
+# watches through FSEvents. Replaces the Swift monitor copied above.
+RUST_MONITOR="$ROOT/dist/maclean-monitor"
+[[ -x "$RUST_MONITOR" ]] || { echo "missing Rust monitor: $RUST_MONITOR" >&2; exit 1; }
+cp "$RUST_MONITOR" "$APP/Contents/MacOS/maclean-monitor"
+chmod 755 "$APP/Contents/MacOS/maclean-monitor"
 # The command-line tool is that same binary. Earlier versions kept a separate
 # one at Contents/MacOS/maclean and links into the app point there, so the
 # path stays, as a link to the engine.

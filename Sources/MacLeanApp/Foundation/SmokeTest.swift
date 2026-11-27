@@ -154,6 +154,7 @@ enum SmokeTest {
         (.settings, .settings(.yaraRules)),
         (.settings, .settings(.cliInstall)),
         (.settings, .settings(.appData)),
+        (.settings, .settings(.caches)),
         (.settings, .settings(.shortcuts)),
         (.settings, .settings(.diagnostics)),
         (.settings, .settings(.licenses)),

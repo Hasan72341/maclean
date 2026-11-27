@@ -388,13 +388,18 @@ enum MonitorProbe {
         )
     }
 
-    /// Runs a fixed shell command through the macOS administrator prompt.
+    /// Runs a fixed shell command through the shared administrator grant.
     static func runAsAdmin(_ title: String, _ shellCommand: String) -> MonitorCommandOutput {
-        let escaped = shellCommand.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        let script = "do shell script \"\(escaped)\" with administrator privileges"
-        var output = run(title, "/usr/bin/osascript", ["-e", script], timeout: 180)
-        output.command = "sudo " + shellCommand
-        return output
+        let result = AdminRunner.run(shellCommand, timeout: 180)
+        var output = result.stdout
+        if !result.stderr.isEmpty { output += (output.isEmpty ? "" : "\n") + result.stderr }
+        if result.timedOut { output += "\n(timed out)" }
+        return MonitorCommandOutput(
+            title: title,
+            command: "sudo " + shellCommand,
+            status: result.status,
+            output: output.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
     }
 
     /// Sends a signal; refuses launchd, the kernel, and MacLean itself.

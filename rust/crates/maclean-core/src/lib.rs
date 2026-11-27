@@ -31,6 +31,7 @@ pub mod mail_trash;
 pub mod models;
 pub mod monitor_engine;
 pub mod monitor_protocol;
+pub mod monitor_xpc;
 pub mod panther_corpus;
 pub mod performance;
 pub mod permissions;

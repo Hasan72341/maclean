@@ -136,7 +136,7 @@ struct AppsAdminPanel: View {
         let eligible = paths.filter(AppsAdmin.isEligible)
         if !eligible.isEmpty {
             Card("Needs administrator rights", trailing: "\(eligible.count) item\(eligible.count == 1 ? "" : "s")") {
-                Text("These items are owned by root. MacLean can move them to your Trash after the macOS password prompt, or you can run the commands yourself in Terminal.")
+                Text("These items are owned by root. MacLean can move them to your Trash after one macOS administrator prompt (asked once per session), or you can run the commands yourself in Terminal.")
                     .font(Type.text(12)).foregroundStyle(Theme.muted)
                 ForEach(eligible, id: \.self) { path in
                     HStack {
@@ -149,7 +149,7 @@ struct AppsAdminPanel: View {
                 HStack {
                     ConfirmButton(
                         title: "Move to Trash as Administrator",
-                        message: "macOS will ask for your password. \(eligible.count) root-owned item(s) will be moved to your Trash.",
+                        message: "macOS asks for your password once per session. \(eligible.count) root-owned item(s) will be moved to your Trash.",
                         kind: .destructive,
                         disabled: busy
                     ) {

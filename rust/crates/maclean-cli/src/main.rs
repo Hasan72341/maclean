@@ -68,7 +68,7 @@ struct ParsedArgs {
     positionals: Vec<String>,
 }
 
-const VALUE_FLAGS: [&str; 44] = [
+const VALUE_FLAGS: [&str; 46] = [
     "--cache-dir",
     "--category",
     "--mode",
@@ -113,6 +113,8 @@ const VALUE_FLAGS: [&str; 44] = [
     "--keep",
     "--limit",
     "--app",
+    "--interval",
+    "--count",
 ];
 
 impl ParsedArgs {
@@ -289,6 +291,18 @@ fn print_json<T: Serialize>(value: &T) -> Result<(), CliError> {
     let mut stdout = std::io::stdout();
     let _ = stdout.write_all(text.as_bytes());
     let _ = stdout.write_all(b"\n");
+    Ok(())
+}
+
+fn print_json_line<T: Serialize>(value: &T) -> Result<(), CliError> {
+    let text = serde_json::to_string(value)
+        .map_err(|error| CliError::new(format!("could not encode JSON: {}", error), 1))?;
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(text.as_bytes())
+        .and_then(|_| stdout.write_all(b"\n"))
+        .and_then(|_| stdout.flush())
+        .map_err(|error| CliError::new(format!("could not write JSON: {}", error), 1))?;
     Ok(())
 }
 
@@ -3080,11 +3094,109 @@ fn whitelist_for(
 }
 
 fn status_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    if args.has("--watch") {
+        return status_watch(args);
+    }
     let report = status::collect();
     if args.has("--json") {
         print_json(&report)?;
         return Ok(0);
     }
+    print_status_report(&report);
+    Ok(0)
+}
+
+fn status_watch(args: &ParsedArgs) -> Result<i32, CliError> {
+    let interval = match args.last_value("--interval") {
+        Some(raw) => match raw.parse::<f64>() {
+            Ok(value) if value.is_finite() && value >= 0.05 && value <= 86_400.0 => value,
+            _ => {
+                return Err(CliError::new(
+                    "--interval expects seconds between 0.05 and 86400",
+                    2,
+                ))
+            }
+        },
+        None => 2.0,
+    };
+    let count = match args.last_value("--count") {
+        Some(raw) => Some(raw.parse::<usize>().map_err(|_| {
+            CliError::new("--count expects a non-negative integer", 2)
+        })?),
+        None => None,
+    };
+    if count == Some(0) {
+        return Ok(0);
+    }
+    let json = args.has("--json");
+    let mut seen: HashSet<i32> = HashSet::new();
+    let mut emitted = 0usize;
+    loop {
+        let report = status::collect();
+        let alerts = watch_alerts(&report, &mut seen);
+        if json {
+            let mut value = serde_json::to_value(&report)
+                .map_err(|error| CliError::new(format!("could not encode JSON: {}", error), 1))?;
+            if !alerts.is_empty() {
+                value["alerts"] = serde_json::to_value(&alerts)
+                    .map_err(|error| CliError::new(format!("could not encode JSON: {}", error), 1))?;
+            }
+            print_json_line(&value)?;
+        } else {
+            print_status_report(&report);
+            for alert in &alerts {
+                println!(
+                    "  {} pid {} {} · {:.0}% CPU · {}",
+                    color("1;33", "ALERT"),
+                    alert.pid,
+                    alert.name,
+                    alert.cpu,
+                    human_bytes(alert.memory_bytes as i64)
+                );
+            }
+        }
+        emitted += 1;
+        if count.map_or(false, |limit| emitted >= limit) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_secs_f64(interval));
+    }
+    Ok(0)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProcessAlert {
+    pid: i32,
+    name: String,
+    cpu: f64,
+    memory_bytes: u64,
+    kind: &'static str,
+}
+
+fn watch_alerts(report: &status::Status, seen: &mut HashSet<i32>) -> Vec<ProcessAlert> {
+    let mut alerts = Vec::new();
+    for process in &report.top_processes {
+        if seen.contains(&process.pid) {
+            continue;
+        }
+        let cpu = process.cpu >= 50.0;
+        let memory = process.memory_bytes >= 2 * 1024 * 1024 * 1024;
+        if cpu || memory {
+            alerts.push(ProcessAlert {
+                pid: process.pid,
+                name: process.name.clone(),
+                cpu: process.cpu,
+                memory_bytes: process.memory_bytes,
+                kind: if cpu { "cpu" } else { "memory" },
+            });
+            seen.insert(process.pid);
+        }
+    }
+    alerts
+}
+
+fn print_status_report(report: &status::Status) {
 
     println!(
         "{} {}",
@@ -3208,7 +3320,6 @@ fn status_command(args: &ParsedArgs) -> Result<i32, CliError> {
             );
         }
     }
-    Ok(0)
 }
 
 fn duration(seconds: u64) -> String {
@@ -3336,21 +3447,31 @@ fn pad_right(text: &str, width: usize) -> String {
 }
 
 fn completion_command(args: &ParsedArgs) -> Result<i32, CliError> {
-    let shell = match args.positionals.first() {
-        Some(value) => value.as_str(),
+    let shell_name = match args.positionals.first() {
+        Some(value) => value.clone(),
         None => {
-            println!("usage: maclean completion <bash|zsh|fish>");
+            println!("usage: maclean completion <bash|zsh|fish> [--json]");
             return Ok(2);
         }
     };
-    let Some(shell) = completion::Shell::parse(shell) else {
+    let Some(shell) = completion::Shell::parse(&shell_name) else {
         return Err(CliError::new(
-            format!("unknown shell '{}'. Use bash, zsh or fish.", shell),
+            format!("unknown shell '{}'. Use bash, zsh or fish.", shell_name),
             2,
         ));
     };
     let program = invoked_name();
-    print!("{}", completion::for_shell(shell, &program));
+    let script = completion::for_shell(shell, &program);
+    if args.has("--json") {
+        print_json(&serde_json::json!({
+            "command": "completion",
+            "program": program,
+            "shell": shell_name,
+            "completion": script,
+        }))?;
+    } else {
+        print!("{}", script);
+    }
     Ok(0)
 }
 
@@ -3361,17 +3482,37 @@ fn touchid_command(args: &ParsedArgs) -> Result<i32, CliError> {
         None => auth::PamPaths::system(),
     };
     let supported = auth::hardware_supports_touch_id(runner.as_ref());
-    let privileged = auth::Privileged::sudo(runner.as_ref());
+    let privileged = if unsafe { libc::geteuid() } == 0 {
+        auth::Privileged::direct(runner.as_ref())
+    } else {
+        auth::Privileged::sudo(runner.as_ref())
+    };
     let touchid = auth::TouchId {
         paths,
         privileged: &privileged,
         supported,
     };
     let status = touchid.status();
+    let json = args.has("--json");
 
     let direction = match args.positionals.first().map(|value| value.as_str()) {
         Some("status") | None => {
-            print_touchid_status(&status);
+            if json {
+                print_json(&serde_json::json!({
+                    "command": "touchid",
+                    "action": "status",
+                    "supported": status.supported,
+                    "enabled": status.enabled_in_sudo_local || status.enabled_in_sudo,
+                    "enabled_in_sudo_local": status.enabled_in_sudo_local,
+                    "enabled_in_sudo": status.enabled_in_sudo,
+                    "sudo_local_exists": status.sudo_local_exists,
+                    "sudo_local": touchid.paths.sudo_local.to_string_lossy(),
+                    "sudo": touchid.paths.sudo.to_string_lossy(),
+                    "read_only": true,
+                }))?;
+            } else {
+                print_touchid_status(&status);
+            }
             return Ok(0);
         }
         Some("enable") => auth::Direction::Enable,
@@ -3383,24 +3524,76 @@ fn touchid_command(args: &ParsedArgs) -> Result<i32, CliError> {
             ))
         }
     };
+    let action = match direction {
+        auth::Direction::Enable => "enable",
+        auth::Direction::Disable => "disable",
+    };
 
     let plan = touchid.plan(direction);
     if plan.already_in_state() {
-        match direction {
-            auth::Direction::Enable => {
-                println!(
-                    "{}",
-                    color("1;32", "Touch ID is already enabled for sudo. Nothing to change.")
-                );
-            }
-            auth::Direction::Disable => {
-                println!(
-                    "{}",
-                    color("1;32", "Touch ID is not enabled for sudo. Nothing to change.")
-                );
+        if json {
+            print_json(&serde_json::json!({
+                "command": "touchid",
+                "action": action,
+                "supported": status.supported,
+                "already_in_state": true,
+                "dry_run": !args.has("--yes") || args.has("--dry-run"),
+                "applied": false,
+                "path": plan.path.to_string_lossy(),
+                "line": plan.line,
+                "backup": plan.backup.as_ref().map(|path| path.to_string_lossy().into_owned()),
+            }))?;
+        } else {
+            match direction {
+                auth::Direction::Enable => {
+                    println!(
+                        "{}",
+                        color("1;32", "Touch ID is already enabled for sudo. Nothing to change.")
+                    );
+                }
+                auth::Direction::Disable => {
+                    println!(
+                        "{}",
+                        color("1;32", "Touch ID is not enabled for sudo. Nothing to change.")
+                    );
+                }
             }
         }
         return Ok(0);
+    }
+
+    if json {
+        if args.has("--dry-run") || !args.has("--yes") {
+            print_json(&serde_json::json!({
+                "command": "touchid",
+                "action": action,
+                "supported": status.supported,
+                "already_in_state": false,
+                "dry_run": true,
+                "applied": false,
+                "path": plan.path.to_string_lossy(),
+                "line": plan.line,
+                "backup": plan.backup.as_ref().map(|path| path.to_string_lossy().into_owned()),
+            }))?;
+            return Ok(0);
+        }
+        return match touchid.apply(&plan) {
+            Ok(applied) => {
+                print_json(&serde_json::json!({
+                    "command": "touchid",
+                    "action": action,
+                    "supported": status.supported,
+                    "already_in_state": false,
+                    "dry_run": false,
+                    "applied": true,
+                    "path": applied.path.to_string_lossy(),
+                    "line": plan.line,
+                    "backup": applied.backup.as_ref().map(|path| path.to_string_lossy().into_owned()),
+                }))?;
+                Ok(0)
+            }
+            Err(error) => Err(CliError::new(error, 1)),
+        };
     }
 
     let verb = match direction {
@@ -3426,7 +3619,7 @@ fn touchid_command(args: &ParsedArgs) -> Result<i32, CliError> {
         color("2", "Only /etc/pam.d/sudo_local is edited; /etc/pam.d/sudo is never touched.")
     );
 
-    if args.has("--dry-run") || args.has("--json") {
+    if args.has("--dry-run") {
         println!("{}", color("2", "Dry run: nothing was written."));
         return Ok(0);
     }
@@ -3972,8 +4165,8 @@ fn purge_paths_command(args: &ParsedArgs) -> Result<i32, CliError> {
     Ok(0)
 }
 
-fn print_help() {
-    println!(
+fn help_text() -> String {
+    format!(
         "maclean {} — a safe, open-source macOS cleaner
 
 USAGE
@@ -3992,7 +4185,7 @@ USAGE
                [--no-cache] [--cache-dir <dir>] [--clear-cache] [--verify-cache]
   maclean mail [--trash] [--apply --yes] [--permanent] [--include-caution] [--force] [--json]
   maclean permissions [--json]
-  maclean permissions --reset <service> --bundle <bundle> --apply --yes
+  maclean permissions --reset <service> --bundle <bundle> --apply --yes [--json]
   maclean photos [--similar] [--library <photoslibrary>]... [--apply --yes] [--permanent] [--json]
   maclean system [--json]
   maclean system --apply --yes --permanent [--include <kind>]... [--json]
@@ -4019,13 +4212,13 @@ MOLE-COMPATIBLE
   maclean analyze [path] [--json]                (alias of lens; analyse too)
   lens modes: full (default, exact, uses the repeat cache) and fast
   (Spotlight preview, approximate and labelled; falls back to full).
-  maclean status [--json]
+  maclean status [--json] [--watch [--interval <seconds>] [--count <n>]]
   maclean history [--json] [--limit <n>]
-  maclean purge [--paths] [--include-empty] [--dry-run] [--yes]
+  maclean purge [--paths] [--include-empty] [--dry-run] [--yes] [--json]
   maclean installer [--dry-run] [--apply --yes] [--json]
   maclean slim [--dry-run] [--apply --yes] [--no-resign] [--json]
-  maclean touchid [status|enable|disable] [--dry-run] [--yes]
-  maclean completion bash|zsh|fish
+  maclean touchid [status|enable|disable] [--dry-run] [--yes] [--json]
+  maclean completion bash|zsh|fish [--json]
   maclean uninstall --list [--json]
 
   Running `maclean` with no arguments on a terminal opens the interactive
@@ -4033,8 +4226,8 @@ MOLE-COMPATIBLE
   wins over --apply. The whitelist, whitelist_optimize and purge_paths files
   under ~/.config/mole are read in Mole's format.
 
-  maclean help
-  maclean version
+  maclean help [--json]
+  maclean version [--json]
 
 CATEGORIES
   system   User/system/sandbox caches, logs, crash reports, saved state, mail downloads
@@ -4068,7 +4261,11 @@ EXAMPLES
   maclean purge --path ~/Projects
   maclean scan --json | jq '.items[0]'",
         VERSION
-    );
+    )
+}
+
+fn print_help() {
+    println!("{}", help_text());
 }
 
 fn home_directory() -> PathBuf {
@@ -4082,25 +4279,66 @@ fn run(raw: &[String]) -> Result<i32, CliError> {
     let args = ParsedArgs::parse(&arguments)?;
 
     if args.has("--version") || args.command.as_deref() == Some("version") {
-        println!("{} {}", program, VERSION);
+        if args.has("--json") {
+            print_json(&serde_json::json!({
+                "program": program,
+                "version": VERSION,
+                "os": std::env::consts::OS,
+                "arch": std::env::consts::ARCH,
+            }))?;
+        } else {
+            println!("{} {}", program, VERSION);
+        }
         return Ok(0);
     }
 
     if let Some(command) = args.command.as_deref() {
         if command_help_requested(args.has("--help"), &args) {
             if let Some(text) = mole_compat::command_help(&program, command) {
-                println!("{}", text);
+                if args.has("--json") {
+                    print_json(&serde_json::json!({
+                        "program": program,
+                        "command": command,
+                        "help": text,
+                    }))?;
+                } else {
+                    println!("{}", text);
+                }
                 return Ok(0);
             }
         }
     }
 
     if args.has("--help") || args.command.as_deref() == Some("help") {
-        if mole_entry {
-            println!("{}", mole_compat::help(&program, VERSION));
+        let text = if mole_entry {
+            mole_compat::help(&program, VERSION)
         } else {
-            print_help();
+            help_text()
+        };
+        if args.has("--json") {
+            print_json(&serde_json::json!({
+                "program": program,
+                "version": VERSION,
+                "help": text,
+            }))?;
+        } else {
+            println!("{}", text);
         }
+        return Ok(0);
+    }
+
+    // A bare `--json` with no command asks for the help catalog.
+    if args.command.is_none() && args.has("--json") {
+        let text = if mole_entry {
+            mole_compat::help(&program, VERSION)
+        } else {
+            help_text()
+        };
+        print_json(&serde_json::json!({
+            "program": program,
+            "version": VERSION,
+            "help": text,
+        }))?;
         return Ok(0);
     }
 
@@ -4219,6 +4457,10 @@ fn command_help_requested(help: bool, args: &ParsedArgs) -> bool {
 }
 
 fn interactive(program: &str) -> Result<i32, CliError> {
+    classic_interactive(program)
+}
+
+fn classic_interactive(program: &str) -> Result<i32, CliError> {
     let entries = interactive::menu();
     let items: Vec<tui::MenuItem> = entries.iter().map(|(_, item)| item.clone()).collect();
     loop {
@@ -4597,8 +4839,56 @@ fn main() {
             }
         }
         Err(error) => {
-            eprintln!("{}: {}", invoked_name(), error.message);
+            if raw.iter().any(|argument| argument == "--json") {
+                let payload = serde_json::json!({"error": error.message, "code": error.code});
+                if let Ok(text) = serde_json::to_string(&payload) {
+                    eprintln!("{}", text);
+                } else {
+                    eprintln!("{}: {}", invoked_name(), error.message);
+                }
+            } else {
+                eprintln!("{}: {}", invoked_name(), error.message);
+            }
             std::process::exit(error.code);
         }
+    }
+}
+
+#[cfg(test)]
+mod status_watch_tests {
+    use super::*;
+
+    #[test]
+    fn alerts_only_new_heavy_processes() {
+        let mut status = status::Status::default();
+        status.top_processes = vec![
+            status::Process {
+                pid: 1,
+                cpu: 90.0,
+                memory_bytes: 1024,
+                name: "hot".into(),
+            },
+            status::Process {
+                pid: 2,
+                cpu: 1.0,
+                memory_bytes: 3 * 1024 * 1024 * 1024,
+                name: "fat".into(),
+            },
+        ];
+        let mut seen = HashSet::new();
+        let first = watch_alerts(&status, &mut seen);
+        assert_eq!(first.len(), 2);
+        assert!(first.iter().any(|alert| alert.kind == "cpu"));
+        assert!(first.iter().any(|alert| alert.kind == "memory"));
+        assert!(watch_alerts(&status, &mut seen).is_empty());
+        status.top_processes.push(status::Process {
+            pid: 3,
+            cpu: 70.0,
+            memory_bytes: 0,
+            name: "new".into(),
+        });
+        let third = watch_alerts(&status, &mut seen);
+        assert_eq!(third.len(), 1);
+        assert_eq!(third[0].pid, 3);
     }
 }

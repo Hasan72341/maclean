@@ -97,12 +97,12 @@ struct PrivacySortPicker: View {
     @Binding var sort: PrivacySort
 
     var body: some View {
-        Picker("Sort", selection: $sort) {
-            ForEach(PrivacySort.allCases) { Text($0.rawValue).tag($0) }
-        }
-        .pickerStyle(.segmented)
+        EditorialSegmented(
+            options: PrivacySort.allCases,
+            title: { $0.rawValue },
+            selection: $sort
+        )
         .flexibleWidth(220)
-        .labelsHidden()
     }
 }
 

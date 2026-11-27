@@ -55,7 +55,7 @@ const PURGE_OPTIONS: &str =
 const INSTALLER_OPTIONS: &str =
     "--dry-run -n --min-size --older-than --include-caution --permanent --apply --yes --debug --json --help -h";
 const SLIM_OPTIONS: &str = "--dry-run -n --apply --yes --json --no-resign --help -h";
-const TOUCHID_OPTIONS: &str = "--help -h";
+const TOUCHID_OPTIONS: &str = "--json --dry-run --yes --help -h";
 
 pub fn for_shell(shell: Shell, program: &str) -> String {
     match shell {

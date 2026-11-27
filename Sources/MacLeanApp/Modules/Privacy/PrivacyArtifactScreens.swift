@@ -126,7 +126,7 @@ struct PrivacyArtifactListScreen: View {
 
     private func breakdown(_ all: [Artifact]) -> some View {
         let groups = Dictionary(grouping: all, by: \.group).map { ($0.key, $0.value.reduce(Int64(0)) { $0 + $1.bytes }) }.sorted { $0.1 > $1.1 }
-        let palette: [Color] = [Theme.accent, Theme.info, Theme.warning, Theme.success, Theme.danger, Theme.muted, Theme.lineStrong, Theme.ink]
+        let palette: [Color] = [Theme.accent, Theme.info, Theme.warning, Theme.success, Theme.plum, Theme.danger, Theme.sand, Theme.muted]
         return Card("Composition") {
             StackedBar(segments: groups.enumerated().map { index, entry in
                 StackedBar.Segment(label: entry.0, value: Double(entry.1), color: palette[index % palette.count], text: Format.bytes(entry.1))

@@ -132,6 +132,7 @@ struct SpaceFileList: View {
             value: showSizes ? Format.bytes(file.bytes) : nil,
             badge: b?.0,
             badgeTint: b?.1 ?? Theme.warning,
+            selectable: refusal == nil,
             onOpen: {
                 nav.push(.space(file.isDirectory ? .lens(file.path) : .fileDetail(file.path)))
             },
@@ -355,7 +356,7 @@ struct SpaceTreemap: View {
 }
 
 enum SpacePalette {
-    static let colors: [Color] = [Theme.accent, Theme.info, Theme.success, Theme.warning, Color(nsColor: .systemPurple), Theme.danger, Color(nsColor: .systemTeal), Color(nsColor: .systemPink)]
+    static let colors: [Color] = [Theme.accent, Theme.info, Theme.success, Theme.warning, Theme.plum, Theme.danger, Theme.sand, Theme.muted]
     static func color(_ index: Int) -> Color { colors[index % colors.count] }
 }
 
