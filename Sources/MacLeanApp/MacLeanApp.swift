@@ -1,3 +1,5 @@
+import AppKit
+import Carbon
 import Foundation
 import MacLeanCore
 import SwiftUI
@@ -235,6 +237,16 @@ final class MacLeanAppDelegate: NSObject, NSApplicationDelegate {
             if SmokeTest.directory == nil { MenuBarController.shared.start() }
             ThreatWatcher.shared.start()
             Notifier.configure()
+            // Finder's Services/Quick Action menu and maclean:// URLs both
+            // land here and route into the existing uninstall review.
+            NSApp.servicesProvider = self
+            NSUpdateDynamicServices()
+            NSAppleEventManager.shared().setEventHandler(
+                self,
+                andSelector: #selector(handleGetURL(_:withReplyEvent:)),
+                forEventClass: AEEventClass(kInternetEventClass),
+                andEventID: AEEventID(kAEGetURL)
+            )
             if SmokeTest.directory == nil { Updater.shared.start() }
             // Start quietly in the menu bar when asked to (never during smoke tests).
             if !settings.openWindowAtLaunch, settings.showInMenuBar, SmokeTest.directory == nil {
@@ -277,4 +289,81 @@ final class MacLeanAppDelegate: NSObject, NSApplicationDelegate {
 
     /// Dock icon clicked with no window open: bring the window back.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { true }
+
+    // MARK: - Uninstall entry points
+
+    /// Finder › Services/Quick Actions: "Uninstall with MacLean".
+    @objc func uninstallFromFinder(
+        _ pboard: NSPasteboard,
+        userData: String,
+        error: UnsafeMutablePointer<NSString>
+    ) {
+        let urls = pboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL] ?? []
+        guard let app = urls.first(where: Self.isApplication) else {
+            error.pointee = "Select an application bundle to uninstall."
+            return
+        }
+        routeToUninstall(app.path)
+    }
+
+    /// maclean://uninstall?path=/Applications/Foo.app
+    @objc private func handleGetURL(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
+        guard let text = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue,
+              let url = URL(string: text) else { return }
+        openUninstallURL(url)
+    }
+
+    /// URL schemes opened while MacLean is already running.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            if url.scheme?.lowercased() == "maclean" {
+                openUninstallURL(url)
+            } else if Self.isApplication(url) {
+                routeToUninstall(url.path)
+            }
+        }
+    }
+
+    static func uninstallPath(from url: URL) -> String? {
+        guard url.scheme?.lowercased() == "maclean" else { return nil }
+        guard url.host?.lowercased() == "uninstall" else { return nil }
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let path = components.queryItems?.first(where: { $0.name == "path" })?.value,
+              !path.isEmpty else { return nil }
+        return (path as NSString).expandingTildeInPath
+    }
+
+    private func openUninstallURL(_ url: URL) {
+        guard let path = Self.uninstallPath(from: url) else { return }
+        routeToUninstall(path)
+    }
+
+    private func routeToUninstall(_ path: String) {
+        let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+        guard Self.isApplication(url) else {
+            MainActor.assumeIsolated {
+                ToastCenter.shared.show("Only an application bundle can be uninstalled.", error: true)
+            }
+            return
+        }
+        // The existing review screen owns the preview, sizes, selection and
+        // Trash move. Every entry point lands on that one screen.
+        MainActor.assumeIsolated {
+            Navigator.shared.go(.apps, .apps(.uninstallPlan(url.path)))
+            MenuBarPanel.showMainWindow()
+        }
+    }
+
+    static func isApplication(_ url: URL) -> Bool {
+        // A bundle extension is not enough: the service can be invoked on
+        // stale aliases, so require an actual bundle on disk.
+        guard url.pathExtension.lowercased() == "app" else { return false }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else { return false }
+        return FileManager.default.fileExists(atPath: url.appendingPathComponent("Contents/Info.plist").path)
+    }
 }

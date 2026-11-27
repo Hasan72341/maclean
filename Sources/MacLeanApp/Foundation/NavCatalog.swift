@@ -115,6 +115,7 @@ enum NavCatalog {
         case .dashboard: keywords = "home overview monitor live system status"
         case .cleanup: keywords = "smart scan junk caches logs clean free space"
         case .apps: keywords = "apps uninstall remove programs"
+        case .homebrew: keywords = "homebrew brew formulae casks packages services taps"
         case .privacy: keywords = "traces history tracks"
         case .performance: keywords = "speed startup optimize slow"
         case .space: keywords = "storage disk files folders"
@@ -135,6 +136,7 @@ enum NavCatalog {
         case .dashboard: return dashboard
         case .cleanup: return cleanup
         case .apps: return apps
+        case .homebrew: return homebrew
         case .privacy: return privacy
         case .performance: return performance
         case .space: return space
@@ -216,6 +218,20 @@ enum NavCatalog {
             p(.appStoreApps, "bag", "mac app store"),
             p(.otherApps, "shippingbox", "downloaded packages outside store"),
             p(.architectures, "cpu", "intel apple silicon universal rosetta"),
+        ]
+    }
+
+    private static var homebrew: [NavDestination] {
+        func p(_ route: HomebrewRoute, _ icon: String, _ keywords: String = "", pinned: Bool = false) -> NavDestination {
+            page(.homebrew, .homebrew(route), icon, keywords, pinned: pinned)
+        }
+        return [
+            p(.installed, "shippingbox", "installed packages formulae casks brew list uninstall remove", pinned: true),
+            p(.search, "magnifyingglass", "search find install brew packages", pinned: true),
+            p(.outdated, "arrow.triangle.2.circlepath", "outdated updates upgrade newer versions", pinned: true),
+            p(.services, "gearshape.2", "brew services start stop daemon", pinned: true),
+            p(.taps, "square.stack.3d.up", "brew tap repositories", pinned: true),
+            p(.maintenance, "wrench.and.screwdriver", "brew update cleanup doctor maintenance", pinned: true),
         ]
     }
 

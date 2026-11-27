@@ -6,6 +6,7 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
     case dashboard
     case cleanup
     case apps
+    case homebrew
     case privacy
     case performance
     case space
@@ -19,6 +20,7 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
         case .dashboard: return "Dashboard"
         case .cleanup: return "Cleanup"
         case .apps: return "Applications"
+        case .homebrew: return "Homebrew"
         case .privacy: return "Privacy"
         case .performance: return "Performance"
         case .space: return "Space & Files"
@@ -32,6 +34,7 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
         case .dashboard: return "gauge.with.dots.needle.67percent"
         case .cleanup: return "archivebox"
         case .apps: return "square.stack.3d.up"
+        case .homebrew: return "shippingbox"
         case .privacy: return "hand.raised"
         case .performance: return "speedometer"
         case .space: return "internaldrive"
@@ -43,7 +46,7 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
     var group: String {
         switch self {
         case .dashboard: return "Overview"
-        case .cleanup, .apps, .privacy: return "Clean"
+        case .cleanup, .apps, .homebrew, .privacy: return "Clean"
         case .performance, .space: return "Speed & Space"
         case .protection: return "Security"
         case .settings: return "App"
@@ -57,6 +60,7 @@ enum Route: Hashable {
     case monitor(MonitorRoute)
     case cleanup(CleanupRoute)
     case apps(AppsRoute)
+    case homebrew(HomebrewRoute)
     case privacy(PrivacyRoute)
     case performance(PerformanceRoute)
     case space(SpaceRoute)
@@ -68,6 +72,7 @@ enum Route: Hashable {
         case .monitor(let route): return MonitorModule.title(route)
         case .cleanup(let route): return CleanupModule.title(route)
         case .apps(let route): return AppsModule.title(route)
+        case .homebrew(let route): return HomebrewModule.title(route)
         case .privacy(let route): return PrivacyModule.title(route)
         case .performance(let route): return PerformanceModule.title(route)
         case .space(let route): return SpaceModule.title(route)
@@ -229,6 +234,7 @@ struct SectionRootView: View {
         case .dashboard: MonitorModule.root()
         case .cleanup: CleanupModule.root()
         case .apps: AppsModule.root()
+        case .homebrew: HomebrewModule.root()
         case .privacy: PrivacyModule.root()
         case .performance: PerformanceModule.root()
         case .space: SpaceModule.root()
@@ -247,6 +253,7 @@ struct RouteView: View {
         case .monitor(let route): MonitorModule.destination(route)
         case .cleanup(let route): CleanupModule.destination(route)
         case .apps(let route): AppsModule.destination(route)
+        case .homebrew(let route): HomebrewModule.destination(route)
         case .privacy(let route): PrivacyModule.destination(route)
         case .performance(let route): PerformanceModule.destination(route)
         case .space(let route): SpaceModule.destination(route)

@@ -71,10 +71,11 @@ public enum ProcessRunner {
         }
 
         let finished = DispatchSemaphore(value: 0)
-        DispatchQueue.global(qos: .userInitiated).async {
-            process.waitUntilExit()
-            finished.signal()
-        }
+        // A termination handler signals without needing a pool or global-queue
+        // thread. Waiting from a cooperative thread used to starve when every
+        // pool thread was itself waiting on a child, so an instantly-finished
+        // tool looked timed out.
+        process.terminationHandler = { _ in finished.signal() }
 
         let timedOut = finished.wait(timeout: .now() + timeout) == .timedOut
         if timedOut {

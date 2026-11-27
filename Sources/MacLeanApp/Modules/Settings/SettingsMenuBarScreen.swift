@@ -91,6 +91,21 @@ struct SettingsMenuBarScreen: View {
                     isOn: $settings.notifyThreats)
             }
 
+            Card("Sentinel") {
+                VStack(alignment: .leading, spacing: 12) {
+                    row("Clean up leftovers when apps are moved to Trash",
+                        detail: "The agent watches ~/.Trash. When an app lands there, MacLean finds its leftover files through the same engine and App Leftovers review.",
+                        isOn: $settings.sentinelEnabled)
+                    row("Clean automatically instead of asking",
+                        detail: "Off: a notification offers the App Leftovers review first. On: only safe, auto-selected leftovers are removed.",
+                        isOn: $settings.sentinelAutoClean)
+                        .disabled(!settings.sentinelEnabled)
+                    Text("Sentinel works while realtime malware monitoring is stopped; it only needs the background monitor installed. Nothing is removed outside the existing ArtifactCleaner checks.")
+                        .font(Type.text(11)).foregroundStyle(Theme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
             NavRow(icon: "waveform.path.ecg", title: "Refresh interval", subtitle: "How often live numbers update (shared with the whole app)", value: SettingsMonitoringScreen.label(shape.intervalSeconds), route: .settings(.monitoring))
             Text("The number next to the menu bar icon moves when it has changed by enough to notice (5 points of CPU or memory, 2% of the free space), at most every \(Int(MenuBarReadout.shared.refreshSeconds)) s; a smaller change is shown after \(Int(MenuBarReadout.settleSeconds / 60)) minutes. macOS redraws the item once for every Space and display, so a number that followed every sample would cost more CPU than the rest of MacLean.")
                 .font(Type.text(11)).foregroundStyle(Theme.muted)

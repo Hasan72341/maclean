@@ -1,0 +1,519 @@
+import SwiftUI
+
+// MARK: - Overview
+
+struct HomebrewOverviewScreen: View {
+    @ObservedObject private var store = HomebrewStore.shared
+    @EnvironmentObject private var nav: Navigator
+
+    var body: some View {
+        ScreenScaffold("Homebrew", subtitle: "Packages, services and taps managed by Homebrew") {
+            RefreshLine(state: store.installedState) { store.loadInstalled(force: true) }
+        } content: {
+            TileGrid {
+                StatTile(label: "Formulae", value: Format.count(store.formulae.count), icon: "shippingbox")
+                StatTile(label: "Casks", value: Format.count(store.casks.count), icon: "macwindow")
+                StatTile(
+                    label: "Outdated",
+                    value: Format.count(store.outdated.count),
+                    tint: store.outdated.isEmpty ? Theme.success : Theme.warning,
+                    icon: "arrow.triangle.2.circlepath"
+                )
+                StatTile(label: "Services", value: Format.count(store.services.count), icon: "gearshape.2")
+                StatTile(label: "Taps", value: Format.count(store.taps.count), icon: "square.stack.3d.up")
+                StatTile(
+                    label: "Homebrew",
+                    value: store.brewVersion.isEmpty ? "—" : store.brewVersion,
+                    detail: store.prefix.isEmpty ? "not detected" : Format.abbreviated(store.prefix),
+                    icon: "cup.and.saucer"
+                )
+            }
+
+            if let error = store.lastError {
+                ErrorPanel(message: error) { store.loadInstalled(force: true) }
+            }
+
+            SectionHeader(title: "Manage")
+            VStack(spacing: 2) {
+                NavRow(icon: "shippingbox", title: "Installed Packages", subtitle: "Formulae and casks", value: Format.count(store.packages.count), route: .homebrew(.installed))
+                NavRow(icon: "magnifyingglass", title: "Search Packages", subtitle: "Find and install from Homebrew", route: .homebrew(.search))
+                NavRow(icon: "arrow.triangle.2.circlepath", title: "Outdated Packages", subtitle: "Update what Homebrew can update", value: Format.count(store.outdated.count), route: .homebrew(.outdated))
+                NavRow(icon: "gearshape.2", title: "Services", subtitle: "Start and stop brew services", value: Format.count(store.services.count), route: .homebrew(.services))
+                NavRow(icon: "square.stack.3d.up", title: "Taps", subtitle: "Add or remove package repositories", value: Format.count(store.taps.count), route: .homebrew(.taps))
+                NavRow(icon: "wrench.and.screwdriver", title: "Maintenance", subtitle: "brew update, cleanup and doctor", route: .homebrew(.maintenance))
+            }
+        }
+        .task {
+            store.loadInstalledIfNeeded()
+            store.loadServicesIfNeeded()
+            store.loadTapsIfNeeded()
+        }
+    }
+}
+
+// MARK: - Installed
+
+enum HomebrewFilter: String, CaseIterable, Identifiable {
+    case all = "All"
+    case formulae = "Formulae"
+    case casks = "Casks"
+    case outdated = "Outdated"
+
+    var id: String { rawValue }
+
+    func includes(_ package: BrewPackage) -> Bool {
+        switch self {
+        case .all: return true
+        case .formulae: return package.kind == "formula"
+        case .casks: return package.isCask
+        case .outdated: return package.outdated
+        }
+    }
+}
+
+struct HomebrewInstalledScreen: View {
+    @ObservedObject private var store = HomebrewStore.shared
+    @State private var query = ""
+    @State private var filter: HomebrewFilter = .all
+
+    private var visible: [BrewPackage] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return store.packages
+            .filter { filter.includes($0) }
+            .filter { package in
+                guard !needle.isEmpty else { return true }
+                return package.name.lowercased().contains(needle)
+                    || (package.displayName?.lowercased().contains(needle) ?? false)
+                    || (package.description?.lowercased().contains(needle) ?? false)
+            }
+            .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+    }
+
+    var body: some View {
+        ScreenScaffold("Installed Packages", subtitle: "Formulae and casks managed by Homebrew") {
+            RefreshLine(state: store.installedState) { store.loadInstalled(force: true) }
+        } content: {
+            HStack(spacing: 12) {
+                SearchField(text: $query, prompt: "Filter installed packages")
+                Picker("Show", selection: $filter) {
+                    ForEach(HomebrewFilter.allCases) { option in
+                        Text(option.rawValue).tag(option)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .flexibleWidth(360)
+            }
+            if let error = store.lastError {
+                ErrorPanel(message: error) { store.loadInstalled(force: true) }
+            }
+            AppsStateGate(
+                state: store.installedState,
+                isEmpty: store.packages.isEmpty,
+                emptyIcon: "shippingbox",
+                emptyTitle: "No Homebrew packages",
+                emptyMessage: "Use Search Packages to install a formula or cask.",
+                retry: { store.loadInstalled(force: true) }
+            ) {
+                VStack(spacing: 2) {
+                    ForEach(visible) { package in
+                        HomebrewPackageRow(package: package, store: store)
+                    }
+                }
+            }
+        }
+        .task { store.loadInstalledIfNeeded() }
+    }
+}
+
+struct HomebrewPackageRow: View {
+    let package: BrewPackage
+    @ObservedObject var store: HomebrewStore
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: package.isCask ? "macwindow" : "shippingbox")
+                .frame(width: 20)
+                .foregroundStyle(Theme.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(package.title)
+                        .font(Type.text(13, weight: .medium))
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(1)
+                    Text(package.kind.uppercased())
+                        .font(Type.mono(9))
+                        .foregroundStyle(Theme.faint)
+                    if package.pinned {
+                        Text("PINNED")
+                            .font(Type.mono(9))
+                            .foregroundStyle(Theme.faint)
+                    }
+                }
+                HStack(spacing: 8) {
+                    if let version = package.version {
+                        Text(version).font(Type.mono(10)).foregroundStyle(Theme.muted)
+                    }
+                    if package.outdated {
+                        Text("→ \(package.latestVersion ?? "newer")")
+                            .font(Type.mono(10))
+                            .foregroundStyle(Theme.warning)
+                    }
+                    if let tap = package.tap {
+                        Text(tap).font(Type.mono(9)).foregroundStyle(Theme.faint)
+                    }
+                }
+            }
+            Spacer()
+            if store.busy.contains("upgrade:\(package.name)") || store.busy.contains("uninstall:\(package.name)") {
+                ProgressView().controlSize(.small)
+            }
+            if package.outdated {
+                ConfirmButton(
+                    title: "Update",
+                    message: "Upgrade \(package.name) with Homebrew?",
+                    kind: .secondary,
+                    disabled: store.busy.contains("upgrade:\(package.name)")
+                ) {
+                    Task { await store.upgrade(package) }
+                }
+            }
+            ConfirmButton(
+                title: "Uninstall",
+                message: "Uninstall \(package.name) with Homebrew? The cask's zap files are removed too; unrelated documents are not touched.",
+                kind: .destructive,
+                disabled: store.busy.contains("uninstall:\(package.name)")
+            ) {
+                Task { await store.uninstall(package) }
+            }
+        }
+        .padding(.vertical, 5)
+    }
+}
+
+// MARK: - Search
+
+struct HomebrewSearchScreen: View {
+    @ObservedObject private var store = HomebrewStore.shared
+    @State private var query = ""
+
+    var body: some View {
+        ScreenScaffold("Search Packages", subtitle: "Find formulae and casks in Homebrew") {
+            EmptyView()
+        } content: {
+            HStack(spacing: 10) {
+                SearchField(text: $query, prompt: "wget, firefox, …")
+                Button("Search") {
+                    Task { await store.search(query) }
+                }
+                .buttonStyle(EditorialButtonStyle(kind: .primary))
+                .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.searchState.isLoading)
+            }
+
+            if case .loading = store.searchState {
+                LoadingPanel(text: "Searching Homebrew…")
+            }
+            if case .failed(let message) = store.searchState {
+                ErrorPanel(message: message) { Task { await store.search(query) } }
+            }
+            if store.searchState.loadedAt != nil {
+                if store.searchResults.isEmpty {
+                    EmptyPanel(icon: "magnifyingglass", title: "No packages found", message: "Try a shorter name.")
+                } else {
+                    VStack(spacing: 2) {
+                        ForEach(store.searchResults) { package in
+                            HomebrewSearchRow(package: package, store: store)
+                        }
+                    }
+                }
+            }
+            if let error = store.lastError {
+                ErrorPanel(message: error)
+            }
+        }
+    }
+}
+
+struct HomebrewSearchRow: View {
+    let package: BrewPackage
+    @ObservedObject var store: HomebrewStore
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: package.isCask ? "macwindow" : "shippingbox")
+                .frame(width: 20)
+                .foregroundStyle(Theme.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(package.name).font(Type.text(13, weight: .medium)).foregroundStyle(Theme.ink)
+                Text(package.kind.uppercased()).font(Type.mono(9)).foregroundStyle(Theme.faint)
+            }
+            Spacer()
+            if store.busy.contains("install:\(package.name)") {
+                ProgressView().controlSize(.small)
+            }
+            ConfirmButton(
+                title: "Install",
+                message: "Install \(package.name) with Homebrew?",
+                kind: .primary,
+                disabled: store.busy.contains("install:\(package.name)")
+            ) {
+                Task { await store.install(package) }
+            }
+        }
+        .padding(.vertical, 5)
+    }
+}
+
+// MARK: - Outdated
+
+struct HomebrewOutdatedScreen: View {
+    @ObservedObject private var store = HomebrewStore.shared
+
+    var body: some View {
+        let outdated = store.outdated
+        ScreenScaffold("Outdated Packages", subtitle: "Homebrew knows a newer version for these") {
+            RefreshLine(state: store.installedState) { store.loadInstalled(force: true) }
+            if !outdated.isEmpty {
+                ConfirmButton(
+                    title: "Upgrade All",
+                    message: "Run `brew upgrade` for every outdated package?",
+                    kind: .primary,
+                    disabled: store.busy.contains("upgrade-all")
+                ) {
+                    Task { await store.upgradeAll() }
+                }
+            }
+        } content: {
+            AppsStateGate(
+                state: store.installedState,
+                isEmpty: outdated.isEmpty,
+                emptyIcon: "checkmark.seal",
+                emptyTitle: "Everything is up to date",
+                emptyMessage: "Homebrew has no newer versions for the installed packages.",
+                retry: { store.loadInstalled(force: true) }
+            ) {
+                VStack(spacing: 2) {
+                    ForEach(outdated) { package in
+                        HomebrewPackageRow(package: package, store: store)
+                    }
+                }
+            }
+            if let error = store.lastError {
+                ErrorPanel(message: error)
+            }
+        }
+        .task { store.loadInstalledIfNeeded() }
+    }
+}
+
+// MARK: - Services
+
+struct HomebrewServicesScreen: View {
+    @ObservedObject private var store = HomebrewStore.shared
+
+    var body: some View {
+        ScreenScaffold("Services", subtitle: "Homebrew services and whether they are running") {
+            RefreshLine(state: store.servicesState) { store.loadServices(force: true) }
+        } content: {
+            AppsStateGate(
+                state: store.servicesState,
+                isEmpty: store.services.isEmpty,
+                emptyIcon: "gearshape.2",
+                emptyTitle: "No Homebrew services",
+                emptyMessage: "Formulae with a service appear here.",
+                retry: { store.loadServices(force: true) }
+            ) {
+                VStack(spacing: 2) {
+                    ForEach(store.services) { service in
+                        HomebrewServiceRow(service: service, store: store)
+                    }
+                }
+            }
+            if let error = store.lastError {
+                ErrorPanel(message: error)
+            }
+        }
+        .task { store.loadServicesIfNeeded() }
+    }
+}
+
+struct HomebrewServiceRow: View {
+    let service: BrewService
+    @ObservedObject var store: HomebrewStore
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: service.isRunning ? "play.circle.fill" : "stop.circle")
+                .frame(width: 20)
+                .foregroundStyle(service.isRunning ? Theme.success : Theme.faint)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(service.name).font(Type.text(13, weight: .medium)).foregroundStyle(Theme.ink)
+                Text("\(service.status)\(service.user.map { " · \($0)" } ?? "")")
+                    .font(Type.mono(10))
+                    .foregroundStyle(Theme.muted)
+            }
+            Spacer()
+            if store.busy.contains("service-start:\(service.name)") || store.busy.contains("service-stop:\(service.name)") {
+                ProgressView().controlSize(.small)
+            }
+            if service.isRunning {
+                ConfirmButton(
+                    title: "Stop",
+                    message: "Stop the \(service.name) Homebrew service?",
+                    kind: .secondary,
+                    disabled: store.busy.contains("service-stop:\(service.name)")
+                ) {
+                    Task { await store.stopService(service) }
+                }
+            } else {
+                ConfirmButton(
+                    title: "Start",
+                    message: "Start the \(service.name) Homebrew service?",
+                    kind: .primary,
+                    disabled: store.busy.contains("service-start:\(service.name)")
+                ) {
+                    Task { await store.startService(service) }
+                }
+            }
+        }
+        .padding(.vertical, 5)
+    }
+}
+
+// MARK: - Taps
+
+struct HomebrewTapsScreen: View {
+    @ObservedObject private var store = HomebrewStore.shared
+    @State private var newTap = ""
+
+    var body: some View {
+        ScreenScaffold("Taps", subtitle: "Extra Homebrew repositories") {
+            RefreshLine(state: store.tapsState) { store.loadTaps(force: true) }
+        } content: {
+            HStack(spacing: 10) {
+                TextField("user/repo", text: $newTap)
+                    .textFieldStyle(EditorialTextFieldStyle())
+                Button("Add Tap") {
+                    Task {
+                        await store.addTap(newTap)
+                        newTap = ""
+                    }
+                }
+                .buttonStyle(EditorialButtonStyle(kind: .primary))
+                .disabled(newTap.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.busy.contains("tap-add:\(newTap)"))
+            }
+            AppsStateGate(
+                state: store.tapsState,
+                isEmpty: store.taps.isEmpty,
+                emptyIcon: "square.stack.3d.up",
+                emptyTitle: "No taps",
+                emptyMessage: "Add a repository with user/repo.",
+                retry: { store.loadTaps(force: true) }
+            ) {
+                VStack(spacing: 2) {
+                    ForEach(store.taps) { tap in
+                        HomebrewTapRow(tap: tap, store: store)
+                    }
+                }
+            }
+            if let error = store.lastError {
+                ErrorPanel(message: error)
+            }
+        }
+        .task { store.loadTapsIfNeeded() }
+    }
+}
+
+struct HomebrewTapRow: View {
+    let tap: BrewTap
+    @ObservedObject var store: HomebrewStore
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "square.stack.3d.up")
+                .frame(width: 20)
+                .foregroundStyle(Theme.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(tap.name).font(Type.text(13, weight: .medium)).foregroundStyle(Theme.ink)
+                if let path = tap.path {
+                    Text(Format.abbreviated(path)).font(Type.mono(10)).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
+                }
+            }
+            Spacer()
+            if store.busy.contains("tap-remove:\(tap.name)") {
+                ProgressView().controlSize(.small)
+            }
+            ConfirmButton(
+                title: "Remove",
+                message: "Remove the \(tap.name) tap? Packages installed from it stay installed.",
+                kind: .destructive,
+                disabled: store.busy.contains("tap-remove:\(tap.name)")
+            ) {
+                Task { await store.removeTap(tap) }
+            }
+        }
+        .padding(.vertical, 5)
+    }
+}
+
+// MARK: - Maintenance
+
+struct HomebrewMaintenanceScreen: View {
+    @ObservedObject private var store = HomebrewStore.shared
+
+    var body: some View {
+        ScreenScaffold("Maintenance", subtitle: "Update Homebrew itself, run doctor and clean old downloads") {
+            RefreshLine(state: store.installedState) { store.loadInstalled(force: true) }
+        } content: {
+            TileGrid {
+                StatTile(label: "Homebrew", value: store.brewVersion.isEmpty ? "—" : store.brewVersion, icon: "cup.and.saucer")
+                StatTile(label: "Prefix", value: store.prefix.isEmpty ? "—" : Format.abbreviated(store.prefix), icon: "folder")
+                StatTile(label: "Formulae", value: Format.count(store.formulae.count), icon: "shippingbox")
+                StatTile(label: "Casks", value: Format.count(store.casks.count), icon: "macwindow")
+            }
+            Card("Homebrew") {
+                HStack(spacing: 10) {
+                    ConfirmButton(
+                        title: "Update Homebrew",
+                        message: "Run `brew update`?",
+                        kind: .secondary,
+                        disabled: store.busy.contains("update")
+                    ) {
+                        Task { await store.updateBrew() }
+                    }
+                    ConfirmButton(
+                        title: "Run Doctor",
+                        message: "Run `brew doctor`? It only reports problems.",
+                        kind: .secondary,
+                        disabled: store.busy.contains("doctor")
+                    ) {
+                        Task { await store.doctor() }
+                    }
+                    ConfirmButton(
+                        title: "Cleanup",
+                        message: "Run `brew cleanup --prune=all`? It deletes old downloads and versions.",
+                        kind: .destructive,
+                        disabled: store.busy.contains("cleanup")
+                    ) {
+                        Task { await store.cleanup() }
+                    }
+                }
+                if let error = store.lastError {
+                    ErrorPanel(message: error)
+                }
+            }
+            if let output = store.lastOutput, !output.isEmpty {
+                Card("Last output") {
+                    ScrollView {
+                        Text(output)
+                            .font(Type.mono(10))
+                            .foregroundStyle(Theme.ink)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 260)
+                }
+            }
+        }
+        .task { store.loadInstalledIfNeeded() }
+    }
+}

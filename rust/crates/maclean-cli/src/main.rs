@@ -1,4 +1,5 @@
 mod auth;
+mod brew_cmd;
 mod completion;
 mod config;
 mod engine_cmd;
@@ -68,7 +69,7 @@ struct ParsedArgs {
     positionals: Vec<String>,
 }
 
-const VALUE_FLAGS: [&str; 46] = [
+const VALUE_FLAGS: [&str; 55] = [
     "--cache-dir",
     "--category",
     "--mode",
@@ -115,6 +116,15 @@ const VALUE_FLAGS: [&str; 46] = [
     "--app",
     "--interval",
     "--count",
+    "--search",
+    "--info",
+    "--install",
+    "--uninstall",
+    "--upgrade",
+    "--service-start",
+    "--service-stop",
+    "--tap-add",
+    "--tap-remove",
 ];
 
 impl ParsedArgs {
@@ -4204,6 +4214,14 @@ USAGE
                      [--clamav [--clamav-db <dir>]] [--corpus <sqlite|url> [--corpus-refresh]]
                      [--corpus-yara | --no-corpus-yara] [--json]
   maclean apps  [--unused-days <n>] [--json]
+  maclean brew  [--installed | --outdated | --search <q> | --info <name> | --services | --taps] [--json]
+  maclean brew  --install <name> [--cask] | --uninstall <name> [--cask] [--zap]
+                | --upgrade <name> [--cask] | --upgrade-all
+                --apply --yes [--json]
+  maclean brew  --service-start <name> | --service-stop <name>
+                | --tap-add <name> | --tap-remove <name> --apply --yes [--json]
+  maclean brew  --cleanup | --update --apply --yes [--json]
+  maclean brew  --doctor [--json]
   maclean quarantine <path> [--reason <text>] [--json]
   maclean rules [--json]
 
@@ -4409,6 +4427,7 @@ fn run(raw: &[String]) -> Result<i32, CliError> {
         Some("cloud") => cloud_command(&args)?,
         Some("updates") => updates_command(&args)?,
         Some("protection") => protection_command(&args)?,
+        Some("brew") => brew_cmd::run(&args)?,
         Some("deep-clean") => engine_cmd::deep_clean(&args)?,
         Some("find") => engine_cmd::find(&args)?,
         Some("rescue") => engine_cmd::rescue(&args)?,

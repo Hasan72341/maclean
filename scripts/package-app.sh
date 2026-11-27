@@ -104,6 +104,27 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>xyz.nyora.maclean</string>
+      <key>CFBundleURLSchemes</key>
+      <array><string>maclean</string></array>
+    </dict>
+  </array>
+  <key>NSServices</key>
+  <array>
+    <dict>
+      <key>NSMenuItem</key>
+      <dict><key>default</key><string>Uninstall with MacLean</string></dict>
+      <key>NSMessage</key><string>uninstallFromFinder</string>
+      <key>NSPortName</key><string>MacLean</string>
+      <key>NSSendFileTypes</key>
+      <array><string>com.apple.application-bundle</string></array>
+      <key>NSRequiredContext</key>
+      <dict><key>NSApplicationIdentifier</key><string>com.apple.finder</string></dict>
+    </dict>
+  </array>
 </dict>
 </plist>
 PLIST

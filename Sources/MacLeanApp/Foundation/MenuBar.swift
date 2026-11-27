@@ -41,6 +41,21 @@ final class MenuBarSettings: ObservableObject {
         didSet { UserDefaults.standard.set(notifyThreats, forKey: "menubar.notifyThreats") }
     }
 
+    /// Opt-in: watch the Trash and offer (or automatically run) leftover
+    /// cleanup when an app is moved there. It is independent of malware
+    /// monitoring, so it works with realtime protection stopped.
+    @Published var sentinelEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(sentinelEnabled, forKey: "sentinel.enabled")
+            ProtectionStore.shared.monitor.setSentinel(sentinelEnabled)
+        }
+    }
+    /// Off: a notification asks first. On: safe, auto-selected leftovers are
+    /// cleaned without a prompt.
+    @Published var sentinelAutoClean: Bool {
+        didSet { UserDefaults.standard.set(sentinelAutoClean, forKey: "sentinel.autoClean") }
+    }
+
     enum PanelSection: String, CaseIterable, Identifiable {
         case protection = "Protection"
         case metrics = "Live metrics"
@@ -88,6 +103,8 @@ final class MenuBarSettings: ObservableObject {
         showInDock = defaults.object(forKey: "app.showInDock") as? Bool ?? true
         openWindowAtLaunch = defaults.object(forKey: "app.openWindowAtLaunch") as? Bool ?? true
         notifyThreats = defaults.object(forKey: "menubar.notifyThreats") as? Bool ?? true
+        sentinelEnabled = defaults.object(forKey: "sentinel.enabled") as? Bool ?? false
+        sentinelAutoClean = defaults.object(forKey: "sentinel.autoClean") as? Bool ?? false
         panelSections = Set((defaults.stringArray(forKey: "menubar.sections") ?? PanelSection.allCases.map(\.rawValue)).compactMap(PanelSection.init(rawValue:)))
         labelStyle = LabelStyle(rawValue: UserDefaults.standard.string(forKey: "menubar.label") ?? "") ?? .cpu
     }
@@ -261,6 +278,7 @@ struct MenuBarPanel: View {
             if settings.panelSections.contains(.metrics) { metrics }
             if settings.panelSections.contains(.battery), snapshot.battery != nil { batteryRow }
             if settings.panelSections.contains(.actions) { actions }
+            sentinelRow
             if settings.panelSections.contains(.apps) {
                 MenuBarBusiestApps(
                     showAll: { open(.dashboard, .monitor(.processList)) },
@@ -408,6 +426,41 @@ struct MenuBarPanel: View {
             }
         }
         .padding(.horizontal, 4)
+    }
+
+    /// One menu-bar switch for the Sentinel, and an auto-clean switch once
+    /// it is on. The same settings live in Settings › Menu Bar & Background.
+    private var sentinelRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: "trash.slash")
+                    .foregroundStyle(Theme.accent)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Sentinel")
+                        .font(Type.text(12, weight: .semibold))
+                        .foregroundStyle(Theme.ink)
+                    Text("Clean leftovers when apps move to Trash")
+                        .font(Type.mono(10))
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Toggle("", isOn: $settings.sentinelEnabled)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .labelsHidden()
+                    .tint(Theme.accent)
+            }
+            if settings.sentinelEnabled {
+                Toggle("Clean automatically", isOn: $settings.sentinelAutoClean)
+                    .toggleStyle(.checkbox)
+                    .font(Type.text(11))
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 9).fill(Theme.canvas))
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Theme.line))
     }
 
     private static func batteryState(_ b: BatterySample) -> String {
@@ -709,10 +762,14 @@ private struct MenuSparkline: View {
 final class ThreatWatcher {
     static let shared = ThreatWatcher()
     private var task: Task<Void, Never>?
-    private var lastCount: Int?
+    private var seenAlertIDs: Set<UUID> = []
+    private var lastThreatCount: Int?
+    private var primed = false
 
     func start() {
         guard task == nil else { return }
+        ProtectionStore.shared.monitor.connect()
+        ProtectionStore.shared.monitor.setSentinel(MenuBarSettings.shared.sentinelEnabled)
         task = Task { [weak self] in
             while !Task.isCancelled {
                 self?.check()
@@ -725,14 +782,51 @@ final class ThreatWatcher {
         let client = ProtectionStore.shared.monitor
         client.connect()
         client.refresh()
-        guard let count = client.status?.alertCount else { return }
-        defer { lastCount = count }
-        guard let previous = lastCount, count > previous, MenuBarSettings.shared.notifyThreats else { return }
-        let newest = client.alerts.first
-        Notifier.post(
-            title: count - previous == 1 ? "MacLean found a threat" : "MacLean found \(count - previous) threats",
-            body: newest.map { "\($0.title) · \(($0.path as NSString).lastPathComponent)" } ?? "Open MacLean › Protection › Alerts to review."
-        )
+        let alerts = client.alerts
+        let settings = MenuBarSettings.shared
+
+        // Wait for the first real answer, then treat what is already on disk
+        // as history: this watcher notifies only about events that happen
+        // while MacLean is running.
+        if !primed {
+            guard client.status != nil else { return }
+            seenAlertIDs = Set(alerts.map(\.id))
+            lastThreatCount = alerts.filter { $0.kind != "app-trashed" }.count
+            primed = true
+            return
+        }
+
+        // Threats and Trash events share the alert list but not their
+        // notifications: an app moved to Trash is not malware.
+        let threats = alerts.filter { $0.kind != "app-trashed" }
+        let previousThreats = lastThreatCount
+        lastThreatCount = threats.count
+        if primed, let previous = previousThreats, threats.count > previous, settings.notifyThreats {
+            let newest = threats.first
+            Notifier.post(
+                title: threats.count - previous == 1 ? "MacLean found a threat" : "MacLean found \(threats.count - previous) threats",
+                body: newest.map { "\($0.title) · \(($0.path as NSString).lastPathComponent)" } ?? "Open MacLean › Protection › Alerts to review."
+            )
+        }
+
+        if primed, settings.sentinelEnabled {
+            for alert in alerts where !seenAlertIDs.contains(alert.id) && alert.kind == "app-trashed" {
+                if settings.sentinelAutoClean {
+                    Task { await Sentinel.shared.clean(alert) }
+                } else {
+                    let bundleID = Bundle(url: URL(fileURLWithPath: alert.path))?.bundleIdentifier ?? ""
+                    Notifier.post(
+                        title: "App moved to Trash",
+                        body: alert.detail,
+                        category: Notifier.sentinelCategory,
+                        identifier: "sentinel-\(alert.id.uuidString)",
+                        userInfo: ["appID": bundleID]
+                    )
+                }
+            }
+        }
+
+        seenAlertIDs.formUnion(alerts.map(\.id))
     }
 }
 
@@ -741,19 +835,31 @@ final class ThreatWatcher {
 enum Notifier {
     static let updateCategory = "maclean.update"
     static let updateAction = "maclean.update.install"
+    static let sentinelCategory = "maclean.sentinel"
+    static let sentinelReview = "maclean.sentinel.review"
 
-    /// Registers the "Update" button and routes clicks back into the app.
+    /// Registers the "Update" and "Review Leftovers" buttons and routes
+    /// clicks back into the app.
     @MainActor static func configure() {
         let center = UNUserNotificationCenter.current()
         center.delegate = NotificationHandler.shared
         let update = UNNotificationAction(identifier: updateAction, title: "Update", options: [.foreground])
         let later = UNNotificationAction(identifier: "maclean.update.later", title: "Later", options: [])
+        let review = UNNotificationAction(identifier: sentinelReview, title: "Review Leftovers", options: [.foreground])
+        let sentinelLater = UNNotificationAction(identifier: "maclean.sentinel.later", title: "Later", options: [])
         center.setNotificationCategories([
             UNNotificationCategory(identifier: updateCategory, actions: [update, later], intentIdentifiers: [], options: []),
+            UNNotificationCategory(identifier: sentinelCategory, actions: [review, sentinelLater], intentIdentifiers: [], options: []),
         ])
     }
 
-    static func post(title: String, body: String, category: String? = nil, identifier: String? = nil) {
+    static func post(
+        title: String,
+        body: String,
+        category: String? = nil,
+        identifier: String? = nil,
+        userInfo: [String: String] = [:]
+    ) {
         let center = UNUserNotificationCenter.current()
         center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
             guard granted else { return }
@@ -761,6 +867,7 @@ enum Notifier {
             content.title = title
             content.body = body
             content.sound = .default
+            content.userInfo = userInfo
             if let category { content.categoryIdentifier = category }
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: identifier ?? UUID().uuidString, content: content, trigger: nil))
         }
@@ -787,6 +894,15 @@ final class NotificationHandler: NSObject, UNUserNotificationCenterDelegate, @un
                     MenuBarPanel.showMainWindow()
                     Updater.shared.showPopup = true
                     if action == Notifier.updateAction { Updater.shared.install() }
+                } else if category == Notifier.sentinelCategory {
+                    if action == "maclean.sentinel.later" { return }
+                    MenuBarPanel.showMainWindow()
+                    let info = response.notification.request.content.userInfo
+                    if let appID = info["appID"] as? String, !appID.isEmpty {
+                        Navigator.shared.go(.apps, .apps(.orphanGroup(appID)))
+                    } else {
+                        Navigator.shared.go(.apps, .apps(.orphans))
+                    }
                 } else if action == UNNotificationDefaultActionIdentifier {
                     Navigator.shared.go(.protection, nil)
                     MenuBarPanel.showMainWindow()

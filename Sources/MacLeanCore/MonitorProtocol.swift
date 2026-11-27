@@ -47,6 +47,7 @@ public struct MonitorStatus: Codable, Sendable, Equatable {
     public let running: Bool
     public let watchedPaths: [String]
     public let alertCount: Int
+    public let sentinelEnabled: Bool
     public let corpusVersion: String?
     public let lastScan: Date?
     public let error: String?
@@ -55,6 +56,7 @@ public struct MonitorStatus: Codable, Sendable, Equatable {
         running: Bool,
         watchedPaths: [String],
         alertCount: Int,
+        sentinelEnabled: Bool = false,
         corpusVersion: String?,
         lastScan: Date?,
         error: String?
@@ -62,6 +64,7 @@ public struct MonitorStatus: Codable, Sendable, Equatable {
         self.running = running
         self.watchedPaths = watchedPaths
         self.alertCount = alertCount
+        self.sentinelEnabled = sentinelEnabled
         self.corpusVersion = corpusVersion
         self.lastScan = lastScan
         self.error = error

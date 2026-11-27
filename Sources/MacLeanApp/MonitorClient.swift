@@ -186,6 +186,20 @@ final class MonitorClient: ObservableObject {
         }
     }
 
+    /// Opt-in Trash watching for the Sentinel. It is independent of the
+    /// malware scanner, so it also works while monitoring is stopped.
+    func setSentinel(_ enabled: Bool) {
+        request(["command": "setSentinel", "sentinel": enabled]) { [weak self] answer in
+            Task { @MainActor in
+                guard let self else { return }
+                if !answer.ok {
+                    self.errorMessage = answer.error
+                }
+                self.refresh()
+            }
+        }
+    }
+
     func scanWatched() {
         guard let paths = status?.watchedPaths, !paths.isEmpty else { return }
         request(["command": "scan", "paths": paths]) { [weak self] answer in

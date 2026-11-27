@@ -1,6 +1,7 @@
 pub mod admin_removal;
 pub mod app_catalog;
 pub mod artifact;
+pub mod brew;
 pub mod bundled_rules;
 pub mod clamav;
 pub mod cleaner;

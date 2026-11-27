@@ -22,7 +22,7 @@ impl Shell {
     }
 }
 
-pub const COMMANDS: [(&str, &str); 17] = [
+pub const COMMANDS: [(&str, &str); 18] = [
     ("clean", "Free up disk space"),
     ("uninstall", "Remove apps completely"),
     ("optimize", "Refresh caches and services"),
@@ -39,6 +39,7 @@ pub const COMMANDS: [(&str, &str); 17] = [
     ("rules", "List scan rules"),
     ("leftovers", "List leftovers of removed apps"),
     ("apps", "List installed applications"),
+    ("brew", "Manage Homebrew packages and services"),
     ("version", "Show version"),
 ];
 
@@ -56,6 +57,7 @@ const INSTALLER_OPTIONS: &str =
     "--dry-run -n --min-size --older-than --include-caution --permanent --apply --yes --debug --json --help -h";
 const SLIM_OPTIONS: &str = "--dry-run -n --apply --yes --json --no-resign --help -h";
 const TOUCHID_OPTIONS: &str = "--json --dry-run --yes --help -h";
+const BREW_OPTIONS: &str = "--installed --outdated --search --info --services --taps --install --uninstall --upgrade --upgrade-all --service-start --service-stop --tap-add --tap-remove --cask --zap --cleanup --update --doctor --apply --yes --json --help -h";
 
 pub fn for_shell(shell: Shell, program: &str) -> String {
     match shell {
@@ -108,6 +110,7 @@ _{program}_complete() {{
         installer)          COMPREPLY=( $(compgen -W "{installer}" -- "$cur") ) ;;
         slim)               COMPREPLY=( $(compgen -W "{slim}" -- "$cur") ) ;;
         touchid)            COMPREPLY=( $(compgen -W "enable disable status {touchid}" -- "$cur") ) ;;
+        brew)               COMPREPLY=( $(compgen -W "{brew}" -- "$cur") ) ;;
         completion)         COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") ) ;;
         *)
             COMPREPLY=( $(compgen -W "--help -h" -- "$cur") )
@@ -139,6 +142,7 @@ complete -F _{program}_complete mole
         installer = INSTALLER_OPTIONS,
         slim = SLIM_OPTIONS,
         touchid = TOUCHID_OPTIONS,
+        brew = BREW_OPTIONS,
     )
 }
 
@@ -201,6 +205,9 @@ _{program}() {{
                 touchid)
                     _arguments '1: :(enable disable status)' '*: :({touchid})'
                     ;;
+                brew)
+                    _arguments '*: :({brew})'
+                    ;;
                 completion)
                     _arguments '1: :(bash zsh fish)'
                     ;;
@@ -223,6 +230,7 @@ _{program} "$@"
         installer = INSTALLER_OPTIONS,
         slim = SLIM_OPTIONS,
         touchid = TOUCHID_OPTIONS,
+        brew = BREW_OPTIONS,
     )
 }
 
@@ -256,6 +264,7 @@ fn fish(program: &str) -> String {
         ("installer", INSTALLER_OPTIONS),
         ("slim", SLIM_OPTIONS),
         ("touchid", TOUCHID_OPTIONS),
+        ("brew", BREW_OPTIONS),
     ];
     for (command, options) in flags {
         for option in options.split_whitespace() {

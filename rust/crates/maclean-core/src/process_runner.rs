@@ -79,6 +79,18 @@ fn stop(mut child: std::process::Child) -> (Option<ExitStatus>, bool) {
 /// backend does: output goes to private temporary files, the child gets SIGTERM
 /// when the deadline passes, and the files are removed afterwards.
 pub fn run(executable: &str, arguments: &[String], timeout: Duration) -> ProcessResult {
+    run_with_env(executable, arguments, &[], timeout)
+}
+
+/// `run`, with variables for the child. Homebrew needs its own environment
+/// (no auto-update, no analytics, plain output) while the rest of the app
+/// should inherit the caller's environment.
+pub fn run_with_env(
+    executable: &str,
+    arguments: &[String],
+    environment: &[(&str, &str)],
+    timeout: Duration,
+) -> ProcessResult {
     let (stdout_path, stderr_path) = output_paths();
     let (stdout_file, stderr_file) =
         match (create_output(&stdout_path), create_output(&stderr_path)) {
@@ -93,8 +105,12 @@ pub fn run(executable: &str, arguments: &[String], timeout: Duration) -> Process
             }
         };
 
-    let spawned = Command::new(executable)
-        .args(arguments)
+    let mut command = Command::new(executable);
+    command.args(arguments);
+    for (key, value) in environment {
+        command.env(key, value);
+    }
+    let spawned = command
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file))

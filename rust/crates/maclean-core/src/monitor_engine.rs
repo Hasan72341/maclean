@@ -59,7 +59,9 @@ pub struct MonitorEngine {
     error_message: Mutex<Option<String>>,
     running: AtomicBool,
     stop: AtomicBool,
+    sentinel: AtomicBool,
     stream: Mutex<*mut c_void>,
+    trash_stream: Mutex<*mut c_void>,
 }
 
 unsafe impl Send for MonitorEngine {}
@@ -142,6 +144,27 @@ extern "C" fn fsevents_callback(
         return;
     }
     let engine = unsafe { &*(info as *const MonitorEngine) };
+    let paths = unsafe { paths_from_event(event_paths) };
+    engine.ingest(paths);
+}
+
+extern "C" fn trash_fsevents_callback(
+    _stream: *mut c_void,
+    info: *mut c_void,
+    _num_events: usize,
+    event_paths: *mut c_void,
+    _event_flags: *const u32,
+    _event_ids: *const u64,
+) {
+    if info.is_null() || event_paths.is_null() {
+        return;
+    }
+    let engine = unsafe { &*(info as *const MonitorEngine) };
+    let paths = unsafe { paths_from_event(event_paths) };
+    engine.ingest_trash(paths);
+}
+
+unsafe fn paths_from_event(event_paths: *mut c_void) -> Vec<String> {
     let mut paths = Vec::new();
     unsafe {
         let count = CFArrayGetCount(event_paths);
@@ -159,13 +182,14 @@ extern "C" fn fsevents_callback(
             }
         }
     }
-    engine.ingest(paths);
+    paths
 }
 
 impl MonitorEngine {
     pub fn new(corpus_source: String, watch_paths: Vec<PathBuf>, state_directory: PathBuf) -> Arc<MonitorEngine> {
         let alerts_url = state_directory.join("alerts.json");
         let log_url = state_directory.join("monitor.log");
+        let sentinel = state_directory.join("sentinel-enabled").exists();
         let engine = Arc::new(MonitorEngine {
             corpus_source,
             watch_paths,
@@ -181,10 +205,15 @@ impl MonitorEngine {
             error_message: Mutex::new(None),
             running: AtomicBool::new(false),
             stop: AtomicBool::new(false),
+            sentinel: AtomicBool::new(sentinel),
             stream: Mutex::new(std::ptr::null_mut()),
+            trash_stream: Mutex::new(std::ptr::null_mut()),
         });
         engine.load_alerts();
         engine.start_worker();
+        if sentinel {
+            engine.start_trash_stream();
+        }
         engine
     }
 
@@ -302,6 +331,9 @@ impl MonitorEngine {
         }
         self.running.store(true, Ordering::Relaxed);
         self.set_enabled(true);
+        if self.sentinel_enabled() {
+            self.start_trash_stream();
+        }
         let names: Vec<String> = self
             .watch_paths
             .iter()
@@ -324,6 +356,193 @@ impl MonitorEngine {
     pub fn shutdown(&self) {
         self.stop.store(true, Ordering::Relaxed);
         self.stop_stream();
+        self.stop_trash_stream();
+    }
+
+    pub fn sentinel_enabled(&self) -> bool {
+        self.sentinel.load(Ordering::Relaxed)
+    }
+
+    /// Opt-in Trash watching. It is independent of malware monitoring: an
+    /// app moved to Trash is reported even when the scanner is stopped.
+    pub fn set_sentinel(&self, enabled: bool) {
+        let previous = self.sentinel.swap(enabled, Ordering::Relaxed);
+        if enabled {
+            let _ = self.ensure_state_directory();
+            let marker = self.sentinel_url();
+            if !marker.exists() {
+                let _ = fs::File::create(&marker);
+            }
+            self.start_trash_stream();
+        } else {
+            let _ = fs::remove_file(self.sentinel_url());
+            self.stop_trash_stream();
+        }
+        if previous != enabled {
+            self.log(&format!("sentinel {}", if enabled { "enabled" } else { "disabled" }));
+        }
+    }
+
+    fn sentinel_url(&self) -> PathBuf {
+        self.state_directory.join("sentinel-enabled")
+    }
+
+    fn start_trash_stream(&self) -> bool {
+        let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        let trash = home.join(".Trash");
+        if !trash.exists() {
+            return false;
+        }
+        if let Ok(stream) = self.trash_stream.lock() {
+            if !stream.is_null() {
+                return true;
+            }
+        }
+
+        unsafe {
+            let label = CString::new(format!("{}.trash", MACH_SERVICE_NAME)).unwrap_or_default();
+            let queue = dispatch_queue_create(label.as_ptr(), std::ptr::null());
+            if queue.is_null() {
+                return false;
+            }
+
+            let text = CString::new(trash.to_string_lossy().as_bytes()).unwrap_or_default();
+            let value = CFStringCreateWithCString(std::ptr::null(), text.as_ptr(), UTF8);
+            if value.is_null() {
+                return false;
+            }
+            let values = [value];
+            let array = CFArrayCreate(
+                std::ptr::null(),
+                values.as_ptr(),
+                1,
+                &kCFTypeArrayCallBacks as *const u8 as *const c_void,
+            );
+            CFRelease(value);
+            if array.is_null() {
+                return false;
+            }
+
+            let mut context = FSEventStreamContext {
+                version: 0,
+                info: self as *const MonitorEngine as *mut c_void,
+                retain: std::ptr::null(),
+                release: std::ptr::null(),
+                copy_description: std::ptr::null(),
+            };
+            let stream = FSEventStreamCreate(
+                std::ptr::null(),
+                trash_fsevents_callback,
+                &mut context,
+                array,
+                EVENT_ID_SINCE_NOW,
+                1.0,
+                FLAG_USE_CF_TYPES | FLAG_FILE_EVENTS | FLAG_WATCH_ROOT,
+            );
+            CFRelease(array);
+            if stream.is_null() {
+                return false;
+            }
+            FSEventStreamSetDispatchQueue(stream, queue);
+            if !FSEventStreamStart(stream) {
+                FSEventStreamInvalidate(stream);
+                FSEventStreamRelease(stream);
+                return false;
+            }
+            if let Ok(mut slot) = self.trash_stream.lock() {
+                *slot = stream;
+            }
+        }
+        self.log("sentinel watching ~/.Trash");
+        true
+    }
+
+    fn stop_trash_stream(&self) {
+        unsafe {
+            let stream = self
+                .trash_stream
+                .lock()
+                .map(|mut slot| std::mem::replace(&mut *slot, std::ptr::null_mut()))
+                .unwrap_or(std::ptr::null_mut());
+            if !stream.is_null() {
+                FSEventStreamStop(stream);
+                FSEventStreamInvalidate(stream);
+                FSEventStreamRelease(stream);
+            }
+        }
+    }
+
+    fn ingest_trash(&self, paths: Vec<String>) {
+        if !self.sentinel_enabled() {
+            return;
+        }
+        let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        let trash = home.join(".Trash");
+        let mut apps = Vec::new();
+        for path in paths {
+            if Self::is_trashed_app(&path, &trash) && !apps.contains(&path) {
+                apps.push(path);
+            }
+        }
+        if apps.is_empty() {
+            return;
+        }
+        self.record_trashed_apps(apps);
+    }
+
+    fn is_trashed_app(path: &str, trash: &Path) -> bool {
+        let url = Path::new(path);
+        url.starts_with(trash)
+            && url
+                .extension()
+                .map(|ext| ext.eq_ignore_ascii_case("app"))
+                .unwrap_or(false)
+            && url.exists()
+    }
+
+    fn record_trashed_apps(&self, paths: Vec<String>) {
+        let date = Date::now();
+        let mut added = 0usize;
+        if let Ok(mut keys) = self.alert_keys.lock() {
+            if let Ok(mut alerts) = self.alerts.lock() {
+                for path in paths {
+                    let key = format!("{}|app-trashed|App moved to Trash", path);
+                    if !keys.insert(key) {
+                        continue;
+                    }
+                    let name = Path::new(&path)
+                        .file_stem()
+                        .map(|value| value.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.clone());
+                    alerts.push(MonitorAlert {
+                        id: crate::uuid::v4(),
+                        date,
+                        path,
+                        title: "App moved to Trash".to_string(),
+                        detail: format!(
+                            "{} · clean up its leftovers from Applications › Leftovers",
+                            name
+                        ),
+                        severity: Severity::Medium,
+                        kind: "app-trashed".to_string(),
+                    });
+                    added += 1;
+                }
+
+                alerts.sort_by_key(|alert| std::cmp::Reverse(alert.date));
+                if alerts.len() > 500 {
+                    alerts.truncate(500);
+                    *keys = alerts
+                        .iter()
+                        .map(|alert| format!("{}|{}|{}", alert.path, alert.kind, alert.title))
+                        .collect();
+                }
+            }
+        }
+        if added > 0 {
+            self.save_alerts();
+            self.log(&format!("sentinel: {} app(s) moved to Trash", added));
+        }
     }
 
     fn start_stream(&self) -> bool {
@@ -561,6 +780,7 @@ impl MonitorEngine {
                 .map(|path| path.to_string_lossy().into_owned())
                 .collect(),
             alert_count: self.alerts.lock().map(|alerts| alerts.len() as i64).unwrap_or(0),
+            sentinel_enabled: self.sentinel_enabled(),
             corpus_version: self
                 .corpus
                 .lock()

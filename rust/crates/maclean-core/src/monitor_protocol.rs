@@ -53,6 +53,7 @@ pub struct MonitorStatus {
     pub running: bool,
     pub watched_paths: Vec<String>,
     pub alert_count: i64,
+    pub sentinel_enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub corpus_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

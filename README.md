@@ -26,6 +26,12 @@ explicitly ask.
 curl -fsSL https://raw.githubusercontent.com/hasan72341/maclean/main/scripts/install.sh | bash
 ```
 
+Or with Homebrew (the release attaches `maclean.rb`; from a clone use `./packaging/Casks/maclean.rb`):
+
+```sh
+brew install --cask hasan72341/maclean/maclean
+```
+
 This needs macOS 13 or newer, on Apple silicon or Intel. The installer:
 
 1. downloads a 10 MB universal build from the latest
@@ -33,7 +39,9 @@ This needs macOS 13 or newer, on Apple silicon or Intel. The installer:
 2. verifies its SHA-256;
 3. signs it with a local code-signing identity (a self-signed certificate created
    once on your Mac), so no Apple Developer ID or notarization is needed and no
-   Gatekeeper prompt appears;
+   Gatekeeper prompt appears (official releases can additionally be Developer
+   ID-signed and notarized; the one-line installer still signs locally so it works
+   without an Apple account);
 4. installs it to `/Applications` (or `~/Applications`);
 5. repoints the realtime agent at the new copy;
 6. opens the app.
@@ -85,7 +93,7 @@ keychains, and symbolic links.
   it is for ("dns", "fda", "uninstall"), wherever it lives, and opens it. Before
   anything is typed it lists the screens you were on last.
 - **The sidebar** lists the main pages of the section you are in, one click
-  apart; ⌘1–⌘8 jump to the sections.
+  apart; ⌘1–⌘9 jump to the sections.
 - **Back and Forward** (⌘[ and ⌘], or a mouse's side buttons) return to
   wherever you were, in this section or another. The trail above a screen's
   title goes up within the section, as do Esc and ⌘↑.
@@ -121,13 +129,32 @@ survive the update. Settings and history are kept.
 To ship an update, bump `VERSION`, commit, and run `scripts/release.sh --publish`.
 The text in `RELEASE_NOTES` (or `dist/NOTES.md`) shows in the popup.
 
+Releases also carry `appcast.xml` in Sparkle 2 format (and the Homebrew cask),
+alongside the `latest.txt` the built-in updater reads. A release can be signed
+with a Developer ID and notarized in the same step:
+
+```sh
+MACLEAN_SIGN_IDENTITY="Developer ID Application: … (TEAMID)" \
+MACLEAN_NOTARY_PROFILE=maclean-notary \
+scripts/release.sh --publish
+```
+
+`scripts/developer-sign.sh` signs every nested Mach-O and the bundle with the
+hardened runtime and `packaging/MacLean.entitlements`;
+`scripts/notarize.sh` submits a zip with `notarytool`, staples the app and runs
+`spctl`. Without those variables the release remains locally signed, exactly as
+before. `MACLEAN_SPARKLE_ED_KEY=/path/to/Sparkle/bin/sign_update` adds the EdDSA
+signature to the appcast.
+
 ## Building and releasing
 
 | Command | What it does |
 |---|---|
 | `scripts/package-app.sh` | `dist/MacLean.app` for this Mac's architecture: ~1 s with no changes, ~6 s after an edit |
 | `UNIVERSAL=1 scripts/package-app.sh` | arm64 + x86_64 build |
-| `scripts/release.sh [--publish]` | universal build, `.tar.xz` package, source tarball, `latest.txt` with checksums; `--publish` pushes and creates the GitHub release `v<VERSION>` (needs `gh`) |
+| `scripts/release.sh [--publish]` | universal build, `.tar.xz` and `.zip`, source tarball, `latest.txt`, Sparkle `appcast.xml`, Homebrew `maclean.rb`; `--publish` pushes and creates the GitHub release `v<VERSION>` (needs `gh`) |
+| `scripts/developer-sign.sh` | Developer ID + hardened runtime + entitlements; used by `release.sh` when `MACLEAN_SIGN_IDENTITY` is set |
+| `scripts/notarize.sh` | `notarytool` submit, staple and `spctl`; used when `MACLEAN_NOTARY_PROFILE` is set |
 | `swift scripts/make-icon.swift <dir>.iconset` | redraws the app icon (`packaging/AppIcon.icns`) |
 
 The version comes from `VERSION`.
@@ -146,7 +173,7 @@ Or run from source with `swift run maclean scan`.
 
 ## SwiftUI app
 
-A native frontend lives in `Sources/MacLeanApp` with ~200 screens across eight
+A native frontend lives in `Sources/MacLeanApp` with ~200 screens across nine
 sections. Every section keeps its own stack of screens (breadcrumbs, Esc), the
 window keeps a history across them (Back and Forward), a catalog of the screens
 feeds the search and the sidebar (`Foundation/NavCatalog.swift`), and every
@@ -159,7 +186,16 @@ screen calls MacLeanCore directly:
   category → rule → item drill-down, selective cleaning, Trash bins, editable rules,
   custom rules, scan options, history
 - **Applications** — app detail, uninstall plans with leftovers, reset, unused/large/
-  recent apps, vendors, orphaned leftovers, extensions, running apps, updates
+  recent apps, vendors, orphaned leftovers, extensions, running apps, updates, and
+  uninstall entry points: drag an `.app` onto the window, use the Finder Quick
+  Action **Uninstall with MacLean**, or open `maclean://uninstall?path=…`. All
+  three open the same full plan (every file, size and checkbox) and move removals
+  to the Trash.
+- **Homebrew** — formulae and casks with versions/outdated state, search and
+  install, uninstall, upgrade all/one, services, taps and maintenance
+  (`brew update`, `doctor`, `cleanup`). The SwiftUI screens call the same Rust
+  `brew` JSON the CLI exposes; there is no second package manager or deletion
+  path.
 - **Privacy** — browser data per browser, recent items, TCC permissions by service
   and app, saved state, quarantine events, shell history, clipboard, Wi-Fi networks
 - **Performance** — startup items/agents/daemons/login items with disable/remove,
@@ -195,7 +231,9 @@ closes; clicking the Dock icon brings the window back. The panel shows:
 - the battery;
 - one-click **Scan → Clean** for safe junk, **Free** memory (asks for the administrator
   password once per session, or Touch ID when enabled) and **Empty Trash**;
-- the three busiest apps.
+- the three busiest apps;
+- **Sentinel**: clean leftovers when an app is moved to Trash (off by default;
+  ask first, or automatically remove only the safe, auto-selected leftovers).
 
 **Settings › Menu Bar & Background** controls how MacLean runs:
 
@@ -205,7 +243,9 @@ closes; clicking the Dock icon brings the window back. The panel shows:
 - open at login;
 - which panel sections appear;
 - notifications for new threats from the realtime agent, which are posted even
-  while the window is closed.
+  while the window is closed;
+- Sentinel: watch the Trash for apps and either notify you (then open App
+  Leftovers) or clean the safe leftovers automatically.
 
 Hiding both the Dock icon and the menu bar item is not allowed, so the app always stays
 reachable. The gear button sets what appears next to the icon (icon only, CPU %, memory % or free
@@ -386,6 +426,16 @@ dist/maclean-monitor --probe status     # status|alerts|start|stop|scan|clearAle
 The XPC service is only registered when launchd starts the agent. The GUI's
 Realtime screen writes the LaunchAgent plist and starts it after confirmation.
 
+**Sentinel.** The same agent has an independent FSEvents stream for `~/.Trash`
+(the normal malware watch still excludes the Trash). When an app bundle lands
+there and Sentinel is enabled, it records an `app-trashed` alert; the menu bar
+and Settings › Menu Bar & Background can ask (a notification opens the App
+Leftovers review) or auto-clean only the safe, auto-selected leftovers through
+the existing `ArtifactCleaner`. The XPC command is `setSentinel`; the persisted
+`sentinelEnabled` flag is returned by `status`. Sentinel is opt-in, works even
+while realtime malware monitoring is stopped, and never invents a second
+deletion path.
+
 ### Deep scan and protected stores
 
 The **Deep Scan** screen and `maclean deep` combine the modules that macOS
@@ -443,6 +493,7 @@ test the app afterward.
 | `updates` | Pending macOS updates (`softwareupdate -l`) |
 | `protection` | Security audit using the six `PANScanConfiguration`-equivalent profiles |
 | `apps` | Installed applications and sizes; `--unused-days <n>` filters by last use |
+| `brew` | Homebrew manager: `--installed`, `--outdated`, `--search <q>`, `--info <name>`, `--services`, `--taps`; mutations (`--install`, `--uninstall`, `--upgrade`, `--upgrade-all`, `--service-start/stop`, `--tap-add/remove`, `--cleanup`, `--update`, `--doctor`) require `--apply --yes`; JSON everywhere |
 | `quarantine <path>` | Move a file into the MacLean quarantine with a metadata record |
 | `rules` | Every rule with its state (`[off]`, `[edited]`, `[custom]`) |
 
@@ -646,7 +697,8 @@ Corpus YARA behavior:
 | `SystemJunkScanning` | user caches/logs, saved state, crash reports, Mail downloads, iOS backups, sandbox container caches/autosave, system caches/logs (root), Xcode DerivedData/Archives/DeviceSupport/previews/simulator caches/runtimes, Homebrew/npm/Gradle/Cargo/SwiftPM |
 | `TrashJunkScanning` | `~/.Trash`, mounted-volume `.Trashes/<uid>` |
 | `PrivacyScanning` | Chrome/Edge/Brave/Chromium/Arc history, cookies, autofill, saved passwords, sessions; Firefox history/cookies/autofill/passwords/sessions/downloads; Safari history/cookies/downloads/tabs/website data; macOS recent items |
-| `UninstallerScanning` | app bundle + Application Support, caches, preferences, saved state, containers, app scripts, HTTP storage, WebKit, cookies, logs, group containers, launch agents/daemons, privileged helpers, package receipts |
+| `UninstallerScanning` | app bundle + Application Support, caches, preferences, saved state, containers, app scripts, HTTP storage, WebKit, cookies, logs, group containers, launch agents/daemons, privileged helpers, package receipts; Finder Quick Action, drag/drop and `maclean://uninstall?path=…` use the same plan |
+| `HomebrewAdapter` | Rust `brew` command family + SwiftUI Homebrew section: installed formulae/casks, search, install, uninstall/zap, outdated/upgrade, services, taps and maintenance; JSON on every action |
 | `SpaceLensScanning` | `maclean lens` sized tree |
 | `OrganizeScanning` | exact duplicates (SHA-256), similar images (dHash), large-file scan |
 | `PerformanceScanning` | login items, launch agents/daemons, broken-program detection, local snapshots, memory stats, DNS flush, startup-item removal |
@@ -658,7 +710,7 @@ Corpus YARA behavior:
 | `AIToolScanning` | Cursor, Claude and ChatGPT caches; AI model inventory |
 | `CleanMyDriveScanner` | volume Trash bins (no deep external-volume scan) |
 | `PANScanConfiguration` / `ProtectionModule` | `protection`: six reference profiles (Fast, Default, Smart, Protected, Protected+Dirs, Paranoid), the 13-bit option set, enumeration limits, persistence/cron/profile/extension/process checks, security posture, mail attachments, external drives, bundled YARA engine, optional ClamAV scanning, and optional runtime-loading of a user-supplied Panther corpus (hash/path/launch-agent/extension/homepage/profile/TeamID/section/YARA rules) |
-| `ProtectionModule` realtime path | `maclean-monitor`: FSEvents watcher, user LaunchAgent, Mach XPC service, corpus/YARA scanning of changed files, persisted alerts, GUI install/start/stop/alerts, quarantine action |
+| `ProtectionModule` realtime path | `maclean-monitor`: FSEvents watcher, user LaunchAgent, Mach XPC service, corpus/YARA scanning of changed files, persisted alerts, GUI install/start/stop/alerts, quarantine action; independent Trash stream + `app-trashed` alerts for Sentinel |
 | Quarantine | `maclean quarantine` + XPC quarantine action, metadata records, symlink/outside-home refusals |
 | Uninstaller unused-apps view | `maclean apps --unused-days <n>` using Spotlight's `kMDItemLastUsedDate` |
 | `CMDeletedUsersScanTask` | `system`: `.dmg` installers under `/Users/DeletedUsers`; root cleanup |
@@ -691,6 +743,10 @@ maclean clean --category system --apply --yes --json
 # uninstall preview, then apply
 maclean uninstall "SomeApp" --json | jq '.result.totalBytes'
 maclean uninstall "SomeApp" --apply --yes --json
+
+# Homebrew: outdated packages as JSON, then upgrade one
+maclean brew --installed --json | jq '.formulae[] | select(.outdated) | {name, version, latestVersion}'
+maclean brew --upgrade wget --apply --yes --json
 ```
 
 `status --watch` takes `--interval` (0.05-86400 seconds, default 2) and
@@ -710,7 +766,7 @@ further.
 
 | Area | Mole 1.75 (`mo`) | maclean 0.3.7 |
 |---|---|---|
-| Distribution | Homebrew or script; standalone CLI; `mo update` / `mo remove` | Bundled with the signed app, or `scripts/package-cli.sh` for a CLI-only app; app updater; no CLI self-update |
+| Distribution | Homebrew or script; standalone CLI; `mo update` / `mo remove` | Homebrew cask, one-line installer or source; built-in updater, Sparkle appcast and a Developer ID/notarized release option; no CLI self-update |
 | Commands | `clean`, `uninstall`, `optimize`, `analyze`, `status`, `purge`, `installer`, `slim`, `touchid`, `completion`, `history`, `update`, `remove` | Mole-compatible `optimize`, `analyze`, `status`, `history`, `purge`, `installer`, `slim`, `touchid`, `completion`, `uninstall --list`; plus `scan`, `clean`, `leftovers`, `privacy`, `performance`, `duplicates`, `lens`, `mail`, `permissions`, `photos`, `system`, `deep`, `documentversions`, `diskimages`, `cloud`, `updates`, `protection`, `apps`, `quarantine`, `rules` |
 | Interaction | Separate rich terminal TUIs for clean, uninstall, analyze, purge and status | Compact interactive menu that launches the normal CLI commands; no full-screen dashboard; noninteractive CLI/JSON and the SwiftUI app are the primary workflows |
 | Clean | Interactive category/whitelist selection; `clean` deletes permanently | `scan` is read-only; `clean` is a dry run unless `--apply --yes`; Trash-first; categories, min-size, caution; JSON |
@@ -724,16 +780,16 @@ further.
 | License / platforms | GPL-3.0; macOS 12+, Windows and Linux branches | MIT; macOS only |
 
 **Mole is ahead in:** richer interactive TUIs (clean, uninstall, analyze,
-purge, status), zombie diagnostics, CLI self-update/removal, Homebrew
-distribution, AI-agent integrations, cross-platform branches, and a much
-longer track record.
+purge, status), zombie diagnostics, CLI self-update/removal, AI-agent
+integrations, cross-platform branches, and a much longer track record.
 
 **maclean is ahead in:** scriptable `status --watch --json` NDJSON with
 heavy-process alerts, automation (JSON
 across the CLI), read-only scanning, Trash-first cleaning, explicit
 dangerous-category confirmation, the breadth of scanners outside cleanup
-(privacy, permissions, Photos, Mail, system/deep, protection), and the native
-app, menu bar and realtime monitor.
+(privacy, permissions, Photos, Mail, system/deep, protection), the native
+app, menu bar and realtime monitor, the Homebrew manager, the drag/drop +
+Finder Quick Action + `maclean://` uninstall entry points, and Sentinel.
 
 ### Read-only benchmark
 
@@ -774,8 +830,9 @@ Literal full parity is not achievable or appropriate for this project:
 - **Gmail / Google Drive / Dropbox / OneDrive APIs.** Cloud cleanup that acts on
   server-side data requires each provider's OAuth app and credentials. maclean
   inventories and cleans only local copies and caches.
-- **Sparkle/MAS app-update checks.** maclean checks macOS updates only;
-  app-specific feeds would require network access and vendor feed parsing.
+- **Third-party app-update feeds (Sparkle/MAS).** MacLean checks its own releases
+  (built-in updater and a Sparkle 2 `appcast.xml`); it does not scan other
+  vendors' Sparkle feeds or Mac App Store receipts.
 - **Mail Trash and Photos library deletion.** Both are protected stores; maclean
   supports explicit `--apply --yes` cleanup that moves files to the macOS Trash,
   but raw deletion can corrupt Mail's index or the Photos library database. Back
@@ -847,8 +904,15 @@ in `Contents/MacOS`, copies the bundled `yara`/`yarac`/`maclean-yara` engines an
 the SwiftPM resource bundle into `Contents/Resources`, writes the Info.plist, and
 signs the app with the local identity (created once per Mac; `scripts/local-sign.sh`),
 falling back to an ad-hoc signature if that is not possible. The GUI installs the
-monitor LaunchAgent when you confirm it in the Realtime screen. It is not notarized;
-distribute it as a locally signed build or sign it with your Developer ID.
+monitor LaunchAgent when you confirm it in the Realtime screen.
+
+For distribution, set `MACLEAN_SIGN_IDENTITY` and `MACLEAN_NOTARY_PROFILE` when
+running `scripts/release.sh`: `scripts/developer-sign.sh` re-signs every nested
+Mach-O and the bundle with the Developer ID, hardened runtime and
+`packaging/MacLean.entitlements`, then `scripts/notarize.sh` submits the app with
+`notarytool`, staples the ticket and checks it with `spctl`. The release also
+produces `appcast.xml` and the Homebrew `maclean.rb` cask. Without an Apple
+account the one-line installer still signs locally, so it keeps working.
 
 Do not distribute a bare `maclean` binary without the resource bundle, or YARA
 support will fall back to a system installation.
@@ -856,6 +920,18 @@ support will fall back to a system installation.
 ## Architecture
 
 ```
+rust/crates/maclean-core/src/brew.rs        Homebrew execution, JSON parsers and actions
+rust/crates/maclean-cli/src/brew_cmd.rs     `maclean brew … --json` command family
+rust/crates/maclean-core/src/monitor_engine.rs  FSEvents watcher; independent ~/.Trash stream for Sentinel
+rust/crates/maclean-core/src/monitor_xpc.rs     setSentinel + sentinelEnabled over XPC
+Sources/MacLeanApp/Modules/Homebrew/        HomebrewStore and SwiftUI section
+Sources/MacLeanApp/Foundation/RustBackendBrew.swift
+Sources/MacLeanApp/Foundation/Sentinel.swift  auto-clean leftover handler
+Sources/MacLeanApp/MacLeanApp.swift         maclean:// URL handler + Finder Quick Action
+Sources/MacLeanApp/Foundation/Shell.swift   drop target
+Sources/MacLeanApp/Foundation/MenuBar.swift Sentinel toggle + notification routing
+Sources/MacLeanApp/Modules/Apps/AppsUninstallScreens.swift  shared full plan used by drop/Finder/URL
+
 Sources/MacLeanCore
   Models.swift        Categories, risk, JunkItem, ScanReport
   Rules.swift         Declarative rule table and root resolution

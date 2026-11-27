@@ -77,6 +77,8 @@ struct Request {
     path: Option<String>,
     #[serde(default)]
     reason: Option<String>,
+    #[serde(default)]
+    sentinel: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -116,6 +118,10 @@ fn handle_request(engine: &MonitorEngine, request: Request) -> Response {
         "clearAlerts" => {
             engine.clear_alerts();
             Response::data(engine.alerts())
+        }
+        "setSentinel" => {
+            engine.set_sentinel(request.sentinel.unwrap_or(false));
+            Response::data(engine.status())
         }
         "scan" => {
             let paths = if request.paths.is_empty() {
@@ -331,5 +337,10 @@ mod tests {
         assert_eq!(request.command, "scan");
         assert_eq!(request.paths, vec!["/tmp".to_string()]);
         assert!(request.path.is_none());
+
+        let request: Request =
+            serde_json::from_str(r#"{"command":"setSentinel","sentinel":true}"#).unwrap();
+        assert_eq!(request.command, "setSentinel");
+        assert_eq!(request.sentinel, Some(true));
     }
 }

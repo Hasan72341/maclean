@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Window chrome: sidebar + routed detail + live status strip.
 struct RootShell: View {
@@ -14,6 +15,7 @@ struct RootShell: View {
     @ObservedObject private var rescue = RemovalRescue.shared
     @ObservedObject private var scale = InterfaceScale.shared
     @ObservedObject private var sidebar = SidebarState.shared
+    @State private var dropActive = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openWindow) private var openWindow
 
@@ -108,6 +110,60 @@ struct RootShell: View {
             monitor.start()
             if !smoke { SmokeTest.runIfRequested() }
         }
+        .onDrop(of: [UTType.fileURL], isTargeted: $dropActive, perform: handleDrop)
+        .overlay { if dropActive { DropOverlay() } }
+    }
+
+    /// A dropped app bundle opens the same review screen as the Finder
+    /// service and the maclean:// link. Nothing is removed here.
+    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard let provider = providers.first(where: {
+            $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+        }) else { return false }
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+            var url: URL?
+            if let data = item as? Data, let text = String(data: data, encoding: .utf8) {
+                url = URL(string: text)
+            } else if let nsurl = item as? NSURL {
+                url = nsurl as URL
+            } else if let text = item as? String {
+                url = URL(string: text)
+            }
+            guard let url else { return }
+            Task { @MainActor in
+                let appURL = url.standardizedFileURL
+                guard MacLeanAppDelegate.isApplication(appURL) else {
+                    ToastCenter.shared.show("Drop an application bundle to uninstall.", error: true)
+                    return
+                }
+                Navigator.shared.go(.apps, .apps(.uninstallPlan(appURL.path)))
+                MenuBarPanel.showMainWindow()
+            }
+        }
+        return true
+    }
+}
+
+private struct DropOverlay: View {
+    var body: some View {
+        ZStack {
+            Theme.paper.opacity(0.94)
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Theme.accent, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                .padding(22)
+            VStack(spacing: 10) {
+                Image(systemName: "arrow.down.app.fill")
+                    .font(.system(size: 38, weight: .medium))
+                    .foregroundStyle(Theme.accent)
+                Text("Drop an app to uninstall")
+                    .font(Type.display(24, weight: .semibold))
+                    .foregroundStyle(Theme.ink)
+                Text("Review every file and size before anything moves to the Trash.")
+                    .font(Type.text(12))
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 
