@@ -14,7 +14,7 @@ fn main() {
 USAGE
   maclean-monitor [--foreground] [--corpus <path|url>] [--watch <dir>]...
                   [--state-dir <dir>]
-  maclean-monitor --probe [status|alerts|start|stop|scan|clearAlerts]
+  maclean-monitor --probe [status|alerts|start|stop|scan|clearAlerts|sentinel-on|sentinel-off]
 
 Without --foreground it registers the XPC Mach service
 {}; launchd must start it. --probe asks a running agent and prints its answer.",
@@ -25,7 +25,11 @@ Without --foreground it registers the XPC Mach service
 
     if let Some(index) = arguments.iter().position(|argument| argument == "--probe") {
         let command = arguments.get(index + 1).cloned().unwrap_or_else(|| "status".to_string());
-        let request = serde_json::json!({ "command": command });
+        let request = match command.as_str() {
+            "sentinel-on" => serde_json::json!({ "command": "setSentinel", "sentinel": true }),
+            "sentinel-off" => serde_json::json!({ "command": "setSentinel", "sentinel": false }),
+            _ => serde_json::json!({ "command": command }),
+        };
         match monitor_xpc::probe(&request) {
             Ok(answer) => println!("{}", answer),
             Err(error) => {
