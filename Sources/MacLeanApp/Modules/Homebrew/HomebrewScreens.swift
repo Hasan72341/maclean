@@ -70,23 +70,44 @@ enum HomebrewFilter: String, CaseIterable, Identifiable {
     }
 }
 
+private enum HomebrewPending {
+    case update(BrewPackage)
+    case uninstall(BrewPackage)
+
+    var title: String {
+        switch self {
+        case .update(let package): return "Update \(package.name)?"
+        case .uninstall(let package): return "Uninstall \(package.name)?"
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .update(let package):
+            return "Homebrew will upgrade \(package.name) to \(package.latestVersion ?? "the latest version")."
+        case .uninstall(let package):
+            let zap = package.isCask ? " and its zap files" : ""
+            return "Homebrew will uninstall \(package.name)\(zap). Unrelated documents are not touched."
+        }
+    }
+
+    var updatePackage: BrewPackage? {
+        if case .update(let package) = self { return package }
+        return nil
+    }
+
+    var uninstallPackage: BrewPackage? {
+        if case .uninstall(let package) = self { return package }
+        return nil
+    }
+}
+
 struct HomebrewInstalledScreen: View {
     @ObservedObject private var store = HomebrewStore.shared
     @State private var query = ""
     @State private var filter: HomebrewFilter = .all
-
-    private var visible: [BrewPackage] {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return store.packages
-            .filter { filter.includes($0) }
-            .filter { package in
-                guard !needle.isEmpty else { return true }
-                return package.name.lowercased().contains(needle)
-                    || (package.displayName?.lowercased().contains(needle) ?? false)
-                    || (package.description?.lowercased().contains(needle) ?? false)
-            }
-            .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
-    }
+    @State private var filtered: [BrewPackage] = []
+    @State private var pending: HomebrewPending?
 
     var body: some View {
         ScreenScaffold("Installed Packages", subtitle: "Formulae and casks managed by Homebrew") {
@@ -107,26 +128,70 @@ struct HomebrewInstalledScreen: View {
             }
             AppsStateGate(
                 state: store.installedState,
-                isEmpty: store.packages.isEmpty,
+                isEmpty: filtered.isEmpty,
                 emptyIcon: "shippingbox",
                 emptyTitle: "No Homebrew packages",
                 emptyMessage: "Use Search Packages to install a formula or cask.",
                 retry: { store.loadInstalled(force: true) }
             ) {
-                VStack(spacing: 2) {
-                    ForEach(visible) { package in
-                        HomebrewPackageRow(package: package, store: store)
+                LazyVStack(spacing: 2) {
+                    ForEach(filtered) { package in
+                        HomebrewPackageRow(
+                            package: package,
+                            isBusy: isBusy(package),
+                            onUpdate: { pending = .update(package) },
+                            onUninstall: { pending = .uninstall(package) }
+                        )
                     }
                 }
             }
         }
-        .task { store.loadInstalledIfNeeded() }
+        .task {
+            store.loadInstalledIfNeeded()
+            recompute()
+        }
+        .onChange(of: store.packages) { _ in recompute() }
+        .onChange(of: query) { _ in recompute() }
+        .onChange(of: filter) { _ in recompute() }
+        .confirmationDialog(
+            pending?.title ?? "",
+            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+            presenting: pending
+        ) { action in
+            if let package = action.updatePackage {
+                Button("Update") { Task { await store.upgrade(package) } }
+            }
+            if let package = action.uninstallPackage {
+                Button("Uninstall", role: .destructive) { Task { await store.uninstall(package) } }
+            }
+        } message: { action in
+            Text(action.message)
+        }
+    }
+
+    private func isBusy(_ package: BrewPackage) -> Bool {
+        store.busy.contains("upgrade:\(package.name)") || store.busy.contains("uninstall:\(package.name)")
+    }
+
+    private func recompute() {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        filtered = store.packages
+            .filter { filter.includes($0) }
+            .filter { package in
+                guard !needle.isEmpty else { return true }
+                return package.name.lowercased().contains(needle)
+                    || (package.displayName?.lowercased().contains(needle) ?? false)
+                    || (package.description?.lowercased().contains(needle) ?? false)
+            }
+            .sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
     }
 }
 
 struct HomebrewPackageRow: View {
     let package: BrewPackage
-    @ObservedObject var store: HomebrewStore
+    let isBusy: Bool
+    let onUpdate: () -> Void
+    let onUninstall: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
@@ -163,27 +228,17 @@ struct HomebrewPackageRow: View {
                 }
             }
             Spacer()
-            if store.busy.contains("upgrade:\(package.name)") || store.busy.contains("uninstall:\(package.name)") {
+            if isBusy {
                 ProgressView().controlSize(.small)
             }
             if package.outdated {
-                ConfirmButton(
-                    title: "Update",
-                    message: "Upgrade \(package.name) with Homebrew?",
-                    kind: .secondary,
-                    disabled: store.busy.contains("upgrade:\(package.name)")
-                ) {
-                    Task { await store.upgrade(package) }
-                }
+                Button("Update", action: onUpdate)
+                    .buttonStyle(EditorialButtonStyle(kind: .secondary))
+                    .disabled(isBusy)
             }
-            ConfirmButton(
-                title: "Uninstall",
-                message: "Uninstall \(package.name) with Homebrew? The cask's zap files are removed too; unrelated documents are not touched.",
-                kind: .destructive,
-                disabled: store.busy.contains("uninstall:\(package.name)")
-            ) {
-                Task { await store.uninstall(package) }
-            }
+            Button("Uninstall", action: onUninstall)
+                .buttonStyle(EditorialButtonStyle(kind: .destructive))
+                .disabled(isBusy)
         }
         .padding(.vertical, 5)
     }
@@ -194,6 +249,7 @@ struct HomebrewPackageRow: View {
 struct HomebrewSearchScreen: View {
     @ObservedObject private var store = HomebrewStore.shared
     @State private var query = ""
+    @State private var pendingInstall: BrewPackage?
 
     var body: some View {
         ScreenScaffold("Search Packages", subtitle: "Find formulae and casks in Homebrew") {
@@ -218,9 +274,13 @@ struct HomebrewSearchScreen: View {
                 if store.searchResults.isEmpty {
                     EmptyPanel(icon: "magnifyingglass", title: "No packages found", message: "Try a shorter name.")
                 } else {
-                    VStack(spacing: 2) {
+                    LazyVStack(spacing: 2) {
                         ForEach(store.searchResults) { package in
-                            HomebrewSearchRow(package: package, store: store)
+                            HomebrewSearchRow(
+                                package: package,
+                                isBusy: store.busy.contains("install:\(package.name)"),
+                                onInstall: { pendingInstall = package }
+                            )
                         }
                     }
                 }
@@ -229,12 +289,24 @@ struct HomebrewSearchScreen: View {
                 ErrorPanel(message: error)
             }
         }
+        .confirmationDialog(
+            pendingInstall.map { "Install \($0.name)?" } ?? "",
+            isPresented: Binding(get: { pendingInstall != nil }, set: { if !$0 { pendingInstall = nil } }),
+            presenting: pendingInstall
+        ) { package in
+            Button("Install") {
+                Task { await store.install(package) }
+            }
+        } message: { package in
+            Text("Homebrew will install \(package.name)\(package.isCask ? " as a cask" : " as a formula").")
+        }
     }
 }
 
 struct HomebrewSearchRow: View {
     let package: BrewPackage
-    @ObservedObject var store: HomebrewStore
+    let isBusy: Bool
+    let onInstall: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
@@ -246,17 +318,12 @@ struct HomebrewSearchRow: View {
                 Text(package.kind.uppercased()).font(Type.mono(9)).foregroundStyle(Theme.faint)
             }
             Spacer()
-            if store.busy.contains("install:\(package.name)") {
+            if isBusy {
                 ProgressView().controlSize(.small)
             }
-            ConfirmButton(
-                title: "Install",
-                message: "Install \(package.name) with Homebrew?",
-                kind: .primary,
-                disabled: store.busy.contains("install:\(package.name)")
-            ) {
-                Task { await store.install(package) }
-            }
+            Button("Install", action: onInstall)
+                .buttonStyle(EditorialButtonStyle(kind: .primary))
+                .disabled(isBusy)
         }
         .padding(.vertical, 5)
     }
@@ -266,6 +333,7 @@ struct HomebrewSearchRow: View {
 
 struct HomebrewOutdatedScreen: View {
     @ObservedObject private var store = HomebrewStore.shared
+    @State private var pending: HomebrewPending?
 
     var body: some View {
         let outdated = store.outdated
@@ -290,9 +358,14 @@ struct HomebrewOutdatedScreen: View {
                 emptyMessage: "Homebrew has no newer versions for the installed packages.",
                 retry: { store.loadOutdated(force: true) }
             ) {
-                VStack(spacing: 2) {
+                LazyVStack(spacing: 2) {
                     ForEach(outdated) { package in
-                        HomebrewPackageRow(package: package, store: store)
+                        HomebrewPackageRow(
+                            package: package,
+                            isBusy: isBusy(package),
+                            onUpdate: { pending = .update(package) },
+                            onUninstall: { pending = .uninstall(package) }
+                        )
                     }
                 }
             }
@@ -301,6 +374,24 @@ struct HomebrewOutdatedScreen: View {
             }
         }
         .task { store.loadOutdatedIfNeeded() }
+        .confirmationDialog(
+            pending?.title ?? "",
+            isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+            presenting: pending
+        ) { action in
+            if let package = action.updatePackage {
+                Button("Update") { Task { await store.upgrade(package) } }
+            }
+            if let package = action.uninstallPackage {
+                Button("Uninstall", role: .destructive) { Task { await store.uninstall(package) } }
+            }
+        } message: { action in
+            Text(action.message)
+        }
+    }
+
+    private func isBusy(_ package: BrewPackage) -> Bool {
+        store.busy.contains("upgrade:\(package.name)") || store.busy.contains("uninstall:\(package.name)")
     }
 }
 
@@ -321,7 +412,7 @@ struct HomebrewServicesScreen: View {
                 emptyMessage: "Formulae with a service appear here.",
                 retry: { store.loadServices(force: true) }
             ) {
-                VStack(spacing: 2) {
+                LazyVStack(spacing: 2) {
                     ForEach(store.services) { service in
                         HomebrewServiceRow(service: service, store: store)
                     }
@@ -408,7 +499,7 @@ struct HomebrewTapsScreen: View {
                 emptyMessage: "Add a repository with user/repo.",
                 retry: { store.loadTaps(force: true) }
             ) {
-                VStack(spacing: 2) {
+                LazyVStack(spacing: 2) {
                     ForEach(store.taps) { tap in
                         HomebrewTapRow(tap: tap, store: store)
                     }
