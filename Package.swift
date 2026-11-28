@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .executable(name: "maclean", targets: ["maclean"]),
         .executable(name: "MacLeanApp", targets: ["MacLeanApp"]),
+        .executable(name: "MacLeanFinder", targets: ["MacLeanFinder"]),
         .library(name: "MacLeanCore", targets: ["MacLeanCore"]),
     ],
     targets: [
@@ -17,6 +18,10 @@ let package = Package(
         ),
         .executableTarget(name: "maclean", dependencies: ["MacLeanCore"]),
         .executableTarget(name: "MacLeanApp", dependencies: ["MacLeanCore"]),
+        .executableTarget(
+            name: "MacLeanFinder",
+            linkerSettings: [.linkedFramework("FinderSync")]
+        ),
         .executableTarget(name: "maclean-monitor", dependencies: ["MacLeanCore"]),
         .testTarget(name: "MacLeanCoreTests", dependencies: ["MacLeanCore"]),
         .testTarget(

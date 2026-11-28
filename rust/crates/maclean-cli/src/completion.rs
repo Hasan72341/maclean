@@ -22,7 +22,7 @@ impl Shell {
     }
 }
 
-pub const COMMANDS: [(&str, &str); 18] = [
+pub const COMMANDS: [(&str, &str); 21] = [
     ("clean", "Free up disk space"),
     ("uninstall", "Remove apps completely"),
     ("optimize", "Refresh caches and services"),
@@ -40,6 +40,9 @@ pub const COMMANDS: [(&str, &str); 18] = [
     ("leftovers", "List leftovers of removed apps"),
     ("apps", "List installed applications"),
     ("brew", "Manage Homebrew packages and services"),
+    ("pkg", "Manage installer receipts (pkgutil)"),
+    ("app-updates", "Check third-party app updates"),
+    ("restore-items", "Restore items that were moved to the Trash"),
     ("version", "Show version"),
 ];
 
@@ -58,6 +61,9 @@ const INSTALLER_OPTIONS: &str =
 const SLIM_OPTIONS: &str = "--dry-run -n --apply --yes --json --no-resign --help -h";
 const TOUCHID_OPTIONS: &str = "--json --dry-run --yes --help -h";
 const BREW_OPTIONS: &str = "--installed --outdated --search --info --services --taps --install --uninstall --upgrade --upgrade-all --service-start --service-stop --tap-add --tap-remove --cask --zap --cleanup --update --doctor --apply --yes --json --help -h";
+const PKG_OPTIONS: &str = "--list --files --forget --apply --yes --json --help -h";
+const APP_UPDATE_OPTIONS: &str = "--json --help -h";
+const RESTORE_OPTIONS: &str = "--apply --yes --json --help -h";
 
 pub fn for_shell(shell: Shell, program: &str) -> String {
     match shell {
@@ -111,6 +117,9 @@ _{program}_complete() {{
         slim)               COMPREPLY=( $(compgen -W "{slim}" -- "$cur") ) ;;
         touchid)            COMPREPLY=( $(compgen -W "enable disable status {touchid}" -- "$cur") ) ;;
         brew)               COMPREPLY=( $(compgen -W "{brew}" -- "$cur") ) ;;
+        pkg)                COMPREPLY=( $(compgen -W "{pkg}" -- "$cur") ) ;;
+        app-updates)        COMPREPLY=( $(compgen -W "{appupdates}" -- "$cur") ) ;;
+        restore-items)      COMPREPLY=( $(compgen -W "{restore}" -- "$cur") ) ;;
         completion)         COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") ) ;;
         *)
             COMPREPLY=( $(compgen -W "--help -h" -- "$cur") )
@@ -143,6 +152,9 @@ complete -F _{program}_complete mole
         slim = SLIM_OPTIONS,
         touchid = TOUCHID_OPTIONS,
         brew = BREW_OPTIONS,
+        pkg = PKG_OPTIONS,
+        appupdates = APP_UPDATE_OPTIONS,
+        restore = RESTORE_OPTIONS,
     )
 }
 
@@ -208,6 +220,15 @@ _{program}() {{
                 brew)
                     _arguments '*: :({brew})'
                     ;;
+                pkg)
+                    _arguments '*: :({pkg})'
+                    ;;
+                app-updates)
+                    _arguments '*: :({appupdates})'
+                    ;;
+                restore-items)
+                    _arguments '*: :({restore})'
+                    ;;
                 completion)
                     _arguments '1: :(bash zsh fish)'
                     ;;
@@ -231,6 +252,9 @@ _{program} "$@"
         slim = SLIM_OPTIONS,
         touchid = TOUCHID_OPTIONS,
         brew = BREW_OPTIONS,
+        pkg = PKG_OPTIONS,
+        appupdates = APP_UPDATE_OPTIONS,
+        restore = RESTORE_OPTIONS,
     )
 }
 
@@ -265,6 +289,9 @@ fn fish(program: &str) -> String {
         ("slim", SLIM_OPTIONS),
         ("touchid", TOUCHID_OPTIONS),
         ("brew", BREW_OPTIONS),
+        ("pkg", PKG_OPTIONS),
+        ("app-updates", APP_UPDATE_OPTIONS),
+        ("restore-items", RESTORE_OPTIONS),
     ];
     for (command, options) in flags {
         for option in options.split_whitespace() {

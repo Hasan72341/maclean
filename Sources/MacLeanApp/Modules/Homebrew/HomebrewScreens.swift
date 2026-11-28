@@ -41,6 +41,8 @@ struct HomebrewOverviewScreen: View {
                 NavRow(icon: "gearshape.2", title: "Services", subtitle: "Start and stop brew services", value: Format.count(store.services.count), route: .homebrew(.services))
                 NavRow(icon: "square.stack.3d.up", title: "Taps", subtitle: "Add or remove package repositories", value: Format.count(store.taps.count), route: .homebrew(.taps))
                 NavRow(icon: "wrench.and.screwdriver", title: "Maintenance", subtitle: "brew update, cleanup and doctor", route: .homebrew(.maintenance))
+                NavRow(icon: "shippingbox", title: "PKG Receipts", subtitle: "Installer receipts registered with pkgutil", route: .homebrew(.pkgReceipts))
+                NavRow(icon: "arrow.down.circle", title: "App Updates", subtitle: "Sparkle, App Store and Homebrew app updates", route: .homebrew(.appUpdates))
             }
         }
         .task {
@@ -104,6 +106,7 @@ private enum HomebrewPending {
 
 struct HomebrewInstalledScreen: View {
     @ObservedObject private var store = HomebrewStore.shared
+    @EnvironmentObject private var nav: Navigator
     @State private var query = ""
     @State private var filter: HomebrewFilter = .all
     @State private var filtered: [BrewPackage] = []
@@ -139,6 +142,7 @@ struct HomebrewInstalledScreen: View {
                         HomebrewPackageRow(
                             package: package,
                             isBusy: isBusy(package),
+                            onOpen: { nav.push(.homebrew(.packageDetail(package.name))) },
                             onUpdate: { pending = .update(package) },
                             onUninstall: { pending = .uninstall(package) }
                         )
@@ -190,6 +194,7 @@ struct HomebrewInstalledScreen: View {
 struct HomebrewPackageRow: View {
     let package: BrewPackage
     let isBusy: Bool
+    let onOpen: () -> Void
     let onUpdate: () -> Void
     let onUninstall: () -> Void
 
@@ -200,10 +205,13 @@ struct HomebrewPackageRow: View {
                 .foregroundStyle(Theme.accent)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(package.title)
-                        .font(Type.text(13, weight: .medium))
-                        .foregroundStyle(Theme.ink)
-                        .lineLimit(1)
+                    Button(action: onOpen) {
+                        Text(package.title)
+                            .font(Type.text(13, weight: .medium))
+                            .foregroundStyle(Theme.ink)
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
                     Text(package.kind.uppercased())
                         .font(Type.mono(9))
                         .foregroundStyle(Theme.faint)
@@ -248,6 +256,7 @@ struct HomebrewPackageRow: View {
 
 struct HomebrewSearchScreen: View {
     @ObservedObject private var store = HomebrewStore.shared
+    @EnvironmentObject private var nav: Navigator
     @State private var query = ""
     @State private var pendingInstall: BrewPackage?
 
@@ -279,6 +288,7 @@ struct HomebrewSearchScreen: View {
                             HomebrewSearchRow(
                                 package: package,
                                 isBusy: store.busy.contains("install:\(package.name)"),
+                                onOpen: { nav.push(.homebrew(.packageDetail(package.name))) },
                                 onInstall: { pendingInstall = package }
                             )
                         }
@@ -306,6 +316,7 @@ struct HomebrewSearchScreen: View {
 struct HomebrewSearchRow: View {
     let package: BrewPackage
     let isBusy: Bool
+    let onOpen: () -> Void
     let onInstall: () -> Void
 
     var body: some View {
@@ -314,7 +325,10 @@ struct HomebrewSearchRow: View {
                 .frame(width: 20)
                 .foregroundStyle(Theme.accent)
             VStack(alignment: .leading, spacing: 2) {
-                Text(package.name).font(Type.text(13, weight: .medium)).foregroundStyle(Theme.ink)
+                Button(action: onOpen) {
+                    Text(package.name).font(Type.text(13, weight: .medium)).foregroundStyle(Theme.ink)
+                }
+                .buttonStyle(.plain)
                 Text(package.kind.uppercased()).font(Type.mono(9)).foregroundStyle(Theme.faint)
             }
             Spacer()
@@ -333,6 +347,7 @@ struct HomebrewSearchRow: View {
 
 struct HomebrewOutdatedScreen: View {
     @ObservedObject private var store = HomebrewStore.shared
+    @EnvironmentObject private var nav: Navigator
     @State private var pending: HomebrewPending?
 
     var body: some View {
@@ -363,6 +378,7 @@ struct HomebrewOutdatedScreen: View {
                         HomebrewPackageRow(
                             package: package,
                             isBusy: isBusy(package),
+                            onOpen: { nav.push(.homebrew(.packageDetail(package.name))) },
                             onUpdate: { pending = .update(package) },
                             onUninstall: { pending = .uninstall(package) }
                         )
@@ -542,6 +558,236 @@ struct HomebrewTapRow: View {
             }
         }
         .padding(.vertical, 5)
+    }
+}
+
+// MARK: - Package detail
+
+struct HomebrewPackageDetailScreen: View {
+    let name: String
+    @State private var info: BrewInfo?
+    @State private var state: LoadState = .idle
+
+    var body: some View {
+        ScreenScaffold(info?.package.title ?? name, subtitle: "Homebrew package details") {
+            RefreshLine(state: state) { load(force: true) }
+        } content: {
+            if case .loading = state, info == nil {
+                LoadingPanel(text: "Reading \(name)…")
+            }
+            if case .failed(let message) = state, info == nil {
+                ErrorPanel(message: message) { load(force: true) }
+            }
+            if let info {
+                detail(info)
+            }
+        }
+        .task { load() }
+    }
+
+    private func load(force: Bool = false) {
+        if state.isLoading { return }
+        if !force, state.loadedAt != nil { return }
+        state = .loading("Reading \(name)…")
+        Task {
+            do {
+                info = try await RustBackend.brewInfo(name)
+                state = .loaded(Date())
+            } catch {
+                state = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func detail(_ info: BrewInfo) -> some View {
+        let package = info.package
+        TileGrid {
+            StatTile(label: "Kind", value: package.kind.capitalized, icon: package.isCask ? "macwindow" : "shippingbox")
+            StatTile(label: "Installed", value: package.version ?? "—", icon: "number")
+            if let latest = package.latestVersion {
+                StatTile(label: "Latest", value: latest, tint: Theme.warning, icon: "arrow.up.circle")
+            }
+            if let tap = package.tap {
+                StatTile(label: "Tap", value: tap, icon: "square.stack.3d.up")
+            }
+        }
+        Card("About") {
+            VStack(alignment: .leading, spacing: 8) {
+                if let description = package.description {
+                    Text(description)
+                        .font(Type.text(13))
+                        .foregroundStyle(Theme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let homepage = info.homepage, let url = URL(string: homepage) {
+                    Link(homepage, destination: url).font(Type.text(12))
+                }
+                detailRow("License", info.license)
+                detailRow("Installed on request", info.installedOnRequest ? "Yes" : nil)
+                if let latest = package.latestVersion, package.outdated {
+                    detailRow("Available", latest)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if let caveats = info.caveats, !caveats.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            Card("Caveats") {
+                Text(caveats)
+                    .font(Type.mono(11))
+                    .foregroundStyle(Theme.ink)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        if !info.dependencies.isEmpty {
+            Card("Dependencies") {
+                Text(info.dependencies.joined(separator: ", "))
+                    .font(Type.mono(11))
+                    .foregroundStyle(Theme.muted)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        if !info.requiredBy.isEmpty {
+            Card("Required by") {
+                Text(info.requiredBy.joined(separator: ", "))
+                    .font(Type.mono(11))
+                    .foregroundStyle(Theme.muted)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        if !info.artifacts.isEmpty {
+            Card("Artifacts") {
+                Text(info.artifacts.joined(separator: "\n"))
+                    .font(Type.mono(11))
+                    .foregroundStyle(Theme.muted)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func detailRow(_ label: String, _ value: String?) -> some View {
+        if let value {
+            HStack {
+                Text(label).font(Type.text(12)).foregroundStyle(Theme.muted)
+                Spacer()
+                Text(value).font(Type.mono(11)).foregroundStyle(Theme.ink)
+            }
+        }
+    }
+}
+
+// MARK: - PKG receipts
+
+struct HomebrewPkgScreen: View {
+    @ObservedObject private var store = PkgStore.shared
+    @State private var query = ""
+    @State private var pendingForget: PkgReceipt?
+
+    private var visible: [PkgReceipt] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return store.receipts }
+        return store.receipts.filter { $0.id.lowercased().contains(needle) }
+    }
+
+    var body: some View {
+        ScreenScaffold("PKG Receipts", subtitle: "Installer receipts registered with pkgutil") {
+            RefreshLine(state: store.state) { store.load(force: true) }
+        } content: {
+            HStack(spacing: 12) {
+                SearchField(text: $query, prompt: "Filter package receipts")
+                Text(Format.count(store.receipts.count))
+                    .font(Type.mono(11))
+                    .foregroundStyle(Theme.muted)
+            }
+            AppsStateGate(
+                state: store.state,
+                isEmpty: visible.isEmpty,
+                emptyIcon: "shippingbox",
+                emptyTitle: "No package receipts",
+                emptyMessage: "Installed .pkg receipts appear here. Forgetting one leaves installed files in place.",
+                retry: { store.load(force: true) }
+            ) {
+                LazyVStack(spacing: 2) {
+                    ForEach(visible) { receipt in
+                        HStack(spacing: 10) {
+                            Image(systemName: "shippingbox")
+                                .frame(width: 20)
+                                .foregroundStyle(Theme.accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(receipt.id)
+                                    .font(Type.text(13, weight: .medium))
+                                    .foregroundStyle(Theme.ink)
+                                    .lineLimit(1)
+                                HStack(spacing: 8) {
+                                    if let version = receipt.version {
+                                        Text(version).font(Type.mono(10)).foregroundStyle(Theme.muted)
+                                    }
+                                    if let date = receipt.installedDate {
+                                        Text(Format.relative(date)).font(Type.mono(10)).foregroundStyle(Theme.faint)
+                                    }
+                                    if let volume = receipt.volume {
+                                        Text(volume).font(Type.mono(9)).foregroundStyle(Theme.faint)
+                                    }
+                                }
+                            }
+                            Spacer()
+                            if store.busy.contains("forget:\(receipt.id)") {
+                                ProgressView().controlSize(.small)
+                            }
+                            Button("Files") {
+                                store.loadFiles(receipt.id)
+                            }
+                            .buttonStyle(EditorialButtonStyle(kind: .secondary))
+                            Button("Forget") {
+                                pendingForget = receipt
+                            }
+                            .buttonStyle(EditorialButtonStyle(kind: .destructive))
+                            .disabled(store.busy.contains("forget:\(receipt.id)"))
+                        }
+                        .padding(.vertical, 5)
+                    }
+                }
+            }
+            if let id = store.selectedID {
+                Card("Files · \(id)") {
+                    switch store.filesState {
+                    case .loading(let text):
+                        LoadingPanel(text: text)
+                    case .failed(let message):
+                        ErrorPanel(message: message) { store.loadFiles(id) }
+                    default:
+                        if store.files.isEmpty {
+                            Text("pkgutil reports no files for this receipt.")
+                                .font(Type.text(12))
+                                .foregroundStyle(Theme.muted)
+                        } else {
+                            Text(store.files.prefix(400).joined(separator: "\n"))
+                                .font(Type.mono(10))
+                                .foregroundStyle(Theme.ink)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+            }
+        }
+        .task { store.loadIfNeeded() }
+        .confirmationDialog(
+            pendingForget.map { "Forget \($0.id)?" } ?? "",
+            isPresented: Binding(get: { pendingForget != nil }, set: { if !$0 { pendingForget = nil } }),
+            presenting: pendingForget
+        ) { receipt in
+            Button("Forget Receipt", role: .destructive) {
+                Task { await store.forget(receipt) }
+            }
+        } message: { receipt in
+            Text("Forgetting removes only the pkgutil receipt for \(receipt.id). Files it installed are left in place.")
+        }
     }
 }
 

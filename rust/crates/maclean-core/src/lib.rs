@@ -1,5 +1,6 @@
 pub mod admin_removal;
 pub mod app_catalog;
+pub mod app_updates;
 pub mod artifact;
 pub mod brew;
 pub mod bundled_rules;
@@ -39,6 +40,7 @@ pub mod permissions;
 pub mod photos;
 pub mod plist_reader;
 pub mod privacy;
+pub mod pkg;
 pub mod process_runner;
 pub mod project_artifacts;
 pub mod protected_stores;

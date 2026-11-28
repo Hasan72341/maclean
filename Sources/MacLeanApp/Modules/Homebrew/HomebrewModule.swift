@@ -7,6 +7,9 @@ enum HomebrewRoute: Hashable {
     case services
     case taps
     case maintenance
+    case pkgReceipts
+    case appUpdates
+    case packageDetail(String)
 }
 
 enum HomebrewModule {
@@ -24,6 +27,9 @@ enum HomebrewModule {
         case .services: HomebrewServicesScreen()
         case .taps: HomebrewTapsScreen()
         case .maintenance: HomebrewMaintenanceScreen()
+        case .pkgReceipts: HomebrewPkgScreen()
+        case .appUpdates: HomebrewAppUpdatesScreen()
+        case .packageDetail(let name): HomebrewPackageDetailScreen(name: name)
         }
     }
 
@@ -35,6 +41,9 @@ enum HomebrewModule {
         case .services: return "Services"
         case .taps: return "Taps"
         case .maintenance: return "Maintenance"
+        case .pkgReceipts: return "PKG Receipts"
+        case .appUpdates: return "App Updates"
+        case .packageDetail(let name): return name
         }
     }
 }

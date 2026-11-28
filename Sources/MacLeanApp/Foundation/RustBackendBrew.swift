@@ -64,6 +64,17 @@ struct BrewAction: Decodable, Sendable {
     let output: String
 }
 
+struct BrewInfo: Decodable, Sendable {
+    let package: BrewPackage
+    let homepage: String?
+    let license: String?
+    let caveats: String?
+    let dependencies: [String]
+    let requiredBy: [String]
+    let artifacts: [String]
+    let installedOnRequest: Bool
+}
+
 // MARK: - Calls
 
 extension RustBackend {
@@ -85,6 +96,10 @@ extension RustBackend {
 
     static func brewTaps() async throws -> [BrewTap] {
         try await json(BrewTapsPayload.self, ["brew", "--taps", "--json"], timeout: 120).taps
+    }
+
+    static func brewInfo(_ name: String) async throws -> BrewInfo {
+        try await json(BrewInfo.self, ["brew", "--info", name, "--json"], timeout: 120)
     }
 
     static func brewInstall(_ name: String, cask: Bool) async throws -> BrewAction {

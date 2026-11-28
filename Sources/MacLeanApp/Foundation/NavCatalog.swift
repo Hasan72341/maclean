@@ -232,6 +232,8 @@ enum NavCatalog {
             p(.services, "gearshape.2", "brew services start stop daemon", pinned: true),
             p(.taps, "square.stack.3d.up", "brew tap repositories", pinned: true),
             p(.maintenance, "wrench.and.screwdriver", "brew update cleanup doctor maintenance", pinned: true),
+            p(.pkgReceipts, "shippingbox", "pkg package receipts installer forget pkgutil", pinned: true),
+            p(.appUpdates, "arrow.down.circle", "app updates sparkle app store third-party upgrades", pinned: true),
         ]
     }
 

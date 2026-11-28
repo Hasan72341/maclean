@@ -34,7 +34,7 @@ fi
 grep -E "Compiling|Build complete" "$BUILD_LOG" | tail -3 || true
 rm -f "$BUILD_LOG"
 BIN_DIR="$(swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --show-bin-path)"
-for product in MacLeanApp maclean-monitor; do
+for product in MacLeanApp maclean-monitor MacLeanFinder; do
   [[ -x "$BIN_DIR/$product" ]] || { echo "missing build product: $product" >&2; exit 1; }
 done
 
@@ -128,6 +128,36 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+
+# Finder Sync extension: a separate appex inside Contents/PlugIns. The appex
+# opens the same `maclean://uninstall` route the NSServices Quick Action uses.
+APPEX="$APP/Contents/PlugIns/MacLeanFinder.appex"
+mkdir -p "$APPEX/Contents/MacOS"
+cp "$BIN_DIR/MacLeanFinder" "$APPEX/Contents/MacOS/MacLeanFinder"
+chmod 755 "$APPEX/Contents/MacOS/MacLeanFinder"
+strip -x "$APPEX/Contents/MacOS/MacLeanFinder" 2>/dev/null || true
+
+cat > "$APPEX/Contents/Info.plist" <<APPEX_PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>xyz.nyora.maclean.finder</string>
+  <key>CFBundleName</key><string>MacLean Finder</string>
+  <key>CFBundleDisplayName</key><string>MacLean Finder</string>
+  <key>CFBundleExecutable</key><string>MacLeanFinder</string>
+  <key>CFBundlePackageType</key><string>XPC!</string>
+  <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+  <key>CFBundleVersion</key><string>${VERSION}</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>NSExtension</key>
+  <dict>
+    <key>NSExtensionPointIdentifier</key><string>com.apple.FinderSync</string>
+    <key>NSExtensionPrincipalClass</key><string>MacLeanFinder.FinderSync</string>
+  </dict>
+</dict>
+</plist>
+APPEX_PLIST
 
 # The signing logic itself ships inside the app so the in-app updater can sign the
 # replacement with the same identity (scripts/local-sign.sh is the one copy).

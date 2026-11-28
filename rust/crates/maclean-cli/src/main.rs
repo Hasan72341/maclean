@@ -1,5 +1,7 @@
 mod auth;
 mod brew_cmd;
+mod pkg_cmd;
+mod app_updates_cmd;
 mod completion;
 mod config;
 mod engine_cmd;
@@ -70,7 +72,7 @@ struct ParsedArgs {
     positionals: Vec<String>,
 }
 
-const VALUE_FLAGS: [&str; 55] = [
+const VALUE_FLAGS: [&str; 57] = [
     "--cache-dir",
     "--category",
     "--mode",
@@ -86,6 +88,8 @@ const VALUE_FLAGS: [&str; 55] = [
     "--profile",
     "--yara-rules",
     "--clamav-db",
+    "--files",
+    "--forget",
     "--corpus",
     "--reason",
     "--unused-days",
@@ -4274,6 +4278,8 @@ USAGE
                 | --tap-add <name> | --tap-remove <name> --apply --yes [--json]
   maclean brew  --cleanup | --update --apply --yes [--json]
   maclean brew  --doctor [--json]
+  maclean pkg  [--list | --files <id> | --forget <id> --apply --yes] [--json]
+  maclean app-updates [--json]
   maclean quarantine <path> [--reason <text>] [--json]
   maclean rules [--json]
 
@@ -4481,6 +4487,8 @@ fn run(raw: &[String]) -> Result<i32, CliError> {
         Some("updates") => updates_command(&args)?,
         Some("protection") => protection_command(&args)?,
         Some("brew") => brew_cmd::run(&args)?,
+        Some("pkg") => pkg_cmd::run(&args)?,
+        Some("app-updates") => app_updates_cmd::run(&args)?,
         Some("deep-clean") => engine_cmd::deep_clean(&args)?,
         Some("find") => engine_cmd::find(&args)?,
         Some("rescue") => engine_cmd::rescue(&args)?,

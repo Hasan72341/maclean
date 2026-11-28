@@ -3,7 +3,7 @@
 
 use super::{print_json, CliError, ParsedArgs};
 use maclean_core::brew::{
-    Brew, BrewAction, BrewList, BrewPackage, BrewSearch, BrewServices, BrewTaps,
+    Brew, BrewAction, BrewInfo, BrewList, BrewPackage, BrewSearch, BrewServices, BrewTaps,
 };
 
 const HELP: &str = "\
@@ -105,8 +105,8 @@ pub fn run(args: &ParsedArgs) -> Result<i32, CliError> {
         return show_taps(BrewTaps { taps }, json);
     }
     if let Some(name) = args.last_value("--info") {
-        let package = brew.info(name).map_err(|error| CliError::new(error, 1))?;
-        return show_package(package, json);
+        let info = brew.info(name).map_err(|error| CliError::new(error, 1))?;
+        return show_info(info, json);
     }
 
     let list = brew
@@ -201,11 +201,12 @@ fn show_taps(taps: BrewTaps, json: bool) -> Result<i32, CliError> {
     Ok(0)
 }
 
-fn show_package(package: BrewPackage, json: bool) -> Result<i32, CliError> {
+fn show_info(info: BrewInfo, json: bool) -> Result<i32, CliError> {
     if json {
-        print_json(&package)?;
+        print_json(&info)?;
         return Ok(0);
     }
+    let package = &info.package;
     println!("{} ({})", package.name, package.kind);
     if let Some(description) = &package.description {
         println!("{}", description);
@@ -218,6 +219,27 @@ fn show_package(package: BrewPackage, json: bool) -> Result<i32, CliError> {
     }
     if let Some(tap) = &package.tap {
         println!("Tap: {}", tap);
+    }
+    if let Some(homepage) = &info.homepage {
+        println!("Homepage: {}", homepage);
+    }
+    if let Some(license) = &info.license {
+        println!("License: {}", license);
+    }
+    if !info.dependencies.is_empty() {
+        println!("Depends on: {}", info.dependencies.join(", "));
+    }
+    if !info.required_by.is_empty() {
+        println!("Required by: {}", info.required_by.join(", "));
+    }
+    if !info.artifacts.is_empty() {
+        println!("Artifacts: {}", info.artifacts.join(", "));
+    }
+    if let Some(caveats) = &info.caveats {
+        let caveats = caveats.trim();
+        if !caveats.is_empty() {
+            println!("\n{}", caveats);
+        }
     }
     Ok(0)
 }

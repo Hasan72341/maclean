@@ -98,6 +98,19 @@ pub struct BrewAction {
     pub output: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrewInfo {
+    pub package: BrewPackage,
+    pub homepage: Option<String>,
+    pub license: Option<String>,
+    pub caveats: Option<String>,
+    pub dependencies: Vec<String>,
+    pub required_by: Vec<String>,
+    pub artifacts: Vec<String>,
+    pub installed_on_request: bool,
+}
+
 struct OutdatedInfo {
     current: String,
 }
@@ -263,21 +276,56 @@ impl Brew {
         Ok(parse_search_names(&text, if cask { "cask" } else { "formula" }))
     }
 
-    pub fn info(&self, name: &str) -> Result<BrewPackage, String> {
+    pub fn info(&self, name: &str) -> Result<BrewInfo, String> {
         let text = self.run(&["info", "--json=v2", name], SHORT)?;
         let value: Value = serde_json::from_str(&text)
             .map_err(|error| format!("could not read `brew info`: {error}"))?;
         if let Some(item) = value.get("formulae").and_then(Value::as_array).and_then(|list| list.first()) {
             let items = Value::Array(vec![item.clone()]);
-            if let Some(package) = parse_formulae(Some(&items), &HashMap::new()).into_iter().next() {
-                return Ok(package);
-            }
+            let Some(package) = parse_formulae(Some(&items), &HashMap::new()).into_iter().next() else {
+                return Err(format!("Homebrew returned no formula details for {name}."));
+            };
+            let required_by = item
+                .get("required_by")
+                .map(|value| match value {
+                    Value::Array(names) => names.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+                    Value::Object(dependents) => dependents.keys().cloned().collect(),
+                    _ => Vec::new(),
+                })
+                .unwrap_or_default();
+            let installed_on_request = item
+                .get("installed")
+                .and_then(Value::as_array)
+                .and_then(|list| list.first())
+                .and_then(|entry| entry.get("installed_on_request"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            return Ok(BrewInfo {
+                package,
+                homepage: item.get("homepage").and_then(Value::as_str).map(str::to_string),
+                license: item.get("license").and_then(Value::as_str).map(str::to_string),
+                caveats: item.get("caveats").and_then(Value::as_str).map(str::to_string),
+                dependencies: string_list(item.get("dependencies")),
+                required_by,
+                artifacts: Vec::new(),
+                installed_on_request,
+            });
         }
         if let Some(item) = value.get("casks").and_then(Value::as_array).and_then(|list| list.first()) {
             let items = Value::Array(vec![item.clone()]);
-            if let Some(package) = parse_casks(Some(&items), &HashMap::new()).into_iter().next() {
-                return Ok(package);
-            }
+            let Some(package) = parse_casks(Some(&items), &HashMap::new()).into_iter().next() else {
+                return Err(format!("Homebrew returned no cask details for {name}."));
+            };
+            return Ok(BrewInfo {
+                package,
+                homepage: item.get("homepage").and_then(Value::as_str).map(str::to_string),
+                license: item.get("license").and_then(Value::as_str).map(str::to_string),
+                caveats: item.get("caveats").and_then(Value::as_str).map(str::to_string),
+                dependencies: Vec::new(),
+                required_by: Vec::new(),
+                artifacts: cask_artifacts(item.get("artifacts")),
+                installed_on_request: false,
+            });
         }
         Err(format!("No Homebrew package named {}.", name))
     }
@@ -606,6 +654,33 @@ fn parse_services_text(text: &str) -> Vec<BrewService> {
                 user: parts.get(2).map(|value| value.to_string()),
                 file: parts.get(3).map(|value| value.to_string()),
             })
+        })
+        .collect()
+}
+
+fn string_list(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+fn cask_artifacts(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|artifact| match artifact {
+            Value::String(text) => Some(text.clone()),
+            Value::Object(fields) => fields.values().next().and_then(|value| match value {
+                Value::String(text) => Some(text.clone()),
+                Value::Array(items) => items.first().and_then(Value::as_str).map(str::to_string),
+                _ => None,
+            }),
+            _ => None,
         })
         .collect()
 }

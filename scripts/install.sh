@@ -155,7 +155,7 @@ maclean_identity() {
 # helper's designated requirement is stable too. The bundle's own main executable
 # is sealed by the bundle signing and gets the bundle id as its identifier.
 maclean_sign_app() {
-  local app="$1" sha bundle_id main helper dir file status=0
+  local app="$1" sha bundle_id main helper dir file status=0 appex appex_id
   [[ -d "$app" ]] || { maclean_sign_say "Not a bundle: $app"; return 1; }
   sha="$(maclean_identity)" || { maclean_sign_say "Could not create the signing identity."; return 1; }
   bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null || true)"
@@ -173,6 +173,25 @@ maclean_sign_app() {
         status=1
       fi
     done < <(find "$dir" -type f -print0 2>/dev/null)
+  done
+  # Finder Sync (and any future) appex bundles must be signed before the app
+  # that seals Contents/PlugIns.
+  for appex in "$app"/Contents/PlugIns/*.appex; do
+    [[ -d "$appex" ]] || continue
+    appex_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$appex/Contents/Info.plist" 2>/dev/null || true)"
+    [[ -n "$appex_id" ]] || appex_id="$bundle_id.extension"
+    while IFS= read -r -d '' file; do
+      maclean_is_macho "$file" || continue
+      helper="$appex_id.helper.$(basename "$file")"
+      if ! codesign --force --keychain "$MACLEAN_KEYCHAIN" --sign "$sha" --identifier "$helper" "$file" >/dev/null 2>&1; then
+        maclean_sign_say "Could not sign $file"
+        status=1
+      fi
+    done < <(find "$appex/Contents" -type f -print0 2>/dev/null)
+    if ! codesign --force --keychain "$MACLEAN_KEYCHAIN" --sign "$sha" --identifier "$appex_id" "$appex" >/dev/null 2>&1; then
+      maclean_sign_say "Could not sign $appex"
+      status=1
+    fi
   done
   if ! codesign --force --keychain "$MACLEAN_KEYCHAIN" --sign "$sha" --identifier "$bundle_id" "$app" >/dev/null 2>&1; then
     maclean_sign_say "Could not sign $app"
