@@ -1,7 +1,7 @@
 use crate::date::Date;
 use crate::file_sizer;
 use crate::models::Risk;
-use crate::removal::{self, RemovalOutcome};
+use crate::removal::{self, RemovalOutcome, TrashMove};
 use crate::safety::{self, SafetyError};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -78,6 +78,8 @@ pub struct ArtifactCleanResult {
     pub deleted: Vec<Artifact>,
     pub skipped: Vec<CleanFailure>,
     pub failed: Vec<CleanFailure>,
+    /// Where each trashed artifact landed, for an in-app undo.
+    pub trash_moves: Vec<TrashMove>,
 }
 
 impl ArtifactCleanResult {
@@ -131,9 +133,16 @@ impl ArtifactCleaner {
                 continue;
             }
 
-            match removal::remove(Path::new(&artifact.path), permanent, &self.home) {
-                Ok(RemovalOutcome::Deleted) => result.deleted.push(artifact.clone()),
-                Ok(RemovalOutcome::Trashed) => result.moved_to_trash.push(artifact.clone()),
+            match removal::remove_detailed(Path::new(&artifact.path), permanent, &self.home) {
+                Ok(detail) => {
+                    if let Some(item) = detail.trash_move {
+                        result.trash_moves.push(item);
+                    }
+                    match detail.outcome {
+                        RemovalOutcome::Deleted => result.deleted.push(artifact.clone()),
+                        RemovalOutcome::Trashed => result.moved_to_trash.push(artifact.clone()),
+                    }
+                }
                 Err(error) => result.failed.push(CleanFailure {
                     path: artifact.path.clone(),
                     reason: error.to_string(),

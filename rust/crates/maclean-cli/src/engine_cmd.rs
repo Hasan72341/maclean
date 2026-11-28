@@ -906,6 +906,7 @@ pub fn quarantine(args: &ParsedArgs) -> Result<Option<i32>, CliError> {
             removed: 0,
             bytes: 0,
             failures: Vec::new(),
+            trash_moves: Vec::new(),
         };
         for id in ids.split(',').map(str::trim).filter(|id| !id.is_empty()) {
             match quarantine::delete(id, None) {
@@ -1419,6 +1420,7 @@ pub fn trash_files(
         removed: 0,
         bytes: 0,
         failures: Vec::new(),
+        trash_moves: Vec::new(),
     };
     for path in paths {
         let resolved = maclean_core::safety::resolve(path);
@@ -1463,6 +1465,7 @@ pub fn empty_trash(apply: bool, home: &std::path::Path) -> RemoveItemsPayload {
         removed: 0,
         bytes: 0,
         failures: Vec::new(),
+        trash_moves: Vec::new(),
     };
     let Ok(entries) = std::fs::read_dir(&trash) else {
         return payload;

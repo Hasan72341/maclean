@@ -33,6 +33,7 @@ use maclean_core::privacy;
 use maclean_core::project_artifacts;
 use maclean_core::protected_stores;
 use maclean_core::quarantine;
+use maclean_core::removal::{self, TrashMove};
 use maclean_core::rule_book::RuleBook;
 use maclean_core::rules::{self, RuleOrigin};
 use maclean_core::scanner::{JunkScanner, ScanEvent, ScanOptions};
@@ -380,6 +381,20 @@ struct RemoveItemsPayload {
     apply: bool,
     removed: i64,
     bytes: i64,
+    failures: Vec<FailurePayload>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    trash_moves: Vec<TrashMove>,
+}
+
+#[derive(Deserialize)]
+struct RestoreItemsRequest {
+    moves: Vec<TrashMove>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RestoreItemsPayload {
+    restored: Vec<String>,
     failures: Vec<FailurePayload>,
 }
 
@@ -807,7 +822,42 @@ fn artifact_removal(
         removed: (result.moved_to_trash.len() + result.deleted.len()) as i64,
         bytes: result.trashed_bytes() + result.reclaimed_bytes(),
         failures,
+        trash_moves: result.trash_moves,
     }
+}
+
+fn restore_items_command(args: &ParsedArgs) -> Result<i32, CliError> {
+    let apply = args.has("--apply");
+    if apply && !args.has("--yes") {
+        return Err(CliError::new("--apply requires --yes", 2));
+    }
+    let mut input = String::new();
+    std::io::stdin()
+        .read_to_string(&mut input)
+        .map_err(|error| CliError::new(format!("could not read the Trash moves: {}", error), 2))?;
+    let request: RestoreItemsRequest = serde_json::from_str(&input)
+        .map_err(|error| CliError::new(format!("invalid Trash moves: {}", error), 2))?;
+    let home = home_directory();
+    let mut payload = RestoreItemsPayload { restored: Vec::new(), failures: Vec::new() };
+    for item in request.moves {
+        if !apply {
+            payload.restored.push(item.to.clone());
+            continue;
+        }
+        match removal::restore(&item, &home) {
+            Ok(()) => payload.restored.push(item.to),
+            Err(error) => payload.failures.push(FailurePayload { path: item.to, reason: error.to_string() }),
+        }
+    }
+    if args.has("--json") {
+        print_json(&payload)?;
+    } else {
+        println!("Restored {} item(s)", payload.restored.len());
+        for failure in &payload.failures {
+            println!("  {} — {}", failure.path, failure.reason);
+        }
+    }
+    Ok(if payload.failures.is_empty() { 0 } else { 1 })
 }
 
 fn remove_items_command(args: &ParsedArgs) -> Result<i32, CliError> {
@@ -851,6 +901,7 @@ fn remove_items_command(args: &ParsedArgs) -> Result<i32, CliError> {
                 removed: (result.moved_to_trash.len() + result.deleted.len()) as i64,
                 bytes: result.trashed_bytes() + result.reclaimed_bytes(),
                 failures,
+                trash_moves: Vec::new(),
             }
         }
         RemoveItemsRequest::Artifact { items, permanent } => {
@@ -4185,6 +4236,7 @@ USAGE
   maclean clean [--apply --yes] [--permanent] [--include-caution]
                 [--category <list>] [--min-size <MB>] [--json]
   maclean uninstall <app> [--apply --yes] [--permanent] [--include-caution] [--force] [--json]
+  maclean restore-items --apply --yes [--json]
   maclean privacy [--apply --yes] [--permanent] [--include-caution] [--force] [--json]
   maclean performance [--json] [--flush-dns --yes]
                       [--remove <plist> --yes [--permanent]]
@@ -4388,6 +4440,7 @@ fn run(raw: &[String]) -> Result<i32, CliError> {
         Some("scan") => scan_command(&args)?,
         Some("clean") => clean_command(&args)?,
         Some("remove-items") => remove_items_command(&args)?,
+        Some("restore-items") => restore_items_command(&args)?,
         Some("apps") => apps_command(&args)?,
         Some("rules") => rules_command(&args)?,
         Some("measure") => engine_cmd::measure(&args)?,

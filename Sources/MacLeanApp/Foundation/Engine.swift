@@ -40,6 +40,8 @@ struct RemovalSummary: Sendable {
     var removed: Int = 0
     var bytes: Int64 = 0
     var failures: [(path: String, reason: String)] = []
+    /// Original path → current Trash path for items that can be put back.
+    var trashMoves: [(from: String, to: String)] = []
 
     var message: String {
         if failures.isEmpty {
@@ -51,6 +53,15 @@ struct RemovalSummary: Sendable {
 
 enum EngineActions {
     static var home: URL { FileManager.default.homeDirectoryForCurrentUser }
+
+    /// Moves previously trashed items back to their original paths.
+    static func restoreTrash(_ moves: [(from: String, to: String)]) async -> RemovalSummary {
+        do {
+            return try await RustBackend.restoreTrash(moves)
+        } catch {
+            return RemovalSummary(failures: [("", error.localizedDescription)])
+        }
+    }
 
     /// Clean scanner `JunkItem`s through the Rust cleaner, which re-validates
     /// every path against its rule roots and file identity.

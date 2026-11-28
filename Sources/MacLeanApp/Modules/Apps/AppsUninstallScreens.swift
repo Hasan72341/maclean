@@ -136,6 +136,15 @@ struct AppsUninstallResultScreen: View {
         ScreenScaffold("Uninstall Result", subtitle: Format.abbreviated(path)) {
             if let outcome = store.outcomes[path] {
                 AppsOutcomeView(outcome: outcome, key: path)
+                if !outcome.summary.trashMoves.isEmpty {
+                    ConfirmButton(
+                        title: "Undo Uninstall",
+                        message: "Move every item back to where it was. Only works while the items are still in the Trash.",
+                        kind: .secondary
+                    ) {
+                        Task { if await store.undoUninstall(path) { nav.popToRoot() } }
+                    }
+                }
                 HStack {
                     Button("Back to Applications") { nav.popToRoot() }.buttonStyle(EditorialButtonStyle(kind: .primary))
                     Button("Open Trash") { EngineActions.open(AppsScan.home.appendingPathComponent(".Trash").path) }.buttonStyle(EditorialButtonStyle(kind: .secondary))

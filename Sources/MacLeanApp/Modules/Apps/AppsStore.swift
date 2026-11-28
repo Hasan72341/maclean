@@ -505,6 +505,23 @@ final class AppsStore: ObservableObject {
         return true
     }
 
+    /// Puts every trashed artifact from this session back where it was.
+    @discardableResult
+    func undoUninstall(_ path: String) async -> Bool {
+        guard let outcome = outcomes[path], !outcome.summary.trashMoves.isEmpty else { return false }
+        let summary = await EngineActions.restoreTrash(outcome.summary.trashMoves)
+        guard summary.failures.isEmpty else {
+            ToastCenter.shared.show("Some items could not be restored (\(summary.failures.count))", error: true)
+            return false
+        }
+        outcomes[path] = nil
+        extraApps[path] = nil
+        loadApps(force: true)
+        if orphansState.loadedAt != nil { loadOrphans(force: true) }
+        ToastCenter.shared.show("Uninstall undone · \(summary.removed) item(s) restored")
+        return true
+    }
+
     func reset(_ path: String, artifacts: [Artifact]) async {
         guard let app = app(path) else { return }
         busyPaths.insert(path)

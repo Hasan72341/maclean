@@ -572,9 +572,24 @@ struct RustFailurePayload: Decodable, Sendable {
     let reason: String
 }
 
+struct RustTrashMove: Codable, Sendable {
+    let from: String
+    let to: String
+}
+
 struct RustRemovePayload: Decodable, Sendable {
     let removed: Int
     let bytes: Int64
+    let failures: [RustFailurePayload]
+    let trashMoves: [RustTrashMove]?
+}
+
+struct RustRestoreRequest: Encodable, Sendable {
+    let moves: [RustTrashMove]
+}
+
+struct RustRestorePayload: Decodable, Sendable {
+    let restored: [String]
     let failures: [RustFailurePayload]
 }
 
@@ -750,11 +765,27 @@ extension RustBackend {
         return RemovalSummary(
             removed: payload.removed,
             bytes: payload.bytes,
-            failures: payload.failures.map { ($0.path, $0.reason) }
+            failures: payload.failures.map { ($0.path, $0.reason) },
+            trashMoves: payload.trashMoves?.map { ($0.from, $0.to) } ?? []
         )
     }
 
-    /// Moves files the user picked to the Trash. The engine resolves each
+    /// Moves previously trashed items back to their original paths.
+    static func restoreTrash(_ moves: [(from: String, to: String)], binary: URL? = nil) async throws -> RemovalSummary {
+        let request = RustRestoreRequest(moves: moves.map { RustTrashMove(from: $0.from, to: $0.to) })
+        let payload = try await json(
+            RustRestorePayload.self,
+            ["restore-items", "--apply", "--yes", "--json"],
+            stdin: try makeEncoder().encode(request),
+            timeout: scanTimeout,
+            binary: binary
+        )
+        return RemovalSummary(
+            removed: payload.restored.count,
+            bytes: 0,
+            failures: payload.failures.map { ($0.path, $0.reason) }
+        )
+    }
     /// path and refuses what lies outside the places files may be removed
     /// from; `bytes` gives the sizes already known.
     static func removeFiles(_ paths: [String], bytes: [String: Int64] = [:], binary: URL? = nil) async throws -> RemovalSummary {
@@ -774,7 +805,12 @@ extension RustBackend {
             timeout: scanTimeout,
             binary: binary
         )
-        return RemovalSummary(removed: payload.removed, bytes: payload.bytes, failures: payload.failures.map { ($0.path, $0.reason) })
+        return RemovalSummary(
+            removed: payload.removed,
+            bytes: payload.bytes,
+            failures: payload.failures.map { ($0.path, $0.reason) },
+            trashMoves: payload.trashMoves?.map { ($0.from, $0.to) } ?? []
+        )
     }
 
     static func removeArtifacts(_ artifacts: [Artifact], permanent: Bool, binary: URL? = nil) async throws -> RemovalSummary {
@@ -790,7 +826,8 @@ extension RustBackend {
         return RemovalSummary(
             removed: payload.removed,
             bytes: payload.bytes,
-            failures: payload.failures.map { ($0.path, $0.reason) }
+            failures: payload.failures.map { ($0.path, $0.reason) },
+            trashMoves: payload.trashMoves?.map { ($0.from, $0.to) } ?? []
         )
     }
 }
