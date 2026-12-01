@@ -10,16 +10,16 @@
 curl -fsSL https://raw.githubusercontent.com/hasan72341/maclean/main/scripts/install.sh | bash
 ```
 
-Or with Homebrew (the release attaches `maclean.rb`; from a clone use `./packaging/Casks/maclean.rb`):
+The release includes a Homebrew cask. From a checkout, use:
 
 ```sh
-brew install --cask hasan72341/maclean/maclean
+brew install --cask ./packaging/Casks/maclean.rb
 ```
 
 MacLean requires Apple silicon and macOS 13 or newer. The installer:
 
 1. downloads the Apple silicon build from the latest
-   [GitHub release](https://github.com/hasan72341/maclean/releases);
+   [Apple silicon update feed](../packaging/apple-silicon/latest.txt);
 2. verifies its SHA-256;
 3. signs it with a local code-signing identity (a self-signed certificate created
    once on your Mac), so no Apple Developer ID or notarization is needed and no

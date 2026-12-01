@@ -156,12 +156,6 @@ if [[ "${1:-}" == "--publish" ]]; then
 curl -fsSL https://raw.githubusercontent.com/$REPO/main/scripts/install.sh | bash
 \`\`\`
 
-Or with Homebrew:
-
-\`\`\`sh
-brew install --cask $REPO/maclean
-\`\`\`
-
 On Apple silicon, run the installer above once to upgrade from the Swift build. Later Rust builds check the Apple silicon feed in the app. The v0.3.7 update feed stays available for older installations. The release is $signed; the Homebrew cask and Sparkle appcast are attached to this release.
 
 Apple silicon, macOS 13 or newer."
@@ -179,5 +173,4 @@ Apple silicon, macOS 13 or newer."
   echo "Copy $OUT/latest.txt to packaging/apple-silicon/latest.txt and $OUT/maclean.rb to packaging/Casks/maclean.rb, then commit and push to main to advance the Apple silicon feed."
   echo "Published $TAG. Install with:"
   echo "  curl -fsSL https://raw.githubusercontent.com/$REPO/main/scripts/install.sh | bash"
-  echo "  brew install --cask $REPO/maclean"
 fi

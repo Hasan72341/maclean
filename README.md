@@ -10,13 +10,13 @@ An open-source Mac cleaner, app uninstaller, and disk browser. Use the SwiftUI a
 
 **Apple silicon · macOS 13 or newer**
 
-These screenshots show the upcoming Rust build. The latest public download still ships the previous Swift engine.
-
 ```sh
 curl -fsSL https://raw.githubusercontent.com/hasan72341/maclean/main/scripts/install.sh | bash
 ```
 
-Open MacLean and try **Cleanup → Smart Scan**. The scan previews what it finds before you choose what to remove. Run the same install command to update or use **Check for Updates** in the app. [Releases](https://github.com/hasan72341/maclean/releases) · [Install and uninstall options](docs/reference.md#installing-and-updating)
+Open MacLean and try **Cleanup → Smart Scan**. The scan previews what it finds before you choose what to remove. [Download MacLean 0.4.0](https://github.com/hasan72341/maclean/releases/tag/v0.4.0) · [Install and uninstall options](docs/reference.md#installing-and-updating)
+
+**Upgrading from 0.3.x on Apple silicon?** Run the installer above once. MacLean 0.4.0 and later can update from the app. Older installations use the Swift update feed, which stays on 0.3.7.
 
 ## Screenshots
 
