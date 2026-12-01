@@ -1,0 +1,8 @@
+version=0.4.0
+download_base=https://github.com/hasan72341/maclean/releases/download/v0.4.0
+app=MacLean-0.4.0.tar.xz
+app_sha256=27ec96080206e84fa4b448d27b7177cbd8d4d0607f141d701108ccaf5134e0ab
+app_size=10358836
+source=maclean-src-0.4.0.tar.gz
+source_sha256=79f1e358094e32e6f66996af1a31137c0d4d5b25736a9a8367bab935300ff3b2
+date=2026-12-01T08:45:52Z

@@ -1,8 +1,8 @@
 cask "maclean" do
-  version "0.3.7"
-  sha256 "34d6370c050d28de2fb585858c71dbbced2455355f78f5af20f4744c640bb362"
+  version "0.4.0"
+  sha256 "27ec96080206e84fa4b448d27b7177cbd8d4d0607f141d701108ccaf5134e0ab"
 
-  url "https://github.com/hasan72341/maclean/releases/download/v0.3.7/MacLean-0.3.7.tar.xz"
+  url "https://github.com/hasan72341/maclean/releases/download/v0.4.0/MacLean-0.4.0.tar.xz"
   name "MacLean"
   desc "Safe macOS cleaner, app uninstaller and Homebrew manager"
   homepage "https://github.com/hasan72341/maclean"
