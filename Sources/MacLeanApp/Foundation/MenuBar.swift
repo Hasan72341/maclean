@@ -338,8 +338,8 @@ struct MenuBarPanel: View {
                 tint: Self.tint(snapshot.cpu.total), history: SystemMonitor.shared.cpuHistory, max: 1
             ) { open(.dashboard, .monitor(.topCPU)) }
             tile(
-                "Memory", value: Format.bytes(snapshot.memory.used),
-                detail: "\(snapshot.memory.pressureTitle) · of \(Format.bytes(snapshot.memory.total))",
+                "Memory", value: Format.memory(snapshot.memory.used),
+                detail: "\(snapshot.memory.pressureTitle) · of \(Format.memory(snapshot.memory.total))",
                 tint: Self.tint(snapshot.memory.usedFraction), history: SystemMonitor.shared.memoryHistory, max: 1
             ) { open(.dashboard, .monitor(.memoryOverview)) }
             tile(
@@ -477,14 +477,14 @@ struct MenuBarPanel: View {
                 else { cleanup.scan() }
             }
             actionRow(icon: "memorychip", title: "Free up memory", detail: "",
-                      liveDetail: { "\(Format.bytes($0.memory.cached)) cached · \(Format.bytes($0.memory.swapUsed)) swap" },
+                      liveDetail: { "\(Format.memory($0.memory.cached)) cached · \(Format.memory($0.memory.swapUsed)) swap" },
                       button: "Free", busy: busy == "ram") {
                 busy = "ram"
                 Task {
                     let before = SystemMonitor.shared.latest.memory.free
                     await store.purgeMemory()
                     let gained = SystemMonitor.shared.latest.memory.free - before
-                    note = gained > 0 ? "Freed \(Format.bytes(gained)) of memory." : "Memory purge finished."
+                    note = gained > 0 ? "Freed \(Format.memory(gained)) of memory." : "Memory purge finished."
                     busy = nil
                 }
             }
@@ -678,7 +678,7 @@ struct MenuBarBusiestApps: View {
                     Text(row.name).font(Type.text(11)).foregroundStyle(Theme.ink).lineLimit(1)
                     Spacer()
                     Text(String(format: "%.0f%%", row.cpu)).font(Type.mono(10, weight: .semibold)).foregroundStyle(row.cpu > 80 ? Theme.danger : Theme.ink)
-                    Text(Format.bytes(row.memory)).font(Type.mono(10)).foregroundStyle(Theme.muted).frame(width: 64, alignment: .trailing)
+                    Text(Format.memory(row.memory)).font(Type.mono(10)).foregroundStyle(Theme.muted).frame(width: 64, alignment: .trailing)
                 }
                 .contentShape(Rectangle())
                 .onTapGesture { show(row.pid) }

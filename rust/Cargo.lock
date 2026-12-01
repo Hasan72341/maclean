@@ -519,14 +519,14 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "maclean-admin"
-version = "0.3.7"
+version = "0.4.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "maclean-cli"
-version = "0.3.7"
+version = "0.4.0"
 dependencies = [
  "crossterm",
  "libc",
@@ -538,7 +538,7 @@ dependencies = [
 
 [[package]]
 name = "maclean-core"
-version = "0.3.7"
+version = "0.4.0"
 dependencies = [
  "block",
  "cc",
@@ -556,7 +556,7 @@ dependencies = [
 
 [[package]]
 name = "maclean-monitor"
-version = "0.3.7"
+version = "0.4.0"
 dependencies = [
  "maclean-core",
  "serde_json",

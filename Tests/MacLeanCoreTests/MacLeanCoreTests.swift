@@ -760,6 +760,26 @@ final class DuplicateScannerTests: XCTestCase {
         let url = try write("file.bin", data: data)
         XCTAssertEqual(DuplicateScanner.sha256(of: url), DuplicateScanner.sha256(of: url))
     }
+
+    func testOverlappingFoldersDoNotMakeOneFileItsOwnDuplicate() throws {
+        try write("nested/only.bin", data: Data("only copy".utf8))
+        let groups = DuplicateScanner.scan(directories: [home, home.appendingPathComponent("nested")], minBytes: 1)
+        XCTAssertTrue(groups.isEmpty)
+    }
+
+    func testDuplicateVerificationRejectsChangedOrMissingCopies() throws {
+        let first = try write("a.bin", data: Data("abc".utf8))
+        let second = try write("b.bin", data: Data("abc".utf8))
+        let group = DuplicateGroup(size: 3, hash: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", paths: [first.path, second.path])
+        XCTAssertTrue(DuplicateScanner.isSafeToRemove(first.path, keeping: second.path, in: group))
+        try Data("new".utf8).write(to: first)
+        XCTAssertFalse(DuplicateScanner.isSafeToRemove(first.path, keeping: second.path, in: group))
+        try Data("abc".utf8).write(to: first)
+        try fileManager.removeItem(at: second)
+        XCTAssertFalse(DuplicateScanner.isSafeToRemove(first.path, keeping: second.path, in: group))
+        try fileManager.createSymbolicLink(at: second, withDestinationURL: first)
+        XCTAssertFalse(DuplicateScanner.isSafeToRemove(first.path, keeping: second.path, in: group))
+    }
 }
 
 final class LensTests: XCTestCase {

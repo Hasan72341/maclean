@@ -135,3 +135,113 @@ fn a_symbolic_link_is_refused() {
     assert!(real.join("file").exists());
     assert!(link.exists());
 }
+
+#[test]
+fn picked_file_symlink_never_removes_its_target() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let downloads = home.join("Downloads");
+    fs::create_dir_all(&downloads).unwrap();
+    let target = downloads.join("important.txt");
+    let link = downloads.join("picked.txt");
+    fs::write(&target, b"important").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let request = serde_json::json!({"kind":"files", "paths":[link], "permanent":true}).to_string();
+    let output = run(&home, &request, &["--apply", "--yes", "--json"]);
+    let payload: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(payload["removed"].as_i64(), Some(0));
+    assert!(!payload["failures"].as_array().unwrap().is_empty());
+    assert_eq!(fs::read(target).unwrap(), b"important");
+}
+
+#[test]
+fn duplicate_removal_rejects_changed_or_missing_copies() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let dir = home.join("Downloads");
+    fs::create_dir_all(&dir).unwrap();
+    let selected = dir.join("selected.txt");
+    let keeper = dir.join("keeper.txt");
+    fs::write(&selected, b"abc").unwrap();
+    fs::write(&keeper, b"abc").unwrap();
+    let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let request = || serde_json::json!({"kind":"duplicates", "permanent":true,
+        "groups":[{"hash":hash,"paths":[selected,keeper],"size":3}],
+        "paths":[selected]}).to_string();
+    fs::write(&selected, b"new content").unwrap();
+    let output = run(&home, &request(), &["--apply", "--yes", "--json"]);
+    let payload: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(payload["removed"].as_i64(), Some(0));
+    assert_eq!(fs::read(&selected).unwrap(), b"new content");
+    fs::write(&selected, b"abc").unwrap();
+    fs::remove_file(&keeper).unwrap();
+    let output = run(&home, &request(), &["--apply", "--yes", "--json"]);
+    let payload: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(payload["removed"].as_i64(), Some(0));
+    assert_eq!(fs::read(selected).unwrap(), b"abc");
+}
+
+#[test]
+fn duplicate_removal_keeps_one_unchanged_copy() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let dir = home.join("Downloads");
+    fs::create_dir_all(&dir).unwrap();
+    let selected = dir.join("selected.txt");
+    let keeper = dir.join("keeper.txt");
+    fs::write(&selected, b"abc").unwrap();
+    fs::write(&keeper, b"abc").unwrap();
+    let request = serde_json::json!({"kind":"duplicates", "permanent":true,
+        "groups":[{"hash":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                    "paths":[selected,keeper],"size":3}], "paths":[selected]}).to_string();
+    let output = run(&home, &request, &["--apply", "--yes", "--json"]);
+    let payload: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(payload["removed"].as_i64(), Some(1));
+    assert!(!selected.exists());
+    assert_eq!(fs::read(keeper).unwrap(), b"abc");
+}
+
+#[test]
+fn duplicate_removal_refuses_a_selected_or_changed_keeper() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let dir = home.join("Downloads");
+    fs::create_dir_all(&dir).unwrap();
+    let first = dir.join("first.txt");
+    let second = dir.join("second.txt");
+    fs::write(&first, b"abc").unwrap();
+    fs::write(&second, b"abc").unwrap();
+    let group = serde_json::json!({"hash":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "paths":[first,second],"size":3});
+    let all = serde_json::json!({"kind":"duplicates", "permanent":true, "groups":[group], "paths":[first,second]}).to_string();
+    let output = run(&home, &all, &["--apply", "--yes", "--json"]);
+    let payload: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(payload["removed"].as_i64(), Some(0));
+    fs::write(&second, b"xyz").unwrap();
+    let changed = serde_json::json!({"kind":"duplicates", "permanent":true, "groups":[group], "paths":[first]}).to_string();
+    let output = run(&home, &changed, &["--apply", "--yes", "--json"]);
+    let payload: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(payload["removed"].as_i64(), Some(0));
+    assert_eq!(fs::read(first).unwrap(), b"abc");
+}
+
+#[test]
+fn duplicates_command_removes_only_a_real_copy_with_overlapping_roots() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    let root = home.join("Downloads");
+    let child = root.join("nested");
+    fs::create_dir_all(&child).unwrap();
+    let first = child.join("one.bin");
+    fs::write(&first, vec![7u8; 1024 * 1024]).unwrap();
+    let run_duplicates = || Command::new(env!("CARGO_BIN_EXE_maclean"))
+        .args(["duplicates", "--path"]).arg(&root).arg("--path").arg(&child)
+        .args(["--apply", "--yes", "--permanent"]).env("HOME", &home).output().unwrap();
+    let output = run_duplicates();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(first.exists(), "one file encountered twice must never be selected");
+    let second = child.join("two.bin");
+    fs::write(&second, vec![7u8; 1024 * 1024]).unwrap();
+    let output = run_duplicates();
+    assert!(output.status.success(), "stdout: {}\nstderr: {}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert_eq!(usize::from(first.exists()) + usize::from(second.exists()), 1);
+}

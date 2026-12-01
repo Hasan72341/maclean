@@ -18,8 +18,8 @@
 set -euo pipefail
 
 REPO="${MACLEAN_REPO:-hasan72341/maclean}"
-# latest.txt of the newest GitHub release; it names the files and their checksums.
-BASE="${MACLEAN_BASE_URL:-https://github.com/$REPO/releases/latest/download}"
+# The Apple silicon manifest points to versioned GitHub release assets.
+BASE="${MACLEAN_BASE_URL:-https://raw.githubusercontent.com/$REPO/main/packaging/apple-silicon}"
 INSTALLER_URL="https://raw.githubusercontent.com/$REPO/main/scripts/install.sh"
 AGENT_LABEL="xyz.nyora.maclean.monitor"
 AGENT_PLIST="$HOME/Library/LaunchAgents/$AGENT_LABEL.plist"
@@ -151,6 +151,23 @@ maclean_identity() {
   maclean_identity_sha
 }
 
+# macOS only registers sandboxed app extensions. Written to a file on demand so
+# install.sh (run as `curl | bash`) needs nothing beside it.
+maclean_appex_entitlements() {
+  local file="${TMPDIR:-/tmp}/maclean-appex.entitlements"
+  cat > "$file" <<'ENTITLEMENTS'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.app-sandbox</key>
+  <true/>
+</dict>
+</plist>
+ENTITLEMENTS
+  printf '%s\n' "$file"
+}
+
 # Signs every nested executable, then the bundle, with stable identifiers so each
 # helper's designated requirement is stable too. The bundle's own main executable
 # is sealed by the bundle signing and gets the bundle id as its identifier.
@@ -188,7 +205,8 @@ maclean_sign_app() {
         status=1
       fi
     done < <(find "$appex/Contents" -type f -print0 2>/dev/null)
-    if ! codesign --force --keychain "$MACLEAN_KEYCHAIN" --sign "$sha" --identifier "$appex_id" "$appex" >/dev/null 2>&1; then
+    if ! codesign --force --keychain "$MACLEAN_KEYCHAIN" --sign "$sha" --identifier "$appex_id" \
+         --entitlements "$(maclean_appex_entitlements)" "$appex" >/dev/null 2>&1; then
       maclean_sign_say "Could not sign $appex"
       status=1
     fi
@@ -250,6 +268,11 @@ maclean_sign_app_or_adhoc() {
   maclean_sign_say "macOS will treat this install as a new app, so permissions must be granted again."
   find "$app/Contents/Resources/bin" "$app/Contents/MacOS" -type f -perm +111 \
     -exec codesign --force --sign - {} \; >/dev/null 2>&1
+  local appex
+  for appex in "$app"/Contents/PlugIns/*.appex; do
+    [[ -d "$appex" ]] || continue
+    codesign --force --sign - --entitlements "$(maclean_appex_entitlements)" "$appex" >/dev/null 2>&1
+  done
   codesign --force --sign - "$app" >/dev/null 2>&1
   return 0
 }
@@ -312,6 +335,9 @@ download() {
 }
 
 [[ "$(uname -s)" == "Darwin" ]] || fail "MacLean runs on macOS only."
+if [[ "$MODE" != "uninstall" && "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" != "1" ]]; then
+  fail "MacLean requires Apple silicon."
+fi
 major="$(sw_vers -productVersion | cut -d. -f1)"
 (( major >= 13 )) || fail "MacLean needs macOS 13 Ventura or newer (this Mac has $(sw_vers -productVersion))."
 
@@ -330,6 +356,16 @@ existing_app() {
   done
 }
 
+preserve_legacy_removal() {
+  local version="$1" domain="xyz.nyora.maclean" mode="trash"
+  [[ "$version" == 0.[0-3].* ]] || return 0
+  if defaults read "$domain" maclean.removal >/dev/null 2>&1; then return 0; fi
+  if [[ "$(defaults read "$domain" maclean.permanentDelete 2>/dev/null || true)" == "1" ]]; then
+    mode="delete"
+  fi
+  defaults write "$domain" maclean.removal -string "$mode"
+}
+
 if [[ "$MODE" == "uninstall" ]]; then
   printf "%sUninstalling MacLean%s\n" "$bold" "$reset"
   quit_running
@@ -337,10 +373,12 @@ if [[ "$MODE" == "uninstall" ]]; then
   rm -f "$AGENT_PLIST"
   app="$(existing_app || true)"
   [[ -n "$app" ]] && rm -rf "$app" && step "Removed $app"
-  # The CLI link, only if it points at MacLean.
-  if [[ -L /usr/local/bin/maclean && "$(readlink /usr/local/bin/maclean)" == *MacLean.app* ]]; then
-    rm -f /usr/local/bin/maclean 2>/dev/null || step "Remove /usr/local/bin/maclean with sudo to finish"
-  fi
+  # The CLI link and its mc alias, only where they point at MacLean.
+  for name in maclean mc; do
+    if [[ -L "/usr/local/bin/$name" && "$(readlink "/usr/local/bin/$name")" == *MacLean.app* ]]; then
+      rm -f "/usr/local/bin/$name" 2>/dev/null || step "Remove /usr/local/bin/$name with sudo to finish"
+    fi
+  done
   L="$HOME/Library"
   rm -rf "$L/Caches/MacLean" "$L/Caches/maclean" "$L/Caches/xyz.nyora.maclean" \
          "$L/HTTPStorages/xyz.nyora.maclean" "$L/HTTPStorages/xyz.nyora.maclean.binarycookies" \
@@ -364,7 +402,7 @@ fi
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/maclean-install.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 
-printf "%sInstalling MacLean%s %s(%s)%s\n" "$bold" "$reset" "$dim" "$( [[ $MODE == source ]] && echo "build from source" || echo "prebuilt, $(uname -m)")" "$reset"
+printf "%sInstalling MacLean%s %s(%s)%s\n" "$bold" "$reset" "$dim" "$( [[ $MODE == source ]] && echo "build from source" || echo "prebuilt, arm64")" "$reset"
 
 # Release manifest: version, sha256 and file names (cache-busted).
 manifest="$(curl -fsSL --retry 3 "$BASE/latest.txt")" || fail "Could not reach $BASE"
@@ -381,7 +419,7 @@ if [[ "$MODE" == "source" ]]; then
   [[ "$(shasum -a 256 "$WORK/src.tar.gz" | cut -d' ' -f1)" == "$(field source_sha256)" ]] || fail "Source checksum mismatch."
   mkdir -p "$WORK/src" && tar -xzf "$WORK/src.tar.gz" -C "$WORK/src"
   step "Building (this takes a minute or two the first time)…"
-  ( cd "$WORK/src" && scripts/package-app.sh ) | tail -1
+  ( cd "$WORK/src" && /usr/bin/arch -arm64 /bin/bash scripts/package-app.sh ) | tail -1
   NEW_APP="$WORK/src/dist/MacLean.app"
 else
   current="$(defaults read "$(existing_app 2>/dev/null || echo /nonexistent)/Contents/Info" CFBundleShortVersionString 2>/dev/null || true)"
@@ -402,6 +440,10 @@ DEST="$DEST_DIR/MacLean.app"
 step "Installing to $DEST"
 quit_running
 old="$(existing_app || true)"
+if [[ -n "$old" ]]; then
+  old_version="$(defaults read "$old/Contents/Info" CFBundleShortVersionString 2>/dev/null || true)"
+  preserve_legacy_removal "$old_version"
+fi
 # An ad-hoc build (everything before the local identity) was a new app to macOS
 # after every update, so this first switch loses permissions one last time. Check
 # before the old copy is removed.

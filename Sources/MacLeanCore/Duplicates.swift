@@ -1,5 +1,6 @@
 import CoreGraphics
 import CryptoKit
+import Darwin
 import Foundation
 import ImageIO
 
@@ -33,6 +34,7 @@ public enum DuplicateScanner {
         fileManager: FileManager = .default
     ) -> [DuplicateGroup] {
         var bySize: [Int64: [URL]] = [:]
+        var seen = Set<String>()
 
         for directory in directories {
             guard let enumerator = fileManager.enumerator(
@@ -47,7 +49,10 @@ public enum DuplicateScanner {
                 if values.isSymbolicLink == true || values.isDirectory == true { continue }
                 let size = Int64(values.fileSize ?? 0)
                 if size < minBytes { continue }
-                bySize[size, default: []].append(url)
+                let path = PathCanon.resolve(url.path)
+                if seen.insert(path).inserted {
+                    bySize[size, default: []].append(URL(fileURLWithPath: path))
+                }
             }
         }
 
@@ -77,12 +82,51 @@ public enum DuplicateScanner {
         defer { try? handle.close() }
 
         var hasher = SHA256()
-        while true {
-            let data = try? handle.read(upToCount: 1 << 20)
-            guard let data, !data.isEmpty else { break }
-            hasher.update(data: data)
-        }
+        do {
+            while let data = try handle.read(upToCount: 1 << 20), !data.isEmpty {
+                hasher.update(data: data)
+            }
+        } catch { return nil }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Check both files against the scan immediately before removing a copy.
+    /// Opening with O_NOFOLLOW refuses a file replaced by a symbolic link.
+    public static func isSafeToRemove(_ path: String, keeping keeper: String, in group: DuplicateGroup) -> Bool {
+        guard PathCanon.resolve(path) != PathCanon.resolve(keeper), group.paths.contains(path), group.paths.contains(keeper),
+              let targetState = verifiedCopy(path, hash: group.hash, size: group.size),
+              let keeperState = verifiedCopy(keeper, hash: group.hash, size: group.size) else { return false }
+        return unchanged(path, targetState) && unchanged(keeper, keeperState)
+    }
+
+    private static func same(_ a: stat, _ b: stat) -> Bool {
+        (b.st_mode & S_IFMT) == S_IFREG && a.st_dev == b.st_dev && a.st_ino == b.st_ino
+            && a.st_size == b.st_size && a.st_mtimespec.tv_sec == b.st_mtimespec.tv_sec
+            && a.st_mtimespec.tv_nsec == b.st_mtimespec.tv_nsec
+            && a.st_ctimespec.tv_sec == b.st_ctimespec.tv_sec && a.st_ctimespec.tv_nsec == b.st_ctimespec.tv_nsec
+    }
+
+    private static func unchanged(_ path: String, _ original: stat) -> Bool {
+        var current = stat()
+        return lstat(path, &current) == 0 && same(original, current)
+    }
+
+    private static func verifiedCopy(_ path: String, hash: String, size: Int64) -> stat? {
+        let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard descriptor >= 0 else { return nil }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        defer { try? file.close() }
+        var before = stat()
+        guard fstat(descriptor, &before) == 0, (before.st_mode & S_IFMT) == S_IFREG,
+              before.st_size == size else { return nil }
+        var digest = SHA256()
+        do {
+            while let data = try file.read(upToCount: 1 << 20), !data.isEmpty { digest.update(data: data) }
+        } catch { return nil }
+        var after = stat()
+        let actual = digest.finalize().map { String(format: "%02x", $0) }.joined()
+        guard actual == hash, fstat(descriptor, &after) == 0, same(before, after), unchanged(path, before) else { return nil }
+        return before
     }
 }
 
@@ -109,6 +153,7 @@ public enum SimilarImageScanner {
         fileManager: FileManager = .default
     ) -> [SimilarImageGroup] {
         var candidates: [(url: URL, size: Int64)] = []
+        var seen = Set<String>()
 
         for directory in directories {
             guard let enumerator = fileManager.enumerator(
@@ -123,6 +168,8 @@ public enum SimilarImageScanner {
                 guard imageExtensions.contains(url.pathExtension.lowercased()) else { continue }
                 guard let values = try? url.resourceValues(forKeys: DuplicateScanner.keys) else { continue }
                 if values.isSymbolicLink == true || values.isDirectory == true { continue }
+                let path = PathCanon.resolve(url.path)
+                guard seen.insert(path).inserted else { continue }
                 let size = Int64(values.fileSize ?? 0)
                 if size < minBytes { continue }
                 candidates.append((url, size))

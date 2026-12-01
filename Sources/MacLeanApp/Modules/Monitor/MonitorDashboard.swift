@@ -87,8 +87,8 @@ struct MonitorDashboardScreen: View {
             MonitorLink(route: .memoryOverview) {
                 LiveStatTile(
                     label: "Memory", icon: "memorychip", tint: Theme.info,
-                    value: { Format.bytes($0.s.memory.used) },
-                    detail: { "of \(Format.bytes($0.s.memory.total)) · \(MonitorFmt.cpu($0.s.memory.usedFraction))" },
+                    value: { Format.memory($0.s.memory.used) },
+                    detail: { "of \(Format.memory($0.s.memory.total)) · \(MonitorFmt.cpu($0.s.memory.usedFraction))" },
                     history: { $0.monitor.memoryHistory }
                 )
             }
@@ -154,8 +154,8 @@ struct MonitorDashboardScreen: View {
             MonitorLink(route: .memoryPressure) {
                 LiveStatTile(
                     label: "Swap", icon: "arrow.triangle.swap", tint: facts.pressureLevel >= 2 ? Theme.warning : Theme.ink,
-                    value: { Format.bytes($0.s.memory.swapUsed) },
-                    detail: { "of \(Format.bytes($0.s.memory.swapTotal)) · \($0.s.memory.pressureTitle.lowercased())" },
+                    value: { Format.memory($0.s.memory.swapUsed) },
+                    detail: { "of \(Format.memory($0.s.memory.swapTotal)) · \($0.s.memory.pressureTitle.lowercased())" },
                     history: { $0.monitor.swapHistory }
                 )
             }
@@ -173,9 +173,9 @@ struct MonitorDashboardScreen: View {
         VStack(alignment: .leading, spacing: 8) {
             SectionHeader(title: "Quick actions", detail: "jump to a toolkit")
             TileGrid(minWidth: 260) {
-                NavRow(icon: "archivebox", title: "Smart Scan", subtitle: "System junk, caches, logs, trash", tint: Theme.accent) { Navigator.shared.go(.cleanup) }
-                NavRow(icon: "square.stack.3d.up", title: "Applications", subtitle: "Uninstall apps and leftovers", tint: Theme.info) { Navigator.shared.go(.apps) }
-                NavRow(icon: "hand.raised", title: "Privacy", subtitle: "Browser data, recent items", tint: Theme.warning) { Navigator.shared.go(.privacy) }
+                NavRow(icon: "archivebox", title: "Smart Scan", subtitle: "Junk, caches, logs", tint: Theme.accent) { Navigator.shared.go(.cleanup) }
+                NavRow(icon: "square.stack.3d.up", title: "Applications", subtitle: "Uninstall, leftovers", tint: Theme.info) { Navigator.shared.go(.apps) }
+                NavRow(icon: "hand.raised", title: "Privacy", subtitle: "Browser data, recents", tint: Theme.warning) { Navigator.shared.go(.privacy) }
                 NavRow(icon: "speedometer", title: "Performance", subtitle: "Login items, maintenance", tint: Theme.success) { Navigator.shared.go(.performance) }
                 NavRow(icon: "internaldrive", title: "Space & Files", subtitle: "Large files, duplicates", tint: Theme.info) { Navigator.shared.go(.space) }
                 NavRow(icon: "shield.lefthalf.filled", title: "Protection", subtitle: "Malware and adware scan", tint: Theme.danger) { Navigator.shared.go(.protection) }
@@ -276,7 +276,7 @@ private struct DashboardExplore: View {
             }
             if let top = list.max(by: { $0.memory < $1.memory }) {
                 memoryName = "\(top.name) (pid \(top.pid))"
-                memoryValue = Format.bytes(top.memory)
+                memoryValue = Format.memory(top.memory)
             }
         }
     }

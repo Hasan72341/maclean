@@ -37,16 +37,8 @@ final class LiveRendering: ObservableObject {
     }
 
     func refresh() {
-        let next: Bool
-        if let forced {
-            next = forced && LiveRenderer.shared != nil
-        } else if Self.preference == "swiftui" {
-            next = false
-        } else if let renderer = LiveRenderer.shared, !renderer.failed {
-            next = Self.preference == "metal"
-        } else {
-            next = false
-        }
+        let wantsMetal = forced ?? (Self.preference == "metal" && !NSWorkspace.shared.isVoiceOverEnabled)
+        let next = wantsMetal && (LiveRenderer.shared?.failed == false)
         if next != usesMetal { usesMetal = next }
     }
 }
@@ -72,6 +64,10 @@ struct LivePlaced {
     var content: LiveContent
 }
 
+enum LiveSurfaceViewport {
+    static let name = "maclean.liveViewport"
+}
+
 /// A region whose live slots are drawn together by one layer laid over it:
 /// a Metal layer, or SwiftUI when Metal is not in use. SwiftUI lays out and
 /// draws everything that does not change with a sample (cards, labels, icons,
@@ -82,6 +78,7 @@ struct LivePlaced {
 /// A region without slots costs nothing.
 struct LiveSurface<Content: View>: View {
     @ObservedObject private var mode = LiveRendering.shared
+    var viewportHeight: CGFloat? = nil
     @ViewBuilder var content: () -> Content
 
     var body: some View {
@@ -93,7 +90,13 @@ struct LiveSurface<Content: View>: View {
                         if mode.usesMetal {
                             LiveSurfaceHost(items: placed).accessibilityHidden(true)
                         } else {
-                            LiveFallback(items: placed)
+                            let visible = viewportHeight.map { height in
+                                let y = proxy.frame(in: .named(LiveSurfaceViewport.name)).minY
+                                return CGRect(x: 0, y: -y, width: proxy.size.width, height: height)
+                                    .insetBy(dx: -12, dy: -80)
+                            }
+                            let bands = LiveBand.split(placed, visible: visible)
+                            LiveFallback(items: placed, bands: bands)
                         }
                     }
                     .allowsHitTesting(false)
@@ -174,6 +177,7 @@ struct LiveText: View {
 /// VoiceOver can read.
 private struct LiveFallback: View {
     let items: [LivePlaced]
+    let bands: [LiveBand]
     @ObservedObject private var hub = LiveHub.shared
 
     /// Room around a band for what reaches past its slots (a ring's stroke, a descender).
@@ -182,7 +186,7 @@ private struct LiveFallback: View {
     var body: some View {
         let source = LiveSource.shared
         ZStack(alignment: .topLeading) {
-            ForEach(LiveBand.split(items)) { band in
+            ForEach(bands) { band in
                 let frame = band.frame.insetBy(dx: -Self.bleed, dy: -Self.bleed)
                 let ops = band.items.flatMap {
                     LiveCanvas.paint($0.content, in: $0.rect.offsetBy(dx: -frame.minX, dy: -frame.minY), from: source)
@@ -305,16 +309,16 @@ struct LiveBand: Identifiable {
     /// The smallest rectangle around the slots.
     var frame: CGRect
 
-    static func split(_ items: [LivePlaced]) -> [LiveBand] {
+    static func split(_ items: [LivePlaced], visible: CGRect? = nil) -> [LiveBand] {
         var bands: [Int: LiveBand] = [:]
-        for item in items where item.rect.width > 0 && item.rect.height > 0 {
-            let index = Int((item.rect.minY / height).rounded(.down))
-            if bands[index] == nil {
-                bands[index] = LiveBand(id: index, items: [item], frame: item.rect)
-            } else {
-                bands[index]!.items.append(item)
-                bands[index]!.frame = bands[index]!.frame.union(item.rect)
-            }
+        for item in items {
+            let rect = item.rect
+            guard rect.origin.x.isFinite, rect.width.isFinite, rect.height.isFinite,
+                  rect.width > 0, rect.height > 0,
+                  let index = Int(exactly: (rect.minY / height).rounded(.down)),
+                  visible?.intersects(rect) != false else { continue }
+            bands[index, default: LiveBand(id: index, items: [], frame: rect)].items.append(item)
+            if let frame = bands[index]?.frame { bands[index]?.frame = frame.union(rect) }
         }
         return bands.values.sorted { $0.id < $1.id }
     }
@@ -808,14 +812,16 @@ final class LiveHub: ObservableObject {
                 }
             }
             .store(in: &watches)
+    }
+
+    func add(_ surface: LiveSurfaceView) {
+        surfaces.add(surface)
+        guard observer == nil else { return }
+
         LiveRenderer.shared?.onReady = { [weak self] in
-            guard let self else { return }
-            self.wanted = true
-            self.drawWanted()
+            self?.frameWanted()
         }
-        // Just ahead of Core Animation's own commit (order 2,000,000) and
-        // after AppKit's layout, in every mode including window resizing.
-        // It costs a function call per turn of the run loop when idle.
+        // Commit pending frames after AppKit lays out the window.
         let observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, 1_999_900) { _, _ in
             MainActor.assumeIsolated { LiveHub.shared.drawWanted() }
         }
@@ -823,8 +829,13 @@ final class LiveHub: ObservableObject {
         self.observer = observer
     }
 
-    func add(_ surface: LiveSurfaceView) { surfaces.add(surface) }
-    func remove(_ surface: LiveSurfaceView) { surfaces.remove(surface) }
+    func remove(_ surface: LiveSurfaceView) {
+        surfaces.remove(surface)
+        guard surfaces.count == 0, let observer else { return }
+        CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes)
+        self.observer = nil
+        wanted = false
+    }
     var all: [LiveSurfaceView] { surfaces.allObjects }
 
     /// A surface has something new to show.

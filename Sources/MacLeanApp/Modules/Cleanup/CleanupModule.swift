@@ -120,6 +120,7 @@ struct CleanupItemList: View {
     var activityTitle: String = "Cleanup"
     var showCategory: Bool = false
     @ObservedObject private var store = CleanupStore.shared
+    @ObservedObject private var settings = SettingsStore.shared
     @EnvironmentObject private var nav: Navigator
     @State private var query = ""
     @State private var sort: CleanupSort = .size
@@ -182,7 +183,7 @@ struct CleanupItemList: View {
                             isOn: store.binding(item.path),
                             title: CleanupText.name(item.path),
                             subtitle: subtitle(item),
-                            value: Format.bytes(item.bytes),
+                            value: item.sizeText,
                             badge: badge(item),
                             badgeTint: item.risk == .caution ? Theme.warning : Theme.info,
                             onOpen: { nav.push(.cleanup(.itemDetail(item.path))) },
@@ -261,5 +262,13 @@ struct CleanupNeedsScan: View {
                 store.scan()
             }
         }
+    }
+}
+
+extension JunkItem {
+    /// The size as shown: marked as a lower bound when part of the item
+    /// could not be read, rather than shown as if it were the whole.
+    var sizeText: String {
+        (partial == true ? "≥ " : "") + Format.bytes(bytes)
     }
 }

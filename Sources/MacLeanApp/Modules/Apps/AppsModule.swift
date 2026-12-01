@@ -26,6 +26,7 @@ enum AppsRoute: Hashable {
     case runningApps
     case loginItems
     case systemUpdates
+    case slimApps
 }
 
 enum AppsModule {
@@ -61,6 +62,7 @@ enum AppsModule {
         case .runningApps: AppsRunningScreen()
         case .loginItems: AppsLoginItemsScreen()
         case .systemUpdates: AppsUpdatesScreen()
+        case .slimApps: AppsSlimScreen()
         }
     }
 
@@ -90,6 +92,7 @@ enum AppsModule {
         case .runningApps: return "Running Apps"
         case .loginItems: return "Launch Items"
         case .systemUpdates: return "System Updates"
+        case .slimApps: return "Slim Apps"
         }
     }
 }

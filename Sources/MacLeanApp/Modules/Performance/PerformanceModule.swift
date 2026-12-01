@@ -30,6 +30,7 @@ enum PerformanceRoute: Hashable {
     case repairHomePermissions
     case thinSnapshots
     case freeRAM
+    case freeSwap
 }
 
 enum PerformanceModule {
@@ -69,6 +70,7 @@ enum PerformanceModule {
         case .repairHomePermissions: PerformanceTaskScreen(task: .repairHomePermissions)
         case .thinSnapshots: PerformanceTaskScreen(task: .thinSnapshots)
         case .freeRAM: PerformanceTaskScreen(task: .freeRAM)
+        case .freeSwap: PerformanceSwapScreen()
         }
     }
 
@@ -102,6 +104,7 @@ enum PerformanceModule {
         case .repairHomePermissions: return "Repair Home Permissions"
         case .thinSnapshots: return "Thin Local Snapshots"
         case .freeRAM: return "Free Up RAM"
+        case .freeSwap: return "Free Up Swap"
         }
     }
 }

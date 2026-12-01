@@ -427,6 +427,34 @@ final class RuleLab: ObservableObject {
     @Published private(set) var revision = 0
     @Published private(set) var tests: [String: RuleTestResult] = [:]
     @Published private(set) var testing: Set<String> = []
+    /// Asking the engine for the book again, after it could not be read.
+    @Published private(set) var retrying = false
+
+    private init() {
+        NotificationCenter.default.addObserver(forName: EngineRules.didLoad, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { RuleLab.shared.redraw() }
+        }
+    }
+
+    /// Why the rules could not be read from the engine, when they could not.
+    var failure: String? { EngineRules.failure }
+
+    private func redraw() {
+        revision += 1
+        CleanupStore.shared.objectWillChange.send()
+    }
+
+    /// Asks the engine for the book again, off the main thread.
+    func retry() {
+        guard !retrying else { return }
+        retrying = true
+        Task {
+            EngineRules.reload()
+            let failure = await EngineRules.load().failure
+            retrying = false
+            if let failure { ToastCenter.shared.show(failure, error: true) }
+        }
+    }
 
     var rules: [JunkRule] { EngineRules.resolved }
     var bookURL: URL { EngineRules.bookURL }
@@ -516,8 +544,18 @@ final class RuleLab: ObservableObject {
     }
 
     func reload() {
-        EngineRules.reload()
-        changed("Reloaded \(bookURL.lastPathComponent) from disk")
+        guard !retrying else { return }
+        retrying = true
+        Task {
+            EngineRules.reload()
+            let catalog = await EngineRules.load()
+            retrying = false
+            if let failure = catalog.failure {
+                ToastCenter.shared.show(failure, error: true)
+            } else {
+                ToastCenter.shared.show("Reloaded \(bookURL.lastPathComponent) from disk")
+            }
+        }
     }
 
     func exportRules() {

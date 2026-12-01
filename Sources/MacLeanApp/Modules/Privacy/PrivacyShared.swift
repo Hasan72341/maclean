@@ -28,13 +28,11 @@ struct PrivacyCleanOptions: View {
                     }
                 }
             }
-            HStack(spacing: 18) {
-                Toggle("Clean while browsers are running", isOn: $store.forceWhileRunning)
-                Toggle("Delete permanently (skip Trash)", isOn: $store.permanent)
-            }
-            .toggleStyle(.checkbox)
-            .font(Type.text(11))
-            .foregroundStyle(Theme.muted)
+            Toggle("Clean while browsers are running", isOn: $store.forceWhileRunning)
+                .toggleStyle(.checkbox)
+                .font(Type.text(11))
+                .foregroundStyle(Theme.muted)
+            RemovalModeNote()
         }
     }
 }

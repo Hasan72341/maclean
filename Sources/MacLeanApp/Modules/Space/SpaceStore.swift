@@ -52,8 +52,26 @@ final class SpaceStore: ObservableObject {
     // Project build files
     @Published private(set) var projectArtifacts: [Artifact] = []
     @Published private(set) var projectArtifactsState: LoadState = .idle
+    /// The folders searched for build files, shared with `maclean purge`.
+    @Published private(set) var purgeFolders: PurgeFolders?
+    /// Those of `purgeFolders` that exist, checked once when the list is read.
+    @Published private(set) var purgeFoldersPresent: [String] = []
+    @Published private(set) var purgeFoldersError: String?
     @Published var projectRecentDays: Int = 7
     @Published var projectMinMB: Int = 0
+    /// The purge list's picks, kept here so a rescan, which rebuilds the
+    /// list, keeps what was ticked or unticked by hand.
+    @Published var purgeSelection = Set<String>()
+    @Published var purgeQuery = ""
+    @Published var purgeKind = "All kinds"
+    /// Folders already given the engine's preselection once.
+    private var purgeSeeded = Set<String>()
+    private var projectScanRunning = false
+    private var projectRescanQueued = false
+
+    /// True while `clean` runs, so lists can hold their actions.
+    @Published private(set) var cleaning = false
+    private var cleanRuns = 0
 
     // Downloads
     @Published private(set) var downloads: [SpaceFile] = []
@@ -163,25 +181,22 @@ final class SpaceStore: ObservableObject {
         if breakdownState.isLoading || (!force && breakdownState.loadedAt != nil) { return }
         breakdownState = .loading("Measuring home folders…")
         let folders = Self.homeFolders.map { (name: $0.0, icon: $0.1, url: SpacePaths.url($0.0)) }
-        var results: [SpaceFolderUsage] = []
-        await withTaskGroup(of: SpaceFolderUsage?.self) { group in
-            for folder in folders {
-                let url = folder.url, name = folder.name, icon = folder.icon
-                group.addTask {
-                    guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-                    let size = await engine { EngineFiles.measure(url) }
-                    return SpaceFolderUsage(name: name == ".Trash" ? "Trash" : name, path: url.path, bytes: size.bytes, files: size.files, icon: icon)
-                }
-            }
-            for await item in group {
-                if let item {
-                    results.append(item)
-                    breakdown = results.sorted { $0.bytes > $1.bytes }
-                }
-            }
+        let paths = folders.map { $0.url.path }
+        do {
+            let input = try JSONEncoder().encode(paths)
+            let measured = try await RustBackend.json(
+                [EngineFiles.Entry].self, ["measure"], stdin: input, timeout: RustBackend.scanTimeout
+            )
+            try Task.checkCancellation()
+            breakdown = zip(folders, measured).compactMap { folder, entry in
+                guard entry.exists else { return nil }
+                return SpaceFolderUsage(name: folder.name == ".Trash" ? "Trash" : folder.name, path: entry.path,
+                                        bytes: entry.bytes, files: entry.files, icon: folder.icon)
+            }.sorted { $0.bytes > $1.bytes }
+            breakdownState = .loaded(Date())
+        } catch {
+            breakdownState = Task.isCancelled ? .idle : .failed(error.localizedDescription)
         }
-        breakdown = results.sorted { $0.bytes > $1.bytes }
-        breakdownState = .loaded(Date())
     }
 
     // MARK: - Large & old files
@@ -275,18 +290,53 @@ final class SpaceStore: ObservableObject {
     // MARK: - Disk images
 
     func scanDiskImages() async {
+        guard !diskImagesState.isLoading else { return }
         diskImagesState = .loading("Looking for disk images…")
         do {
             diskImages = try await RustBackend.diskImages(olderThanDays: diskImageAgeDays, minBytes: Int64(diskImageMinMB) * 1_048_576)
             diskImagesState = .loaded(Date())
         } catch {
-            diskImagesState = .failed(error.localizedDescription)
+            diskImagesState = Task.isCancelled ? .idle : .failed(error.localizedDescription)
         }
     }
 
     // MARK: - Project build files
 
+    /// Reads, or adds to, removes from or resets, the folders searched.
+    func editPurgeFolders(add: [String] = [], remove: [String] = [], reset: Bool = false) async {
+        do {
+            let folders = try await RustBackend.purgeFolders(add: add, remove: remove, reset: reset)
+            let paths = folders.paths
+            purgeFoldersPresent = await Task.detached { paths.filter { FileManager.default.fileExists(atPath: $0) } }.value
+            purgeFolders = folders
+            purgeFoldersError = nil
+            // Results from the old folders would mislead: look again, after
+            // the scan that is running if there is one.
+            let changed = !add.isEmpty || !remove.isEmpty || reset
+            if changed && projectScanRunning {
+                projectRescanQueued = true
+            } else if changed && projectArtifactsState != .idle {
+                Task { await scanProjectArtifacts() }
+            }
+        } catch {
+            purgeFoldersError = error.localizedDescription
+        }
+    }
+
+    /// One scan at a time: a second request while one runs is dropped, and a
+    /// change of folders queues one more scan after it.
     func scanProjectArtifacts() async {
+        guard !projectScanRunning else { return }
+        projectScanRunning = true
+        defer { projectScanRunning = false }
+        repeat {
+            projectRescanQueued = false
+            if await runProjectScan() == false { projectRescanQueued = false }
+        } while projectRescanQueued
+    }
+
+    /// False when the scan was stopped.
+    private func runProjectScan() async -> Bool {
         let key = "projects"
         projectArtifactsState = .loading("Looking for project build folders…")
         let (p, poll) = begin(key)
@@ -298,12 +348,29 @@ final class SpaceStore: ObservableObject {
             let found = try await task.value
             p.set(scanned: found.count, matched: found.count, current: "")
             end(key, p, poll)
+            // A job something else replaced reports nothing.
+            guard !p.isCancelled else {
+                projectArtifactsState = .failed("Scan stopped")
+                return false
+            }
             projectArtifacts = found
+            seedPurgeSelection()
             projectArtifactsState = .loaded(Date())
+            return true
         } catch {
             end(key, p, poll)
             projectArtifactsState = p.isCancelled ? .failed("Scan stopped") : .failed(error.localizedDescription)
+            return !p.isCancelled
         }
+    }
+
+    /// Picks what the engine preselects, once per folder, so later scans
+    /// don't undo what was unticked by hand.
+    private func seedPurgeSelection() {
+        let fresh = projectArtifacts.filter { !purgeSeeded.contains($0.path) }
+        purgeSelection.formUnion(fresh.filter(\.autoselect).map(\.path))
+        purgeSeeded.formUnion(fresh.map(\.path))
+        purgeSelection.formIntersection(projectArtifacts.map(\.path))
     }
 
     // MARK: - Downloads
@@ -371,12 +438,13 @@ final class SpaceStore: ObservableObject {
     // MARK: - Cloud
 
     func scanCloud() async {
+        guard !cloudState.isLoading else { return }
         cloudState = .loading("Measuring cloud storage folders…")
         do {
             cloud = try await RustBackend.cloud()
             cloudState = .loaded(Date())
         } catch {
-            cloudState = .failed(error.localizedDescription)
+            cloudState = Task.isCancelled ? .idle : .failed(error.localizedDescription)
         }
     }
 
@@ -413,6 +481,7 @@ final class SpaceStore: ObservableObject {
     // MARK: - Mail
 
     func scanMail() async {
+        guard !mailState.isLoading else { return }
         mailState = .loading("Reading Mail attachment folders…")
         do {
             mail = try await RustBackend.mailAttachments()
@@ -423,7 +492,7 @@ final class SpaceStore: ObservableObject {
             }
             mailState = .loaded(Date())
         } catch {
-            mailState = .failed(error.localizedDescription)
+            mailState = Task.isCancelled ? .idle : .failed(error.localizedDescription)
         }
     }
 
@@ -513,15 +582,28 @@ final class SpaceStore: ObservableObject {
 
     // MARK: - Removal
 
-    /// Moves files to the Trash through the engine, then patches every cache.
-    func trash(_ files: [SpaceFile], title: String) async -> RemovalSummary {
+    /// Removes files through the engine, deleted or moved to the Trash as
+    /// Settings → General says, then patches every cache.
+    func trash(_ files: [SpaceFile], title: String, duplicateGroups: [DuplicateGroup]? = nil) async -> RemovalSummary {
         var refused: [(path: String, reason: String)] = []
         var allowed: [SpaceFile] = []
         for f in files {
             if let reason = SpaceSafety.refusal(f.path) { refused.append((f.path, "refused: \(reason)")) } else { allowed.append(f) }
         }
         let sizes = Dictionary(allowed.map { ($0.path, $0.bytes) }, uniquingKeysWith: { a, _ in a })
-        var summary = await EngineActions.trashFiles(allowed.map(\.path), bytes: sizes)
+        var summary: RemovalSummary
+        if let duplicateGroups {
+            do {
+                let selected = Set(allowed.map(\.path))
+                let groups = duplicateGroups.filter { group in group.paths.contains { selected.contains($0) } }
+                summary = try await RustBackend.removeDuplicates(Array(selected), groups: groups)
+            } catch {
+                summary = RemovalSummary()
+                summary.failures = allowed.map { ($0.path, error.localizedDescription) }
+            }
+        } else {
+            summary = await EngineActions.trashFiles(allowed.map(\.path), bytes: sizes)
+        }
         summary.failures.append(contentsOf: refused)
         let failed = Set(summary.failures.map(\.path))
         didRemove(allowed.filter { !failed.contains($0.path) })
@@ -530,10 +612,20 @@ final class SpaceStore: ObservableObject {
     }
 
     /// Cleans engine artifacts (mail attachments, disk images) via ArtifactCleaner.
-    func clean(_ artifacts: [Artifact], title: String) async -> RemovalSummary {
-        let summary = await EngineActions.cleanArtifacts(artifacts)
+    func clean(_ artifacts: [Artifact], title: String, permanent: Bool = RemovalPreference.permanent) async -> RemovalSummary {
+        cleanRuns += 1
+        cleaning = true
+        defer {
+            cleanRuns -= 1
+            cleaning = cleanRuns > 0
+        }
+        let summary = await EngineActions.cleanArtifacts(artifacts, permanent: permanent)
         let failed = Set(summary.failures.map(\.path))
-        didRemove(artifacts.filter { !failed.contains($0.path) }.map(SpaceFile.from))
+        let removed = artifacts.filter { !failed.contains($0.path) }
+        // A build folder that comes back later is new, and gets the engine's pick again.
+        purgeSeeded.subtract(removed.map(\.path))
+        purgeSelection.subtract(removed.map(\.path))
+        didRemove(removed.map(SpaceFile.from))
         ActivityLog.shared.record("Space", title, summary)
         return summary
     }

@@ -182,6 +182,20 @@ final class DeepModulesTests: XCTestCase {
         XCTAssertTrue(archs.stdout.contains("x86_64"))
     }
 
+    func testThinnerKeepsOriginalWhenBackupCannotBeCreated() throws {
+        let binary = base.appendingPathComponent("Test.app/Contents/MacOS/Test")
+        try fileManager.createDirectory(at: binary.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let original = Data("original binary".utf8)
+        try original.write(to: binary)
+        let backupRoot = base.appendingPathComponent("not-a-directory")
+        try Data("block directory creation".utf8).write(to: backupRoot)
+        let item = UniversalBinaryItem(path: binary.path, name: "Test", archs: ["arm64", "x86_64"], bytes: 15, estimatedSavings: 1)
+        let report = ProtectedStoreReport(isRoot: false, deletedUsers: [], documentVersions: [], systemCaches: [], universalBinaries: [item], errors: [])
+        let result = UniversalThinner.thin(report: report, architecture: "arm64", apply: true, backupRoot: backupRoot)
+        XCTAssertEqual(result.failed.count, 1)
+        XCTAssertEqual(try Data(contentsOf: binary), original)
+    }
+
     func testMailTrashCleanupDeletesMessages() throws {
         let message = base.appendingPathComponent(
             "Library/Mail/V10/ACCOUNT/Deleted Messages.mbox/ID/Data/Messages/1.emlx"

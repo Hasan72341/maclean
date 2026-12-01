@@ -11,6 +11,9 @@ import XCTest
 final class EngineProtectionTests: XCTestCase {
     private var home: URL!
     private var realHome: String?
+    /// These check what lands in the test home's Trash, so they run in
+    /// "Move to Trash" mode whatever the default is.
+    private var removalMode: RemovalModeOverride?
 
     override func setUpWithError() throws {
         try XCTSkipUnless(RustBackend.isAvailable(), "Rust backend is not built")
@@ -19,9 +22,12 @@ final class EngineProtectionTests: XCTestCase {
         realHome = ProcessInfo.processInfo.environment["HOME"]
         // The engine takes the home folder from this.
         setenv("HOME", home.path, 1)
+        removalMode = RemovalModeOverride(RemovalPreference.trashValue)
     }
 
     override func tearDown() {
+        removalMode?.restore()
+        removalMode = nil
         if let realHome { setenv("HOME", realHome, 1) }
         if let home { try? FileManager.default.removeItem(at: home) }
     }
@@ -75,22 +81,22 @@ final class EngineProtectionTests: XCTestCase {
 
     // MARK: Profiles
 
-    func testTheProfilesAndTheirDetectorsComeFromTheEngine() {
-        let plain = EngineProtection.profiles(paths: [])
+    func testTheProfilesAndTheirDetectorsComeFromTheEngine() async throws {
+        let plain = try await EngineProtection.profiles(paths: [])
         XCTAssertEqual(plain.detectors.count, 13)
         XCTAssertEqual(Set(plain.profiles.keys).intersection(ProtectionProfile.all.map(\.id)).count, ProtectionProfile.all.count,
                        "the engine knows every profile the app offers")
-        let fast = EngineProtection.configuration(profile: "fast", paths: [])
+        let fast = try XCTUnwrap(plain.profiles["fast"])
         XCTAssertEqual(fast.scanMode, .fast)
         XCTAssertLessThan(fast.scanOption.names.count, 13)
-        XCTAssertEqual(EngineProtection.configuration(profile: "protected", paths: []).scanOption.names, plain.detectors)
+        XCTAssertEqual(plain.profiles["protected"]?.scanOption.names, plain.detectors)
         XCTAssertTrue(fast.diskScanURLs.isEmpty)
 
         // Extra folders are scanned whatever the profile.
-        let extra = EngineProtection.configuration(profile: "fast", paths: ["/tmp/somewhere"])
+        let withFolders = try await EngineProtection.profiles(paths: ["/tmp/somewhere"])
+        let extra = try XCTUnwrap(withFolders.profiles["fast"])
         XCTAssertEqual(extra.diskScanURLs, ["/tmp/somewhere"])
         XCTAssertTrue(extra.scanOption.contains(.diskURLs))
-        XCTAssertEqual(ProtectionProfile.find("fast")?.configuration(paths: ["/tmp/somewhere"]).diskScanURLs, ["/tmp/somewhere"])
     }
 
     // MARK: Scan
@@ -258,6 +264,62 @@ final class EngineProtectionTests: XCTestCase {
         XCTAssertTrue(exists("Library/Mail/V10/Account/INBOX.mbox/Data/Messages/9.emlx"))
         XCTAssertTrue(exists("Documents/letters/3.emlx"))
         XCTAssertTrue(exists(".Trash/1.emlx"), "the messages went to the test home's Trash")
+    }
+
+    func testFindingIndexKeepsSeverityOrderAndExcludesReviewedFindings() {
+        let low = ProtectionFinding(path: "/a", kind: "Files", title: "Low", detail: "", severity: .low, requiresRoot: false)
+        let high = ProtectionFinding(path: "/z", kind: "Files", title: "High", detail: "", severity: .high, requiresRoot: false)
+        let reviewed = ProtectionFinding(path: "/b", kind: "Apps", title: "Reviewed", detail: "", severity: .medium, requiresRoot: false)
+        var index = ProtectionFindingIndex([low, reviewed, high, high])
+        index.updateOpen(excluding: [reviewed.protectionID])
+
+        XCTAssertEqual(index.open.map(\.id), [high.protectionID, low.protectionID])
+        XCTAssertEqual(index.bySeverity[.high]?.map(\.id), [high.protectionID])
+        XCTAssertEqual(index.byKind["Files"]?.count, 2)
+        XCTAssertEqual(index.byID[reviewed.protectionID], reviewed)
+        XCTAssertNil(index.bySeverity[.medium])
+    }
+
+    func testFindingFileProbeDistinguishesFoldersEmptyFilesAndMissingFiles() async throws {
+        let file = try write("Findings/empty.txt", Data())
+        let folder = file.deletingLastPathComponent()
+        let missing = folder.appendingPathComponent("missing.txt")
+        let entries = [file, folder, missing].map { url in
+            let finding = ProtectionFinding(path: url.path, kind: "Fixtures", title: url.lastPathComponent,
+                                            detail: "", severity: .low, requiresRoot: false)
+            return ProtectionFindingIndex.Entry(id: finding.protectionID, finding: finding)
+        }
+        let files = await ProtectionFindingFile.read(entries)
+
+        XCTAssertEqual(files[file.path]?.bytes, 0)
+        XCTAssertNotNil(files[folder.path])
+        XCTAssertNil(files[folder.path]?.bytes)
+        XCTAssertNil(files[missing.path])
+    }
+
+    @MainActor
+    func testPhotoSelectAllIncludesIdenticalGroupsInSeparateLibraries() async throws {
+        let photo = Data(repeating: 7, count: 9_000)
+        for library in ["First", "Second"] {
+            try write("Pictures/\(library).photoslibrary/originals/A/one.jpg", photo)
+            try write("Pictures/\(library).photoslibrary/originals/B/two.jpg", photo)
+        }
+        let store = ProtectionStore()
+        await store.scanPhotos()
+
+        XCTAssertEqual(store.photoGroups.count, 2)
+        XCTAssertEqual(Set(store.photoGroups.map { $0.group.hash }).count, 1)
+        store.selectAllPhotoGroups()
+        XCTAssertEqual(store.photoSelection.count, 2)
+        XCTAssertEqual(store.selectedPhotoGroups.reduce(0) { $0 + $1.group.wastedBytes }, 18_000)
+
+        let first = try XCTUnwrap(store.photoGroups.first)
+        store.photoSelection.remove(first.id)
+        XCTAssertEqual(store.selectedPhotoGroups.count, 1)
+        XCTAssertFalse(store.selectedPhotoGroups.contains { $0.id == first.id })
+
+        await store.scanPhotos()
+        XCTAssertTrue(store.photoSelection.isEmpty, "a fresh scan requires a fresh selection")
     }
 
     func testDuplicateOriginalsAreRemovedOnlyFromAPhotosLibrary() async throws {

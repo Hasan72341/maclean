@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds a universal release and the files the installer, updater, Homebrew cask
+# Builds an Apple silicon release and the files the installer, updater, Homebrew cask
 # and Sparkle feed use:
-#   dist/release/MacLean-<version>.tar.xz      the app (arm64 + x86_64)
+#   dist/release/MacLean-<version>.tar.xz      the app (arm64)
 #   dist/release/MacLean-<version>.zip         the same bundle for Sparkle
 #   dist/release/maclean-src-<version>.tar.gz  source, for --from-source
 #   dist/release/latest.txt                    version, download location, checksums
@@ -31,7 +31,7 @@ OUT="$ROOT/dist/release"
 REPO="${MACLEAN_REPO:-hasan72341/maclean}"
 DOWNLOAD_BASE="https://github.com/$REPO/releases/download/$TAG"
 
-UNIVERSAL=1 scripts/package-app.sh
+scripts/package-app.sh
 APP="$ROOT/dist/MacLean.app"
 if [[ -n "${MACLEAN_SIGN_IDENTITY:-}" ]]; then
   "$ROOT/scripts/developer-sign.sh" "$APP"
@@ -118,6 +118,9 @@ cask "maclean" do
   desc "Safe macOS cleaner, app uninstaller and Homebrew manager"
   homepage "https://github.com/$REPO"
 
+  depends_on arch: :arm64
+  depends_on macos: :ventura
+
   app "MacLean.app"
 
   uninstall launchctl: "xyz.nyora.maclean.monitor",
@@ -159,9 +162,9 @@ Or with Homebrew:
 brew install --cask $REPO/maclean
 \`\`\`
 
-MacLean 0.3.4 and newer also update themselves: they check this release, show an update popup and notification, and install with one click. The release is $signed; the Homebrew cask and Sparkle appcast are attached to this release.
+On Apple silicon, run the installer above once to upgrade from the Swift build. Later Rust builds check the Apple silicon feed in the app. The v0.3.7 update feed stays available for older installations. The release is $signed; the Homebrew cask and Sparkle appcast are attached to this release.
 
-Universal build (Apple silicon + Intel), macOS 13 or newer."
+Apple silicon, macOS 13 or newer."
   retry() { for i in 1 2 3 4 5; do "$@" && return 0; echo "  retry $i" >&2; sleep 8; done; return 1; }
   # Draft first, upload each file with retries, manifest last, then publish:
   # installers never see a release with missing files.
@@ -171,7 +174,9 @@ Universal build (Apple silicon + Intel), macOS 13 or newer."
   for file in "$APP_PKG" "$SRC_TAR" "$ZIP" latest.txt appcast.xml maclean.rb; do
     retry gh release upload "$TAG" "$OUT/$file" --clobber --repo "$REPO"
   done
-  retry gh release edit "$TAG" --repo "$REPO" --draft=false --latest >/dev/null
+  # Legacy Swift clients use GitHub Latest and accept either architecture.
+  retry gh release edit "$TAG" --repo "$REPO" --draft=false --latest=false >/dev/null
+  echo "Copy $OUT/latest.txt to packaging/apple-silicon/latest.txt and $OUT/maclean.rb to packaging/Casks/maclean.rb, then commit and push to main to advance the Apple silicon feed."
   echo "Published $TAG. Install with:"
   echo "  curl -fsSL https://raw.githubusercontent.com/$REPO/main/scripts/install.sh | bash"
   echo "  brew install --cask $REPO/maclean"

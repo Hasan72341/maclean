@@ -12,7 +12,6 @@ final class PrivacyStore: ObservableObject {
     @Published private(set) var artifactState: LoadState = .idle
     @Published var selected: Set<String> = []
     @Published var forceWhileRunning = false
-    @Published var permanent = false
     @Published private(set) var busy = false
     @Published var blockedMessage: String?
     @Published private(set) var lastResult: PrivacyCleanResult?
@@ -276,11 +275,11 @@ final class PrivacyStore: ObservableObject {
         await refreshRunning()
         let blocking = owners.intersection(running)
         if !blocking.isEmpty, !forceWhileRunning {
-            blockedMessage = "Quit \(blocking.sorted().joined(separator: ", ")) before cleaning its data, or turn on “Clean while browsers are running”. Running browsers rewrite these files and may restore or corrupt them."
+            blockedMessage = "Quit \(blocking.sorted().joined(separator: ", ")) first, or turn on “Clean while browsers are running”."
             return
         }
         busy = true
-        let summary = await EngineActions.cleanArtifacts(items, permanent: permanent)
+        let summary = await EngineActions.cleanArtifacts(items, permanent: RemovalPreference.permanent)
         busy = false
         let detail = Dictionary(grouping: items, by: \.group).map { "\($0.key): \($0.value.count)" }.sorted().joined(separator: ", ")
         ActivityLog.shared.record("Privacy", title, summary, detail: detail)

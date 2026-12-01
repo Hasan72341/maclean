@@ -168,6 +168,8 @@ struct AppsUninstallOutcome {
     var removedPaths: [String]
     var adminEligible: [String]
     var adminOutput: String?
+    /// Whether removals were deleting (Settings → General) when this ran.
+    var permanent = RemovalPreference.permanent
 }
 
 struct AppsLaunchMatch: Identifiable, Hashable, Sendable {

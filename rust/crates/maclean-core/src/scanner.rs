@@ -16,6 +16,12 @@ pub enum SkipReason {
     SymbolicLink,
     Empty,
     BelowMinimum(i64),
+    /// The rule's time budget ran out before this entry was measured.
+    TimeLimit,
+    /// Nothing in it could be read, so it is not known to be empty.
+    Unreadable,
+    /// Changed more recently than the rule's minimum age.
+    TooRecent,
 }
 
 impl SkipReason {
@@ -26,6 +32,9 @@ impl SkipReason {
             SkipReason::SymbolicLink => "symbolic link",
             SkipReason::Empty => "empty",
             SkipReason::BelowMinimum(_) => "below minimum size",
+            SkipReason::TimeLimit => "time limit reached",
+            SkipReason::Unreadable => "could not be read, so its size is unknown",
+            SkipReason::TooRecent => "changed too recently",
         }
     }
 }
@@ -128,6 +137,9 @@ impl JunkScanner {
 
         let mut items: Vec<JunkItem> = Vec::new();
         let mut claimed: HashSet<String> = HashSet::new();
+        let mut timed_out: Vec<String> = Vec::new();
+        // Taken once, when the first rule with owners is reached.
+        let mut in_use: Option<Option<crate::in_use::InUse>> = None;
 
         for rule in &all_rules {
             if is_cancelled() {
@@ -148,7 +160,24 @@ impl JunkScanner {
                 continue;
             }
 
+            if !rule.owners.is_empty() {
+                let now = in_use.get_or_insert_with(crate::in_use::InUse::now);
+                let reason = match now {
+                    None => Some("could not tell whether its app is running".to_string()),
+                    Some(now) => now.running_owner(&rule.owners).map(|owner| format!("{} is running", owner)),
+                };
+                if let Some(reason) = reason {
+                    emit(ScanEvent::RuleSkipped { rule_id: rule.id.clone(), title: rule.title.clone(), reason });
+                    continue;
+                }
+            }
+            let cutoff = rule.min_age_hours.map(|hours| crate::date::Date::now().secs - i64::from(hours) * 3_600);
+
             let started = Instant::now();
+            // Mole bounds its Cloud & Office section as a whole.
+            let deadline = (rule.id == crate::rules::CLOUD_OFFICE_RULE)
+                .then(|| started + crate::timeouts::cloud_office_budget(std::time::Duration::from_secs(300)));
+            let mut out_of_time = false;
             let rule_roots = self.roots.roots(rule);
             emit(ScanEvent::RuleStarted {
                 rule_id: rule.id.clone(),
@@ -173,7 +202,10 @@ impl JunkScanner {
                     continue;
                 }
 
-                let list = candidates(rule, root, self.large_file_threshold);
+                let mut list = candidates(rule, root, self.large_file_threshold);
+                if let Some(filter) = rule.filter {
+                    list = filter.select(&self.roots.home, root, list);
+                }
                 emit(ScanEvent::RootEntered {
                     rule_id: rule.id.clone(),
                     path: root.to_string_lossy().into_owned(),
@@ -187,7 +219,9 @@ impl JunkScanner {
                         .file_name()
                         .map(|value| value.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    if rule.is_excluded(&name) {
+                    if rule.is_excluded(&name)
+                        || rule.kept_if_holding.iter().any(|inside| fs::symlink_metadata(candidate.join(inside)).is_ok())
+                    {
                         emit(ScanEvent::EntrySkipped {
                             rule_id: rule.id.clone(),
                             path: crate::safety::standardized(&candidate.to_string_lossy()),
@@ -204,9 +238,24 @@ impl JunkScanner {
                         path: crate::safety::standardized(&candidate.to_string_lossy()),
                     });
                 }
-                let sizes: Vec<file_sizer::SizeInfo> = filtered
+                let tool = match &rule.location {
+                    crate::rules::Location::Tool(id) => Some(id.as_str()),
+                    _ => None,
+                };
+                let home = &self.roots.home;
+                let sizes: Vec<Option<file_sizer::SizeInfo>> = filtered
                     .par_iter()
-                    .map(|(candidate, _)| file_sizer::measure(candidate))
+                    .map(|(candidate, _)| {
+                        let late = deadline.map_or(false, |deadline| Instant::now() >= deadline);
+                        if late {
+                            return None;
+                        }
+                        // What the tool would free, where that is not the whole folder.
+                        if let Some(size) = tool.and_then(|id| crate::tool_cleanups::estimate(id, candidate, home)) {
+                            return Some(size);
+                        }
+                        Some(file_sizer::measure_within(candidate, Some(ITEM_SIZE_LIMIT)))
+                    })
                     .collect();
 
                 for ((candidate, _name), size) in filtered.into_iter().zip(sizes) {
@@ -214,6 +263,18 @@ impl JunkScanner {
                         break;
                     }
                     let path = crate::safety::standardized(&candidate.to_string_lossy());
+                    let Some(size) = size else {
+                        // Claimed, so User caches does not list it after all:
+                        // past the budget, the rest is left for the next clean.
+                        out_of_time = true;
+                        claimed.insert(path.clone());
+                        emit(ScanEvent::EntrySkipped {
+                            rule_id: rule.id.clone(),
+                            path,
+                            reason: SkipReason::TimeLimit,
+                        });
+                        continue;
+                    };
                     if is_claimed(&path, &claimed) {
                         emit(ScanEvent::EntrySkipped {
                             rule_id: rule.id.clone(),
@@ -231,6 +292,14 @@ impl JunkScanner {
                         });
                         continue;
                     }
+                    if size.files == 0 && size.unreadable > 0 {
+                        emit(ScanEvent::EntrySkipped {
+                            rule_id: rule.id.clone(),
+                            path,
+                            reason: SkipReason::Unreadable,
+                        });
+                        continue;
+                    }
                     if size.files == 0 {
                         emit(ScanEvent::EntrySkipped {
                             rule_id: rule.id.clone(),
@@ -238,6 +307,12 @@ impl JunkScanner {
                             reason: SkipReason::Empty,
                         });
                         continue;
+                    }
+                    if let (Some(cutoff), Some(modified)) = (cutoff, size.modified) {
+                        if modified.secs > cutoff {
+                            emit(ScanEvent::EntrySkipped { rule_id: rule.id.clone(), path, reason: SkipReason::TooRecent });
+                            continue;
+                        }
                     }
                     if size.bytes < options.min_bytes {
                         emit(ScanEvent::EntrySkipped {
@@ -263,6 +338,7 @@ impl JunkScanner {
                         modified: size.modified,
                         device: size.device,
                         inode: size.inode,
+                        partial: size.unreadable > 0,
                     };
                     items.push(item.clone());
                     rule_items += 1;
@@ -270,6 +346,14 @@ impl JunkScanner {
                     rule_files += size.files;
                     emit(ScanEvent::ItemFound(item));
                 }
+            }
+            if out_of_time {
+                timed_out.push(rule.title.clone());
+                emit(ScanEvent::RuleSkipped {
+                    rule_id: rule.id.clone(),
+                    title: rule.title.clone(),
+                    reason: "time limit reached, skipped remaining items".to_string(),
+                });
             }
             emit(ScanEvent::RuleFinished {
                 rule_id: rule.id.clone(),
@@ -288,11 +372,15 @@ impl JunkScanner {
             }
             rhs.bytes.cmp(&lhs.bytes)
         });
-        ScanReport::new(items)
+        ScanReport { items, timed_out }
     }
 }
 
-fn candidates(rule: &JunkRule, root: &Path, large_file_threshold: i64) -> Vec<PathBuf> {
+/// The longest one item is sized for. A folder bigger than can be walked in
+/// this time is listed with the size counted so far, marked as a lower bound.
+const ITEM_SIZE_LIMIT: std::time::Duration = std::time::Duration::from_secs(90);
+
+pub(crate) fn candidates(rule: &JunkRule, root: &Path, large_file_threshold: i64) -> Vec<PathBuf> {
     match &rule.mode {
         RuleMode::Contents => match fs::read_dir(root) {
             Ok(entries) => entries.flatten().map(|entry| entry.path()).collect(),

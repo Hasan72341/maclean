@@ -216,6 +216,8 @@ struct PrivacyCleanResult: Sendable {
     var bytes: Int64
     var failures: [PrivacyFailure]
     var detail: String
+    /// Whether removals were deleting (Settings → General) when this ran.
+    var permanent = RemovalPreference.permanent
 }
 
 struct PrivacyFailure: Sendable, Hashable {

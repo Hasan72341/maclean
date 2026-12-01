@@ -451,6 +451,8 @@ final class MonitorStore: ObservableObject {
     @Published private(set) var interfacesState: LoadState = .idle
     @Published private(set) var assertions = MonitorAssertionReport()
     @Published private(set) var assertionsState: LoadState = .idle
+    @Published private(set) var readings: HardwareReadings?
+    @Published private(set) var readingsState: LoadState = .idle
     @Published private(set) var thermalReport: MonitorCommandOutput?
     @Published private(set) var thermalReportState: LoadState = .idle
     @Published private(set) var vmStats: MemoryStats?
@@ -623,6 +625,19 @@ final class MonitorStore: ObservableObject {
         thermalReportState = output.status == 0 ? .loaded(Date()) : .failed("pmset exited \(output.status)")
     }
 
+    /// Sensors, fans, power, GPUs and Bluetooth: read when the Thermal or
+    /// System Info screen opens, and again on Refresh, never in the background.
+    func loadReadings(force: Bool = false) async {
+        if !force, readingsState.loadedAt != nil || readingsState.isLoading { return }
+        readingsState = .loading("Reading sensors…")
+        do {
+            readings = try await RustBackend.hardwareReadings()
+            readingsState = .loaded(Date())
+        } catch {
+            readingsState = .failed(error.localizedDescription)
+        }
+    }
+
     func loadVMStats(force: Bool = false) async {
         if !force, vmStatsState.loadedAt != nil || vmStatsState.isLoading { return }
         vmStatsState = .loading("Running vm_stat through the engine…")
@@ -720,7 +735,7 @@ final class MonitorStore: ObservableObject {
         let gained = max(0, after.free - before.free)
         var result = output
         result.output = (output.output.isEmpty ? "" : output.output + "\n")
-            + "Free before: \(Format.bytes(before.free)) · after: \(Format.bytes(after.free)) · cached before: \(Format.bytes(before.cached)) · after: \(Format.bytes(after.cached))"
+            + "Free before: \(Format.memory(before.free)) · after: \(Format.memory(after.free)) · cached before: \(Format.memory(before.cached)) · after: \(Format.memory(after.cached))"
         lastCommand = result
         var summary = RemovalSummary()
         if output.status == 0 {

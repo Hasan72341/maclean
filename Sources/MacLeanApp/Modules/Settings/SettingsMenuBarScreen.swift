@@ -9,7 +9,7 @@ struct SettingsMenuBarScreen: View {
     @EnvironmentObject private var nav: Navigator
 
     var body: some View {
-        ScreenScaffold("Menu Bar & Background", subtitle: "Run MacLean in the background, from the menu bar, at login") {
+        ScreenScaffold("Menu Bar & Background", subtitle: "Background running, Dock icon and login") {
             EmptyView()
         } content: {
             TileGrid {
@@ -22,10 +22,10 @@ struct SettingsMenuBarScreen: View {
             Card("Background") {
                 VStack(alignment: .leading, spacing: 12) {
                     row("Keep running when the window is closed",
-                        detail: "The menu bar item, live numbers and threat notifications keep working. Off: closing the window quits MacLean.",
+                        detail: "Off: closing the window quits MacLean.",
                         isOn: $settings.runInBackground)
                     row("Show MacLean in the Dock",
-                        detail: "Off makes MacLean a menu bar app: no Dock icon or app switcher entry. The window still opens from the menu bar.",
+                        detail: "Off: MacLean lives in the menu bar only.",
                         isOn: $settings.showInDock)
                     row("Open the window when MacLean starts",
                         detail: "Off: MacLean starts quietly in the menu bar (useful with Open at login).",
@@ -94,22 +94,22 @@ struct SettingsMenuBarScreen: View {
             Card("Sentinel") {
                 VStack(alignment: .leading, spacing: 12) {
                     row("Clean up leftovers when apps are moved to Trash",
-                        detail: "The agent watches ~/.Trash. When an app lands there, MacLean finds its leftover files through the same engine and App Leftovers review.",
+                        detail: "When an app lands in the Trash, MacLean finds what it left behind.",
                         isOn: $settings.sentinelEnabled)
                     row("Clean automatically instead of asking",
-                        detail: "Off: a notification offers the App Leftovers review first. On: only safe, auto-selected leftovers are removed.",
+                        detail: "On: safe leftovers are removed without asking. Off: a notification offers a review.",
                         isOn: $settings.sentinelAutoClean)
                         .disabled(!settings.sentinelEnabled)
-                    Text("Sentinel works while realtime malware monitoring is stopped; it only needs the background monitor installed. Nothing is removed outside the existing ArtifactCleaner checks.")
+                    Text("Needs the background monitor installed.")
                         .font(Type.text(11)).foregroundStyle(Theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
-            NavRow(icon: "waveform.path.ecg", title: "Refresh interval", subtitle: "How often live numbers update (shared with the whole app)", value: SettingsMonitoringScreen.label(shape.intervalSeconds), route: .settings(.monitoring))
-            Text("The number next to the menu bar icon moves when it has changed by enough to notice (5 points of CPU or memory, 2% of the free space), at most every \(Int(MenuBarReadout.shared.refreshSeconds)) s; a smaller change is shown after \(Int(MenuBarReadout.settleSeconds / 60)) minutes. macOS redraws the item once for every Space and display, so a number that followed every sample would cost more CPU than the rest of MacLean.")
+            NavRow(icon: "waveform.path.ecg", title: "Refresh interval", subtitle: "How often live numbers update", value: SettingsMonitoringScreen.label(shape.intervalSeconds), route: .settings(.monitoring))
+            Text("The menu bar number updates only when it has changed enough to notice, which keeps CPU use low.")
                 .font(Type.text(11)).foregroundStyle(Theme.muted)
-            Text("The realtime protection agent is a separate background process managed by macOS; it keeps watching even when MacLean is quit.")
+            Text("Realtime protection keeps watching when MacLean is quit.")
                 .font(Type.text(11)).foregroundStyle(Theme.muted)
         }
     }

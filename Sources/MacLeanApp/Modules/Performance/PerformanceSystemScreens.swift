@@ -37,7 +37,7 @@ struct PerformanceSnapshotsScreen: View {
             Card {
                 HStack(spacing: 10) {
                     Image(systemName: "info.circle").foregroundStyle(Theme.info)
-                    Text("Deleting a snapshot runs tmutil deletelocalsnapshots as root (macOS asks for your password once per session). Backups on external disks are untouched.")
+                    Text("Deleting needs your administrator password. Backups on external disks are untouched.")
                         .font(Type.text(11)).foregroundStyle(Theme.muted)
                     Spacer()
                     NavRow(icon: "scissors", title: "Thin snapshots", subtitle: "reclaim up to 10 GB", route: .performance(.thinSnapshots))
@@ -71,7 +71,7 @@ struct PerformanceSnapshotsScreen: View {
                     let chosen = store.snapshots.filter { selected.contains($0.id) }
                     SelectionBar(selectedCount: chosen.count, totalCount: store.snapshots.count, selectedBytes: 0,
                                  actionTitle: "Delete Snapshots",
-                                 confirmMessage: "Runs tmutil deletelocalsnapshots for each selected date as administrator. Deleted snapshots cannot be restored.",
+                                 confirmMessage: "Deleted snapshots cannot be restored.",
                                  busy: store.busy,
                                  onSelectAll: { selected = Set(store.snapshots.map(\.id)) },
                                  onSelectNone: { selected = [] }) {
@@ -97,9 +97,9 @@ struct PerformanceMemoryScreen: View {
 
     var body: some View {
         let running = store.runs[.freeRAM]?.running == true
-        ScreenScaffold("Memory", subtitle: "Live memory composition, pressure and the apps using it") {
+        ScreenScaffold("Memory", subtitle: "Composition, pressure and the apps using it") {
             ConfirmButton(title: running ? "Freeing…" : "Free Up RAM",
-                          message: "Runs purge as administrator to flush inactive disk caches. macOS asks for your password once per session.",
+                          message: "Flushes disk caches. Needs your administrator password.",
                           disabled: running) {
                 Task { await store.freeRAM() }
             }
@@ -108,8 +108,8 @@ struct PerformanceMemoryScreen: View {
                 LiveStatTile(
                     label: "Used", icon: "memorychip",
                     liveTint: { PerformanceColors.load($0.s.memory.usedFraction) },
-                    value: { Format.bytes($0.s.memory.used) },
-                    detail: { Format.percent($0.s.memory.usedFraction) + " of " + Format.bytes($0.s.memory.total) },
+                    value: { Format.memory($0.s.memory.used) },
+                    detail: { Format.percent($0.s.memory.usedFraction) + " of " + Format.memory($0.s.memory.total) },
                     history: { $0.monitor.memoryHistory }
                 )
                 LiveStatTile(
@@ -119,20 +119,22 @@ struct PerformanceMemoryScreen: View {
                 )
                 LiveStatTile(
                     label: "Compressed", icon: "rectangle.compress.vertical",
-                    value: { Format.bytes($0.s.memory.compressed) }, history: { $0.monitor.compressedHistory }
+                    value: { Format.memory($0.s.memory.compressed) }, history: { $0.monitor.compressedHistory }
                 )
                 LiveStatTile(
                     label: "Swap", icon: "arrow.left.arrow.right",
                     liveTint: { $0.s.memory.swapUsed > 0 ? Theme.warning : Theme.ink },
-                    value: { Format.bytes($0.s.memory.swapUsed) }, detail: { "of \(Format.bytes($0.s.memory.swapTotal))" },
+                    value: { Format.memory($0.s.memory.swapUsed) }, detail: { "of \(Format.memory($0.s.memory.swapTotal))" },
                     history: { $0.monitor.swapHistory }
                 )
                 LiveStatTile(
                     label: "Free", icon: "leaf", tint: Theme.success,
-                    value: { Format.bytes($0.s.memory.free) }, detail: { "+ \(Format.bytes($0.s.memory.cached)) cached" }
+                    value: { Format.memory($0.s.memory.free) }, detail: { "+ \(Format.memory($0.s.memory.cached)) cached" }
                 )
-                LiveStatTile(label: "Wired", icon: "lock", value: { Format.bytes($0.s.memory.wired) }, detail: { _ in "kernel, cannot be paged" })
+                LiveStatTile(label: "Wired", icon: "lock", value: { Format.memory($0.s.memory.wired) }, detail: { _ in "kernel, cannot be paged" })
             }
+            NavRow(icon: "arrow.left.arrow.right", title: "Free Up Swap", subtitle: "Quit the apps holding memory out of RAM",
+                   liveValue: { Format.memory($0.s.memory.swapUsed) }, liveSample: "000.00 GB", route: .performance(.freeSwap))
 
             Card("Usage · live", trailing: "last \(SystemMonitor.historyLength) samples") {
                 LiveChartView(spec: PerformanceColors.memoryChart, height: 170)
@@ -149,19 +151,19 @@ struct PerformanceMemoryScreen: View {
                             label: { Format.percent($0.s.memory.usedFraction) }
                         )
                         VStack(alignment: .leading, spacing: 2) {
-                            LiveKeyValueRow(key: "Active", value: { Format.bytes($0.s.memory.active) })
-                            LiveKeyValueRow(key: "Inactive", value: { Format.bytes($0.s.memory.inactive) })
-                            LiveKeyValueRow(key: "App memory", value: { Format.bytes($0.s.memory.appMemory) })
-                            LiveKeyValueRow(key: "Cached files", value: { Format.bytes($0.s.memory.cached) })
+                            LiveKeyValueRow(key: "Active", value: { Format.memory($0.s.memory.active) })
+                            LiveKeyValueRow(key: "Inactive", value: { Format.memory($0.s.memory.inactive) })
+                            LiveKeyValueRow(key: "App memory", value: { Format.memory($0.s.memory.appMemory) })
+                            LiveKeyValueRow(key: "Cached files", value: { Format.memory($0.s.memory.cached) })
                         }
                     }
                 }
                 Card("Engine reading (vm_stat)", trailing: store.memoryState.loadedAt.map { Format.relative($0) }) {
                     if let stats = store.memoryStats {
-                        KeyValueRow(key: "Total", value: Format.bytes(stats.totalBytes))
-                        KeyValueRow(key: "Available", value: Format.bytes(stats.freeBytes))
-                        KeyValueRow(key: "Wired", value: Format.bytes(stats.wiredBytes))
-                        KeyValueRow(key: "Compressed", value: Format.bytes(stats.compressedBytes))
+                        KeyValueRow(key: "Total", value: Format.memory(stats.totalBytes))
+                        KeyValueRow(key: "Available", value: Format.memory(stats.freeBytes))
+                        KeyValueRow(key: "Wired", value: Format.memory(stats.wiredBytes))
+                        KeyValueRow(key: "Compressed", value: Format.memory(stats.compressedBytes))
                         KeyValueRow(key: "Page size", value: Format.bytes(stats.pageSize))
                     } else if store.memoryState.isLoading {
                         ProgressView().controlSize(.small)
@@ -178,9 +180,9 @@ struct PerformanceMemoryScreen: View {
             if let purge = store.purgeResult {
                 Card("Last Free Up RAM", trailing: Format.relative(purge.date)) {
                     TileGrid(minWidth: 140) {
-                        StatTile(label: "Before", value: Format.bytes(purge.before), detail: "available")
-                        StatTile(label: "After", value: Format.bytes(purge.after), detail: "available", tint: Theme.success)
-                        StatTile(label: "Change", value: (purge.delta >= 0 ? "+" : "−") + Format.bytes(abs(purge.delta)),
+                        StatTile(label: "Before", value: Format.memory(purge.before), detail: "available")
+                        StatTile(label: "After", value: Format.memory(purge.after), detail: "available", tint: Theme.success)
+                        StatTile(label: "Change", value: (purge.delta >= 0 ? "+" : "−") + Format.memory(abs(purge.delta)),
                                  tint: purge.delta >= 0 ? Theme.success : Theme.warning)
                         StatTile(label: "Exit", value: "\(purge.status)", tint: purge.status == 0 ? Theme.success : Theme.danger)
                     }
@@ -190,7 +192,7 @@ struct PerformanceMemoryScreen: View {
 
             Card("Top memory processes · live") {
                 ForEach(0..<10, id: \.self) { rank in
-                    PerformanceProcessBar(rank: rank, order: .memory, label: { "\($0.name)  ·  \($0.user)" }, value: { Format.bytes($0.memory) })
+                    PerformanceProcessBar(rank: rank, order: .memory, label: { "\($0.name)  ·  \($0.user)" }, value: { Format.memory($0.memory) })
                 }
                 Button("All processes by memory") { nav.push(.performance(.topMemory)) }.buttonStyle(EditorialButtonStyle(kind: .inline))
             }
@@ -278,7 +280,7 @@ struct PerformanceHeavyConsumersScreen: View {
     private static let me = NSUserName()
 
     var body: some View {
-        ScreenScaffold("Heavy Consumers", subtitle: "Processes using the most CPU and memory right now (refreshes every ~3 s)") {
+        ScreenScaffold("Heavy Consumers", subtitle: "By CPU and memory use") {
             Button("Refresh") { Task { await SystemMonitor.shared.refreshProcesses() } }.buttonStyle(EditorialButtonStyle(kind: .secondary))
         } content: {
             TileGrid {
@@ -294,7 +296,7 @@ struct PerformanceHeavyConsumersScreen: View {
                 )
                 LiveStatTile(
                     label: "Σ Resident", icon: "memorychip",
-                    value: { _ in Format.bytes(LiveProcesses.shared.totals.memory) }, detail: { _ in "RSS of all processes" },
+                    value: { _ in Format.memory(LiveProcesses.shared.totals.memory) }, detail: { _ in "RSS of all processes" },
                     history: { $0.monitor.memoryBytesHistory }
                 )
                 LiveStatTile(
@@ -305,7 +307,7 @@ struct PerformanceHeavyConsumersScreen: View {
                 LiveStatTile(
                     label: "Top memory", icon: "shippingbox",
                     value: { _ in LiveProcesses.shared.byMemory.first?.name ?? "—" },
-                    detail: { _ in LiveProcesses.shared.byMemory.first.map { Format.bytes($0.memory) } ?? "" }
+                    detail: { _ in LiveProcesses.shared.byMemory.first.map { Format.memory($0.memory) } ?? "" }
                 )
             }
             HStack(alignment: .top, spacing: 16) {
@@ -336,7 +338,7 @@ struct PerformanceProcessListScreen: View {
     }
 
     var body: some View {
-        ScreenScaffold(byMemory ? "Top Memory Processes" : "Top CPU Processes", subtitle: "Live from ps · click a process for details") {
+        ScreenScaffold(byMemory ? "Top Memory Processes" : "Top CPU Processes", subtitle: "Click a process for details") {
             Button("Refresh") { Task { await SystemMonitor.shared.refreshProcesses() } }.buttonStyle(EditorialButtonStyle(kind: .secondary))
         } content: {
             TileGrid {
@@ -348,7 +350,7 @@ struct PerformanceProcessListScreen: View {
                 if byMemory {
                     LiveStatTile(
                         label: "Σ Resident", icon: "memorychip",
-                        value: { [model] _ in Format.bytes(model.current.memory) }, history: { $0.monitor.memoryBytesHistory }
+                        value: { [model] _ in Format.memory(model.current.memory) }, history: { $0.monitor.memoryBytesHistory }
                     )
                 } else {
                     LiveStatTile(
@@ -420,7 +422,7 @@ struct PerformanceProcessDetailScreen: View {
                 )
                 LiveStatTile(
                     label: "Resident memory", icon: "memorychip",
-                    value: { _ in Format.bytes(Self.sample(pid)?.memory ?? 0) },
+                    value: { _ in Format.memory(Self.sample(pid)?.memory ?? 0) },
                     detail: { Format.percent(Double(Self.sample(pid)?.memory ?? 0) / Double(max(1, $0.s.memory.total)), digits: 1) + " of RAM" },
                     history: { $0.store.processMemory[pid] ?? [] }
                 )
@@ -439,7 +441,7 @@ struct PerformanceProcessDetailScreen: View {
                 LiveChartView(
                     spec: LiveChartSpec(
                         series: [.init(label: "Memory", color: { _ in Theme.info }, values: { $0.store.processMemory[pid] ?? [] })],
-                        capacity: MonitorStore.historyLength, format: { Format.bytes(Int64($0)) }
+                        capacity: MonitorStore.historyLength, format: { Format.memory(Int64($0)) }
                     ),
                     height: 100
                 )
@@ -582,7 +584,7 @@ struct PerformanceAssertionsScreen: View {
             ["PreventUserIdleSystemSleep", "PreventUserIdleDisplaySleep", "PreventSystemSleep", "NoIdleSleepAssertion", "NoDisplaySleepAssertion", "UserIsActive", "BackgroundTask"]
                 .first { line.contains($0) } ?? "Other"
         }
-        ScreenScaffold("Sleep Blockers", subtitle: "Power assertions from pmset -g assertions") {
+        ScreenScaffold("Sleep Blockers", subtitle: "What is keeping this Mac awake") {
             RefreshLine(state: store.assertionState) { Task { await store.loadAssertions() } }
         } content: {
             TileGrid {

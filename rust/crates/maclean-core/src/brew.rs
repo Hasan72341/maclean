@@ -22,7 +22,7 @@ const ENVIRONMENT: [(&str, &str); 6] = [
     ("HOMEBREW_NO_ANALYTICS", "1"),
     ("HOMEBREW_NO_ENV_HINTS", "1"),
     ("HOMEBREW_NO_INSTALL_CLEANUP", "1"),
-    ("HOMEBREW_COLOR", "0"),
+    ("HOMEBREW_NO_COLOR", "1"),
     ("HOMEBREW_NONINTERACTIVE", "1"),
 ];
 
@@ -40,6 +40,7 @@ pub struct BrewPackage {
     pub pinned: bool,
     pub outdated: bool,
     pub latest_version: Option<String>,
+    pub bytes: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -145,6 +146,22 @@ impl Brew {
         })
     }
 
+    /// The cask that installed the app at `app_path`, if Homebrew did. A cask
+    /// keeps a link to each app it installed at `Caskroom/<cask>/<version>/`.
+    /// Only this Homebrew's own Caskroom counts, and only a cask with an
+    /// install receipt, so a look-alike folder or a stray link never makes
+    /// MacLean run brew for an app Homebrew does not manage.
+    pub fn cask_for_app(&self, app_path: &str) -> Option<String> {
+        cask_in(&self.prefix.join("Caskroom"), app_path)
+    }
+
+    /// Drops Homebrew's record of a cask whose app MacLean just removed, with
+    /// its links, man pages and completions. The app itself is already gone
+    /// or in the Trash, so this never deletes what the person chose to keep.
+    pub fn forget_cask(&self, token: &str) -> Result<String, String> {
+        self.run(&["uninstall", "--cask", token], Duration::from_secs(300))
+    }
+
     pub fn prefix(&self) -> &Path {
         &self.prefix
     }
@@ -178,6 +195,59 @@ impl Brew {
             .ok()
             .and_then(|text| text.lines().next().map(|line| line.trim().to_string()))
             .unwrap_or_default()
+    }
+
+    fn package_size(&self, name: &str, cask: bool) -> Option<u64> {
+        self.package_sizes(&[name], cask).pop().flatten()
+    }
+
+    /// On-disk size of each package, summed over its installed versions.
+    ///
+    /// A keg's contents do not change after install, so each version folder's
+    /// size is cached by path and modification time; only new or changed
+    /// versions are walked, in parallel.
+    fn package_sizes(&self, names: &[&str], cask: bool) -> Vec<Option<u64>> {
+        use rayon::prelude::*;
+        let root = self.prefix.join(if cask { "Caskroom" } else { "Cellar" });
+        let mut cache = SizeCache::load();
+        let kegs: Vec<Option<Vec<(String, i64)>>> = names
+            .iter()
+            .map(|name| version_folders(&root.join(name)))
+            .collect();
+        let misses: Vec<(String, i64)> = kegs
+            .iter()
+            .flatten()
+            .flatten()
+            .filter(|(path, mtime)| cache.get(path, *mtime).is_none())
+            .cloned()
+            .collect();
+        let walked: Vec<(String, i64, u64)> = misses
+            .into_par_iter()
+            .map(|(path, mtime)| {
+                let bytes = directory_size(Path::new(&path)).unwrap_or(0);
+                (path, mtime, bytes)
+            })
+            .collect();
+        let changed = !walked.is_empty();
+        for (path, mtime, bytes) in walked {
+            cache.put(path, mtime, bytes);
+        }
+        let sizes = kegs
+            .iter()
+            .map(|versions| {
+                versions.as_ref().map(|versions| {
+                    versions
+                        .iter()
+                        .map(|(path, mtime)| cache.get(path, *mtime).unwrap_or(0))
+                        .sum()
+                })
+            })
+            .collect();
+        if changed {
+            cache.retain_under(&root, &kegs);
+            cache.save();
+        }
+        sizes
     }
 
     /// Installed formulae and casks from the Cellar/Caskroom listing.
@@ -220,9 +290,10 @@ impl Brew {
     }
 
     fn list_versions(&self, kind: &str) -> Result<Vec<BrewPackage>, String> {
-        let output = self.run(&["list", kind, "--versions"], SHORT)?;
-        let kind_name = if kind == "--cask" { "cask" } else { "formula" };
-        Ok(output
+        let output = self.run(&["list", kind, "--versions"], crate::timeouts::package_list(SHORT))?;
+        let cask = kind == "--cask";
+        let kind_name = if cask { "cask" } else { "formula" };
+        let mut packages: Vec<BrewPackage> = output
             .lines()
             .filter_map(|line| {
                 let mut parts = line.split_whitespace();
@@ -239,9 +310,20 @@ impl Brew {
                     pinned: false,
                     outdated: false,
                     latest_version: None,
+                    bytes: None,
                 })
             })
-            .collect())
+            .collect();
+        self.fill_sizes(&mut packages, cask);
+        Ok(packages)
+    }
+
+    fn fill_sizes(&self, packages: &mut [BrewPackage], cask: bool) {
+        let names: Vec<&str> = packages.iter().map(|package| package.name.as_str()).collect();
+        let sizes = self.package_sizes(&names, cask);
+        for (package, bytes) in packages.iter_mut().zip(sizes) {
+            package.bytes = bytes;
+        }
     }
 
     /// The expensive outdated query, kept separate from `installed` so the
@@ -250,11 +332,15 @@ impl Brew {
         let text = self.run(&["outdated", "--json=v2"], SHORT)?;
         let value: Value = serde_json::from_str(&text)
             .map_err(|error| format!("could not read `brew outdated`: {error}"))?;
+        let mut formulae = parse_outdated(value.get("formulae"), "formula");
+        self.fill_sizes(&mut formulae, false);
+        let mut casks = parse_outdated(value.get("casks"), "cask");
+        self.fill_sizes(&mut casks, true);
         Ok(BrewList {
             brew_version: self.version(),
             prefix: self.prefix.to_string_lossy().into_owned(),
-            formulae: parse_outdated(value.get("formulae"), "formula"),
-            casks: parse_outdated(value.get("casks"), "cask"),
+            formulae,
+            casks,
         })
     }
 
@@ -282,9 +368,12 @@ impl Brew {
             .map_err(|error| format!("could not read `brew info`: {error}"))?;
         if let Some(item) = value.get("formulae").and_then(Value::as_array).and_then(|list| list.first()) {
             let items = Value::Array(vec![item.clone()]);
-            let Some(package) = parse_formulae(Some(&items), &HashMap::new()).into_iter().next() else {
+            let Some(mut package) = parse_formulae(Some(&items), &HashMap::new()).into_iter().next() else {
                 return Err(format!("Homebrew returned no formula details for {name}."));
             };
+            if package.bytes.is_none() {
+                package.bytes = self.package_size(&package.name, false);
+            }
             let required_by = item
                 .get("required_by")
                 .map(|value| match value {
@@ -313,9 +402,10 @@ impl Brew {
         }
         if let Some(item) = value.get("casks").and_then(Value::as_array).and_then(|list| list.first()) {
             let items = Value::Array(vec![item.clone()]);
-            let Some(package) = parse_casks(Some(&items), &HashMap::new()).into_iter().next() else {
+            let Some(mut package) = parse_casks(Some(&items), &HashMap::new()).into_iter().next() else {
                 return Err(format!("Homebrew returned no cask details for {name}."));
             };
+            package.bytes = self.package_size(&package.name, true);
             return Ok(BrewInfo {
                 package,
                 homepage: item.get("homepage").and_then(Value::as_str).map(str::to_string),
@@ -455,7 +545,7 @@ impl Brew {
     }
 
     pub fn cleanup(&self, apply: bool) -> Result<BrewAction, String> {
-        self.action(&["cleanup", "--prune=all"], apply, MAINTENANCE)
+        self.action(&["cleanup", "--prune=all"], apply, crate::timeouts::package_cleanup(MAINTENANCE))
     }
 
     pub fn update(&self, apply: bool) -> Result<BrewAction, String> {
@@ -531,6 +621,7 @@ fn parse_formulae(
                 pinned: item.get("pinned").and_then(Value::as_bool).unwrap_or(false),
                 outdated: info.is_some(),
                 latest_version: info.map(|info| info.current.clone()),
+                bytes: installed_size(item),
             })
         })
         .collect()
@@ -572,6 +663,7 @@ fn parse_casks(
                 pinned: false,
                 outdated: info.is_some(),
                 latest_version: info.map(|info| info.current.clone()),
+                bytes: None,
             })
         })
         .collect()
@@ -609,6 +701,7 @@ fn parse_outdated(items: Option<&Value>, kind: &str) -> Vec<BrewPackage> {
                     .get("current_version")
                     .and_then(Value::as_str)
                     .map(str::to_string),
+                bytes: None,
             })
         })
         .collect()
@@ -636,6 +729,7 @@ fn parse_search_names(text: &str, kind: &str) -> Vec<BrewPackage> {
             pinned: false,
             outdated: false,
             latest_version: None,
+            bytes: None,
         })
         .collect()
 }
@@ -668,6 +762,33 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
+/// The cask in `caskroom` with a link to `app_path`. See [`Brew::cask_for_app`].
+fn cask_in(caskroom: &Path, app_path: &str) -> Option<String> {
+    let wanted = crate::safety::resolve(app_path);
+    let wanted_name = Path::new(&wanted).file_name()?.to_os_string();
+    let room = std::fs::canonicalize(caskroom).ok()?;
+    for cask in std::fs::read_dir(&room).ok()?.flatten() {
+        let token = cask.file_name().to_string_lossy().into_owned();
+        let folder = cask.path();
+        if token.starts_with('.') || !folder.join(".metadata/INSTALL_RECEIPT.json").is_file() {
+            continue;
+        }
+        let Ok(versions) = std::fs::read_dir(&folder) else { continue };
+        for version in versions.flatten() {
+            if version.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let link = version.path().join(&wanted_name);
+            let Ok(target) = std::fs::read_link(&link) else { continue };
+            let target = if target.is_absolute() { target } else { version.path().join(target) };
+            if crate::safety::standardized(&target.to_string_lossy()) == wanted || crate::safety::resolve(&target.to_string_lossy()) == wanted {
+                return Some(token);
+            }
+        }
+    }
+    None
+}
+
 fn cask_artifacts(value: Option<&Value>) -> Vec<String> {
     value
         .and_then(Value::as_array)
@@ -685,9 +806,176 @@ fn cask_artifacts(value: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
+fn installed_size(item: &Value) -> Option<u64> {
+    item.get("installed")
+        .and_then(Value::as_array)
+        .and_then(|entries| entries.first())
+        .and_then(|entry| entry.get("installed_size"))
+        .and_then(Value::as_u64)
+}
+
+fn directory_size(path: &Path) -> std::io::Result<u64> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() {
+        return Ok(0);
+    }
+    if metadata.is_file() {
+        return Ok(metadata.len());
+    }
+    let mut total = 0u64;
+    for entry in std::fs::read_dir(path)? {
+        let entry = entry?;
+        total = total.saturating_add(directory_size(&entry.path()).unwrap_or(0));
+    }
+    Ok(total)
+}
+
+/// Version folders inside a keg (`Cellar/<name>/<version>`) with their
+/// modification times; `None` when the package folder does not exist.
+fn version_folders(keg: &Path) -> Option<Vec<(String, i64)>> {
+    let entries = std::fs::read_dir(keg).ok()?;
+    let mut versions = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else { continue };
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        let mtime = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_secs() as i64)
+            .unwrap_or(-1);
+        versions.push((entry.path().to_string_lossy().into_owned(), mtime));
+    }
+    Some(versions)
+}
+
+/// Persistent `keg path -> (mtime, bytes)` map for Homebrew package sizes.
+#[derive(Default, Serialize, Deserialize)]
+struct SizeCache {
+    entries: HashMap<String, (i64, u64)>,
+}
+
+impl SizeCache {
+    fn path() -> Option<PathBuf> {
+        let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
+        Some(PathBuf::from(home).join("Library/Caches/maclean/brew-sizes.json"))
+    }
+
+    fn load() -> SizeCache {
+        Self::path()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default()
+    }
+
+    fn get(&self, path: &str, mtime: i64) -> Option<u64> {
+        match self.entries.get(path) {
+            Some((cached, bytes)) if *cached == mtime && mtime >= 0 => Some(*bytes),
+            _ => None,
+        }
+    }
+
+    fn put(&mut self, path: String, mtime: i64, bytes: u64) {
+        self.entries.insert(path, (mtime, bytes));
+    }
+
+    /// Drops entries for versions that are gone from the packages just listed.
+    fn retain_under(&mut self, root: &Path, kegs: &[Option<Vec<(String, i64)>>]) {
+        let live: std::collections::HashSet<&str> = kegs
+            .iter()
+            .flatten()
+            .flatten()
+            .map(|(path, _)| path.as_str())
+            .collect();
+        let listed_packages: std::collections::HashSet<PathBuf> = live
+            .iter()
+            .filter_map(|path| Path::new(path).parent().map(Path::to_path_buf))
+            .collect();
+        self.entries.retain(|path, _| {
+            let path_ref = Path::new(path);
+            if !path_ref.starts_with(root) {
+                return true;
+            }
+            let in_listed_package = path_ref
+                .parent()
+                .map(|parent| listed_packages.contains(parent))
+                .unwrap_or(false);
+            !in_listed_package || live.contains(path.as_str())
+        });
+    }
+
+    fn save(&self) {
+        let Some(path) = Self::path() else { return };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let Ok(data) = serde_json::to_vec(self) else { return };
+        let temporary = path.with_extension(format!("json.{}", std::process::id()));
+        if std::fs::write(&temporary, data).is_ok() && std::fs::rename(&temporary, &path).is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// An app is a cask's only through that cask's link in the Caskroom,
+    /// and only when the cask has an install receipt.
+    #[test]
+    fn the_owning_cask_is_found_by_its_link_and_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let app = root.join("Applications/Probe.app");
+        std::fs::create_dir_all(&app).unwrap();
+        let room = root.join("Caskroom");
+        std::fs::create_dir_all(room.join("probe/1.0")).unwrap();
+        std::fs::create_dir_all(room.join("probe/.metadata")).unwrap();
+        std::os::unix::fs::symlink(&app, room.join("probe/1.0/Probe.app")).unwrap();
+        let app_text = app.to_string_lossy().into_owned();
+        assert_eq!(cask_in(&room, &app_text), None, "no receipt yet");
+        std::fs::write(room.join("probe/.metadata/INSTALL_RECEIPT.json"), "{}").unwrap();
+        assert_eq!(cask_in(&room, &app_text).as_deref(), Some("probe"));
+        let other = root.join("Applications/Other.app");
+        std::fs::create_dir_all(&other).unwrap();
+        assert_eq!(cask_in(&room, &other.to_string_lossy()), None);
+        // A look-alike Caskroom somewhere else is not this Homebrew's.
+        assert_eq!(cask_in(&root.join("Elsewhere"), &app_text), None);
+    }
     use super::*;
+
+    #[test]
+    fn size_cache_reuses_unchanged_kegs_and_drops_removed_versions() {
+        let root = tempfile::tempdir().unwrap();
+        let cellar = root.path().join("Cellar");
+        let keg = cellar.join("wget");
+        std::fs::create_dir_all(keg.join("1.0/bin")).unwrap();
+        std::fs::write(keg.join("1.0/bin/wget"), vec![0u8; 300]).unwrap();
+        std::fs::create_dir_all(keg.join("1.1")).unwrap();
+        std::fs::write(keg.join("1.1/README"), vec![0u8; 20]).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(keg.join("1.1"), keg.join("latest")).unwrap();
+
+        let mut versions = version_folders(&keg).unwrap();
+        versions.sort();
+        assert_eq!(versions.len(), 2, "symlinked version aliases are not counted twice");
+        assert!(version_folders(&cellar.join("missing")).is_none());
+        assert_eq!(directory_size(Path::new(&versions[0].0)).unwrap(), 300);
+
+        let mut cache = SizeCache::default();
+        let (path, mtime) = versions[0].clone();
+        cache.put(path.clone(), mtime, 300);
+        assert_eq!(cache.get(&path, mtime), Some(300));
+        assert_eq!(cache.get(&path, mtime + 1), None, "a changed folder is walked again");
+        cache.put("/elsewhere/kept".into(), 1, 9);
+
+        let only_new = vec![Some(vec![versions[1].clone()])];
+        cache.retain_under(&cellar, &only_new);
+        assert_eq!(cache.get(&path, mtime), None, "a removed version is forgotten");
+        assert_eq!(cache.get("/elsewhere/kept", 1), Some(9), "other roots are untouched");
+    }
 
     #[test]
     fn reads_formulae_and_casks_with_outdated_versions() {

@@ -4,6 +4,7 @@ import SwiftUI
 // MARK: - Duplicates
 
 struct SpaceDuplicatesScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     @ObservedObject private var store = SpaceStore.shared
     @EnvironmentObject private var nav: Navigator
     @ObservedObject private var sel = SpaceDupSelection.shared
@@ -15,7 +16,7 @@ struct SpaceDuplicatesScreen: View {
         let groups = filtered
         let wasted = store.duplicates.reduce(Int64(0)) { $0 + $1.wastedBytes }
         let selectedBytes = selectedFiles.reduce(Int64(0)) { $0 + $1.bytes }
-        ScreenScaffold("Duplicates", subtitle: "Byte-identical files found by size + SHA-256") {
+        ScreenScaffold("Duplicates", subtitle: "Files with identical content") {
             SpaceRootPicker(roots: $store.dupRoots)
             Card {
                 HStack(spacing: 14) {
@@ -30,7 +31,7 @@ struct SpaceDuplicatesScreen: View {
             }
             RefreshLine(state: store.dupState) { Task { sel.selection = []; await store.scanDuplicates() } }
             if store.dupState.isLoading {
-                LoadingPanel(text: "Finding duplicates", detail: "Grouping by size, then hashing candidates in \(store.dupRoots.count) folder(s)")
+                LoadingPanel(text: "Finding duplicates", detail: "In \(store.dupRoots.count) folder(s)")
             }
             if store.dupState.loadedAt != nil {
                 TileGrid {
@@ -58,8 +59,8 @@ struct SpaceDuplicatesScreen: View {
                         selectedCount: sel.selection.count,
                         totalCount: store.duplicates.reduce(0) { $0 + $1.paths.count },
                         selectedBytes: selectedBytes,
-                        actionTitle: "Move to Trash",
-                        confirmMessage: allCopiesWarning ?? "Selected copies are moved to the Trash. At least one copy of each group is kept unless you selected every copy.",
+                        actionTitle: settings.removal.actionTitle,
+                        confirmMessage: allCopiesWarning ?? "Selected copies are \(settings.removal.done).",
                         busy: busy,
                         onSelectAll: { sel.selection = store.duplicateCopies(keepNewest: true) },
                         onSelectNone: { sel.selection = [] },
@@ -103,14 +104,14 @@ struct SpaceDuplicatesScreen: View {
     private var allCopiesWarning: String? {
         let full = store.duplicates.filter { g in g.paths.allSatisfy { sel.selection.contains($0) } }
         guard !full.isEmpty else { return nil }
-        return "Warning: every copy is selected in \(full.count) group(s) — those files will have no remaining copy outside the Trash."
+        return "Every copy is selected in \(full.count) group(s). Leave one copy unselected in each group to remove the others."
     }
 
     private func trash() {
         let files = selectedFiles
         busy = true
         Task {
-            let summary = await store.trash(files, title: "Duplicate copies moved to Trash")
+            let summary = await store.trash(files, title: "Duplicate copies \(RemovalPreference.wording.doneShort)", duplicateGroups: store.duplicates)
             failures = summary.failures
             let failed = Set(summary.failures.map(\.path))
             sel.selection = sel.selection.filter { failed.contains($0) }
@@ -131,6 +132,7 @@ final class SpaceDupSelection: ObservableObject {
 }
 
 struct SpaceDuplicateGroupScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     let hash: String
     @ObservedObject private var store = SpaceStore.shared
     @ObservedObject private var shared = SpaceDupSelection.shared
@@ -167,16 +169,16 @@ struct SpaceDuplicateGroupScreen: View {
                     }
                 }
                 if picked.count == files.count {
-                    ErrorPanel(message: "Every copy is selected — removing them leaves no copy outside the Trash.")
+                    ErrorPanel(message: "Leave one copy unselected so the others can be removed.")
                 }
                 FailureList(failures: failures)
                 SelectionBar(
                     selectedCount: picked.count, totalCount: files.count,
                     selectedBytes: picked.reduce(0) { $0 + $1.bytes },
-                    actionTitle: "Move to Trash", busy: busy,
+                    actionTitle: settings.removal.actionTitle, busy: busy,
                     onSelectAll: { apply(Set(group.paths), group) },
                     onSelectNone: { apply([], group) },
-                    action: { trash(picked) }
+                    action: { trash(picked, group: group) }
                 )
                 Card("Copies") {
                     ForEach(files) { f in
@@ -207,10 +209,10 @@ struct SpaceDuplicateGroupScreen: View {
         for p in group.paths { shared.set(p, set.contains(p)) }
     }
 
-    private func trash(_ files: [SpaceFile]) {
+    private func trash(_ files: [SpaceFile], group: DuplicateGroup) {
         busy = true
         Task {
-            let summary = await store.trash(files, title: "Duplicate copies moved to Trash")
+            let summary = await store.trash(files, title: "Duplicate copies \(RemovalPreference.wording.doneShort)", duplicateGroups: [group])
             failures = summary.failures
             for f in files where !summary.failures.contains(where: { $0.path == f.path }) { shared.set(f.path, false) }
             busy = false
@@ -224,7 +226,7 @@ struct SpaceSimilarScreen: View {
     @ObservedObject private var store = SpaceStore.shared
 
     var body: some View {
-        ScreenScaffold("Similar Images", subtitle: "Perceptual-hash clusters of near-identical photos") {
+        ScreenScaffold("Similar Images", subtitle: "Photos that look nearly the same") {
             SpaceRootPicker(roots: $store.similarRoots)
             Card {
                 HStack(spacing: 14) {
@@ -239,7 +241,7 @@ struct SpaceSimilarScreen: View {
             }
             RefreshLine(state: store.similarState) { Task { await store.scanSimilar() } }
             if store.similarState.isLoading {
-                LoadingPanel(text: "Fingerprinting images", detail: "Up to 8,000 images are hashed; this can take a minute.")
+                LoadingPanel(text: "Fingerprinting images", detail: "Can take a minute")
             }
             if store.similarState.loadedAt != nil {
                 let photos = store.similar.reduce(0) { $0 + $1.paths.count }
@@ -299,6 +301,7 @@ struct SpaceSimilarCard: View {
 }
 
 struct SpaceSimilarGroupScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     let key: String
     @ObservedObject private var store = SpaceStore.shared
     @EnvironmentObject private var nav: Navigator
@@ -331,7 +334,7 @@ struct SpaceSimilarGroupScreen: View {
                 SelectionBar(
                     selectedCount: picked.count, totalCount: files.count,
                     selectedBytes: picked.reduce(0) { $0 + $1.bytes },
-                    actionTitle: "Move to Trash",
+                    actionTitle: settings.removal.actionTitle,
                     confirmMessage: picked.count == files.count ? "Every image in this group is selected." : nil,
                     busy: busy,
                     onSelectAll: { selection = Set(files.map(\.path)) },
@@ -371,7 +374,7 @@ struct SpaceSimilarGroupScreen: View {
     private func trash(_ files: [SpaceFile]) {
         busy = true
         Task {
-            let summary = await store.trash(files, title: "Similar images moved to Trash")
+            let summary = await store.trash(files, title: "Similar images \(RemovalPreference.wording.doneShort)")
             failures = summary.failures
             selection = Set(summary.failures.map(\.path))
             busy = false

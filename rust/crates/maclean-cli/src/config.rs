@@ -98,7 +98,53 @@ pub struct Whitelist {
     pub patterns: Vec<String>,
     /// Set while reading when a line could not be accepted, for `--whitelist`.
     pub warnings: Vec<String>,
+    /// The file names Mole's `FINDER_METADATA` keyword: `.DS_Store` and other
+    /// Finder metadata are kept. Only an entry the person saved counts, so
+    /// MacLean's folder Junk still offers them otherwise.
+    pub finder_metadata: bool,
 }
+
+/// Mole's keyword for Finder metadata in a whitelist file.
+pub const FINDER_METADATA: &str = "FINDER_METADATA";
+
+/// Paths Mole always protects, whatever the whitelist file says: removing
+/// them breaks search, fonts, iCloud sync or live interpreters rather than
+/// costing a rebuild. Both `maclean` and `mo` keep them.
+pub const SAFETY_PATTERNS: [&str; 10] = [
+    "~/Library/Caches/com.apple.FontRegistry*",
+    "~/Library/Caches/com.apple.spotlight*",
+    "~/Library/Caches/com.apple.Spotlight*",
+    "~/Library/Caches/CloudKit*",
+    "~/Library/Caches/kitty",
+    "~/Library/Caches/pypoetry/virtualenvs*",
+    "~/Library/Caches/org.R-project.R/R/renv/*",
+    "~/Library/Caches/pnpm/dlx*",
+    "~/Library/Caches/llama.cpp",
+    "~/Library/Caches/Buzz",
+];
+
+/// What Mole protects when there is no whitelist file yet. A saved file
+/// replaces these. Only `mo` applies them: `maclean` lists these caches
+/// (Gradle, model downloads, browser test binaries) for the person to
+/// decide, and marks them for review.
+pub const MOLE_DEFAULT_PATTERNS: [&str; 16] = [
+    "~/Library/Caches/ms-playwright*",
+    "~/Library/Caches/camoufox*",
+    "~/Library/Caches/Cypress*",
+    "~/.gradle/caches/*",
+    "~/.gradle/daemon/*",
+    "~/.ollama/models/*",
+    "~/Library/Caches/com.nssurge.surge-mac/*",
+    "~/Library/Application Support/com.nssurge.surge-mac/*",
+    "~/Library/Caches/org.R-project.R/R/renv/*",
+    "~/Library/Caches/JetBrains*",
+    "~/Library/Caches/com.jetbrains.toolbox*",
+    "~/Library/Caches/tealdeer/tldr-pages",
+    "~/Library/Application Support/JetBrains*",
+    "~/Library/Caches/com.apple.finder",
+    "~/Library/Mobile Documents*",
+    FINDER_METADATA,
+];
 
 impl Whitelist {
     /// Reads the whitelist for `mode` from `paths`.
@@ -110,25 +156,43 @@ impl Whitelist {
             Mode::Clean => paths.whitelist(),
             Mode::Optimize => {
                 let current = paths.optimize_whitelist();
-                if current.is_file() {
+                if present(&current)? {
                     current
                 } else {
                     paths.optimize_whitelist_legacy()
                 }
             }
         };
-        if !file.exists() {
-            return Ok(Whitelist::default());
-        }
-        let text = fs::read_to_string(&file).map_err(|error| {
-            format!("could not read whitelist {}: {}", file.to_string_lossy(), error)
-        })?;
-
         let mut whitelist = Whitelist::default();
+        let saved = present(&file)?;
+        let text = if saved {
+            fs::read_to_string(&file).map_err(|error| {
+                format!("could not read whitelist {}: {}", file.to_string_lossy(), error)
+            })?
+        } else if mode == Mode::Clean && crate::mole_compat::entered_as_mole() {
+            // No file yet: Mole's optional defaults, which a saved file replaces.
+            MOLE_DEFAULT_PATTERNS.join("\n")
+        } else {
+            String::new()
+        };
+        if mode == Mode::Clean {
+            for pattern in SAFETY_PATTERNS {
+                let expanded = expand_home(pattern, home);
+                if !whitelist.patterns.contains(&expanded) {
+                    whitelist.patterns.push(expanded);
+                }
+            }
+        }
+
         for raw in text.lines() {
             let Some(line) = config_line(raw) else {
                 continue;
             };
+            if line == FINDER_METADATA {
+                // A saved entry, or Mole's default list under `mo`.
+                whitelist.finder_metadata = saved || crate::mole_compat::entered_as_mole();
+                continue;
+            }
             // The optimize list holds task identifiers as well as paths, so
             // only the clean list requires every entry to be a path.
             if mode == Mode::Optimize && !line.starts_with('/') && !line.starts_with('~') {
@@ -150,7 +214,14 @@ impl Whitelist {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.patterns.is_empty()
+        self.patterns.is_empty() && !self.finder_metadata
+    }
+
+    /// The entries a person wrote, without the safety patterns every list
+    /// carries; what `--whitelist` shows as theirs.
+    pub fn own_patterns(&self, home: &Path) -> Vec<String> {
+        let safety: Vec<String> = SAFETY_PATTERNS.iter().map(|pattern| expand_home(pattern, home)).collect();
+        self.patterns.iter().filter(|pattern| !safety.contains(pattern)).cloned().collect()
     }
 
     /// Exact match, or a match once `*`, `?` and `[...]` are honoured.
@@ -315,7 +386,8 @@ pub fn filter_items(
         .collect()
 }
 
-/// The artifact counterpart of `filter_items`.
+/// The artifact counterpart of `filter_items`. A saved `FINDER_METADATA`
+/// entry also keeps `.DS_Store` and AppleDouble files.
 pub fn filter_artifacts(
     artifacts: Vec<maclean_core::artifact::Artifact>,
     whitelist: &Whitelist,
@@ -326,6 +398,7 @@ pub fn filter_artifacts(
     artifacts
         .into_iter()
         .filter(|artifact| !whitelist.covers(&artifact.path))
+        .filter(|artifact| !(whitelist.finder_metadata && artifact.group == "Finder metadata"))
         .collect()
 }
 
@@ -379,26 +452,110 @@ impl PurgePaths {
     }
 }
 
-/// The default purge roots, in Mole's order.
+/// The folders a purge scans when `purge_paths` names none: the same ones
+/// the app and `maclean purge` use.
 pub fn default_purge_roots(home: &Path) -> Vec<PathBuf> {
-    [
-        "www",
-        "dev",
-        "Projects",
-        "GitHub",
-        "Code",
-        "Workspace",
-        "Repos",
-        "Development",
-        "Developer",
-        "Library/CloudStorage",
-        ".codex/worktrees",
-        ".claude/worktrees",
-        ".t3/worktrees",
-    ]
-    .iter()
-    .map(|relative| home.join(relative))
-    .collect()
+    maclean_core::project_artifacts::default_roots(home)
+}
+
+/// Adds and removes purge folders, writing `purge_paths`. A file without
+/// entries means the defaults, so the first edit writes them out first.
+/// Comment lines in the file are kept.
+pub fn edit_purge_paths(file: &Path, home: &Path, add: &[String], remove: &[String]) -> Result<Vec<PathBuf>, String> {
+    let current = PurgePaths::load_file(file, home)?;
+    let mut roots: Vec<String> = current
+        .roots(&default_purge_roots(home))
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    for raw in add {
+        let expanded = maclean_core::safety::standardized(&expand_home(raw.trim(), home));
+        let path = Path::new(&expanded);
+        if expanded == "/" || !path.is_absolute() {
+            return Err(format!("{} can't be a project folder", raw));
+        }
+        if !path.is_dir() {
+            return Err(format!("{} is not a folder", raw));
+        }
+        if !roots.contains(&expanded) {
+            roots.push(expanded);
+        }
+    }
+    // By identity too: ~/projects is ~/Projects on a case-insensitive disk.
+    let identity = |path: &str| {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(path).ok().map(|metadata| (metadata.dev(), metadata.ino()))
+    };
+    for raw in remove {
+        let expanded = maclean_core::safety::standardized(&expand_home(raw.trim(), home));
+        let gone = identity(&expanded);
+        roots.retain(|root| root != &expanded && (gone.is_none() || identity(root) != gone));
+    }
+    if roots.is_empty() {
+        return Err("that would leave no folders to scan; reset to the defaults instead".into());
+    }
+    let comments: Vec<String> = fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.trim_start().starts_with('#'))
+        .map(str::to_string)
+        .collect();
+    let home_text = home.to_string_lossy();
+    let mut text = if comments.is_empty() {
+        "# Folders `maclean purge` and MacLean scan for project build files, one per line.\n".to_string()
+    } else {
+        comments.join("\n") + "\n"
+    };
+    for root in &roots {
+        match root.strip_prefix(home_text.as_ref()).filter(|rest| rest.starts_with('/')) {
+            Some(rest) => text.push_str(&format!("~{}\n", rest)),
+            None => text.push_str(&format!("{}\n", root)),
+        }
+    }
+    if let Some(parent) = file.parent() {
+        fs::create_dir_all(parent).map_err(|error| format!("{}: {}", parent.display(), error))?;
+    }
+    write_atomically(file, &text).map_err(|error| format!("{}: {}", file.display(), error))?;
+    Ok(roots.into_iter().map(PathBuf::from).collect())
+}
+
+
+/// Whether a settings file is there. Only "no such file" means absent: a
+/// folder MacLean may not open, or a link to nowhere, is an error, so the
+/// person's protections are never silently replaced by the defaults.
+pub fn present(file: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(file) {
+        Ok(_) => fs::metadata(file)
+            .map(|_| true)
+            .map_err(|error| format!("could not read {}: {}", file.display(), error)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("could not check {}: {}", file.display(), error)),
+    }
+}
+
+/// Replaces a settings file in one step: the new text goes to a file beside
+/// it, which is then renamed over it, so a full disk or a crash leaves the
+/// old list rather than half a list. A dotfile link is followed so the file
+/// it points to is updated, and the file keeps its permissions.
+pub fn write_atomically(file: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let target = fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    let folder = target.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+    let name = target.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let temporary = folder.join(format!(".{}.{}.tmp", name, std::process::id()));
+    let result = (|| {
+        let mut out = fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+        out.write_all(text.as_bytes())?;
+        out.sync_all()?;
+        if let Ok(metadata) = fs::metadata(&target) {
+            fs::set_permissions(&temporary, metadata.permissions())?;
+        }
+        fs::rename(&temporary, &target)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -408,6 +565,41 @@ mod tests {
 
     fn box_home() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
+    }
+
+    /// A whitelist MacLean cannot reach is an error, never "no whitelist".
+    #[test]
+    fn an_unreachable_or_broken_whitelist_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = box_home();
+        let folder = home.path().join("closed");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("whitelist"), "~/keep\n").unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+        let unreachable = present(&folder.join("whitelist"));
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(unreachable.is_err(), "{:?}", unreachable);
+        let broken = home.path().join("broken");
+        std::os::unix::fs::symlink(home.path().join("nowhere"), &broken).unwrap();
+        assert!(present(&broken).is_err());
+        assert_eq!(present(&home.path().join("absent")), Ok(false));
+    }
+
+    /// Saving goes through a dotfile link to its file and keeps its permissions.
+    #[test]
+    fn saving_follows_a_link_and_keeps_the_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = box_home();
+        let real = home.path().join("dotfiles-whitelist");
+        fs::write(&real, "old\n").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+        let link = home.path().join("whitelist");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        write_atomically(&link, "new\n").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_to_string(&real).unwrap(), "new\n");
+        assert_eq!(fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 2, "no temporary file left");
     }
 
     fn write(directory: &Path, name: &str, text: &str) {
@@ -429,7 +621,7 @@ mod tests {
         );
         let whitelist = Whitelist::load(&ConfigPaths::new(&config), Mode::Clean, &home_path).unwrap();
         assert_eq!(
-            whitelist.patterns,
+            whitelist.own_patterns(&home_path),
             vec![
                 format!("{}/Library/Caches/Acme", home_path.to_string_lossy()),
                 format!("{}/Library/Logs/Acme", home_path.to_string_lossy()),
@@ -442,8 +634,11 @@ mod tests {
         let home = box_home();
         let config = ConfigPaths::new(home.path().join("absent"));
         let whitelist = Whitelist::load(&config, Mode::Clean, home.path()).unwrap();
-        assert!(whitelist.is_empty());
+        assert!(whitelist.own_patterns(home.path()).is_empty());
+        assert!(!whitelist.finder_metadata);
         assert!(whitelist.warnings.is_empty());
+        let caches = home.path().join("Library/Caches/com.apple.FontRegistry/x");
+        assert!(whitelist.covers(&caches.to_string_lossy()), "the safety patterns always apply");
     }
 
     #[test]
@@ -456,7 +651,7 @@ mod tests {
             "relative/path\n~/Library/../etc\n//double\n~/keep\n",
         );
         let whitelist = Whitelist::load(&ConfigPaths::new(&config), Mode::Clean, home.path()).unwrap();
-        assert_eq!(whitelist.patterns.len(), 1);
+        assert_eq!(whitelist.own_patterns(home.path()).len(), 1);
         assert_eq!(whitelist.warnings.len(), 3);
     }
 
@@ -468,6 +663,7 @@ mod tests {
                 "/Users/me/Library/Logs/Acme/*.log".to_string(),
             ],
             warnings: Vec::new(),
+            finder_metadata: false,
         };
         assert!(whitelist.matches("/Users/me/Library/Caches/Acme"));
         assert!(whitelist.matches("/Users/me/Library/Caches/Acme/"));
@@ -481,6 +677,7 @@ mod tests {
         let whitelist = Whitelist {
             patterns: vec!["/Users/me/Cache".to_string()],
             warnings: Vec::new(),
+            finder_metadata: false,
         };
         assert!(!whitelist.matches("/Users/me/CacheManager"));
     }
@@ -490,6 +687,7 @@ mod tests {
         let whitelist = Whitelist {
             patterns: vec!["/Users/me/Library/Caches/Acme".to_string()],
             warnings: Vec::new(),
+            finder_metadata: false,
         };
         assert!(whitelist.covers("/Users/me/Library/Caches/Acme/sub/dir"));
         assert!(!whitelist.covers("/Users/me/Library/Caches/Other"));
@@ -551,7 +749,32 @@ mod tests {
         let purge = PurgePaths::load(&ConfigPaths::new(&config), home.path()).unwrap();
         assert!(!purge.from_config);
         let roots = purge.roots(&default_purge_roots(home.path()));
-        assert_eq!(roots.len(), 13);
+        assert_eq!(roots, default_purge_roots(home.path()));
+    }
+
+    #[test]
+    fn editing_purge_paths_starts_from_the_defaults_and_keeps_comments() {
+        let home = box_home();
+        let config = home.path().join(".config/mole");
+        let file = config.join(PURGE_PATHS_FILE);
+        let extra = home.path().join("Clients");
+        fs::create_dir_all(&extra).unwrap();
+        let roots = edit_purge_paths(&file, home.path(), &["~/Clients".into()], &["~/Desktop".into()]).unwrap();
+        let defaults = default_purge_roots(home.path());
+        assert_eq!(roots.len(), defaults.len(), "one added, one removed");
+        assert!(roots.contains(&extra));
+        assert!(!roots.contains(&home.path().join("Desktop")));
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains("~/Clients\n") && !text.contains("~/Desktop\n"));
+
+        fs::write(&file, format!("# mine\n{}", text.lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>().join("\n"))).unwrap();
+        edit_purge_paths(&file, home.path(), &[], &["~/Projects".into()]).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("# mine\n"), "comments stay");
+        assert!(!text.contains("~/Projects\n"));
+
+        assert!(edit_purge_paths(&file, home.path(), &["~/missing".into()], &[]).is_err(), "only real folders");
+        assert!(edit_purge_paths(&file, home.path(), &["/".into()], &[]).is_err());
     }
 
     #[test]

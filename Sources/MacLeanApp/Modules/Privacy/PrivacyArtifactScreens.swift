@@ -10,6 +10,7 @@ enum PrivacyListMode: Hashable {
 // MARK: - Artifact list (group / all / browser category)
 
 struct PrivacyArtifactListScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     let mode: PrivacyListMode
     @ObservedObject private var store = PrivacyStore.shared
     @EnvironmentObject private var nav: Navigator
@@ -96,7 +97,7 @@ struct PrivacyArtifactListScreen: View {
                     totalCount: all.count,
                     selectedBytes: chosen.reduce(0) { $0 + $1.bytes },
                     actionTitle: "Clean Selected",
-                    confirmMessage: "Selected traces are \(store.permanent ? "deleted permanently" : "moved to the Trash") via the engine's ArtifactCleaner. Browsers that own them must be closed unless you allowed cleaning while running.",
+                    confirmMessage: "Selected traces are \(settings.removal.done). Quit the browsers that own them first.",
                     busy: store.busy,
                     onSelectAll: { store.selected.formUnion(visible.map(\.path)) },
                     onSelectNone: { store.selected.subtract(all.map(\.path)) },
@@ -152,6 +153,7 @@ struct PrivacyArtifactListScreen: View {
 // MARK: - Artifact detail
 
 struct PrivacyArtifactDetailScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     let path: String
     @ObservedObject private var store = PrivacyStore.shared
     @EnvironmentObject private var nav: Navigator
@@ -206,7 +208,7 @@ struct PrivacyArtifactDetailScreen: View {
             }
             PrivacyCleanOptions(browsers: owner.map { [$0] } ?? [])
             HStack(spacing: 10) {
-                ConfirmButton(title: "Clean This Item", message: "\(Format.abbreviated(artifact.path)) (\(Format.bytes(artifact.bytes))) will be \(store.permanent ? "deleted permanently" : "moved to the Trash").", disabled: store.busy) {
+                ConfirmButton(title: "Clean This Item", message: "\(Format.abbreviated(artifact.path)) (\(Format.bytes(artifact.bytes))) will be \(settings.removal.done).", disabled: store.busy) {
                     Task { await store.clean([artifact], title: "Clean \(artifact.group)") }
                 }
                 Button("Open \(artifact.group)") { nav.push(.privacy(.group(artifact.group))) }.buttonStyle(EditorialButtonStyle(kind: .ghost))
@@ -255,7 +257,7 @@ struct PrivacyBrowsersScreen: View {
             return (name, items, items.reduce(0) { $0 + $1.bytes })
         }
         let peak = Double(rows.map(\.2).max() ?? 1)
-        ScreenScaffold("Browsers", subtitle: "Every installed browser profile PrivacyScanner found data for.") {
+        ScreenScaffold("Browsers", subtitle: "Browser profiles with data on this Mac") {
             content(names: names, rows: rows, peak: peak)
         }
     }
@@ -344,7 +346,7 @@ struct PrivacyBrowserScreen: View {
             }
             PrivacyCleanOptions(browsers: [name])
             HStack(spacing: 10) {
-                ConfirmButton(title: "Clean \(name) Traces", message: "\(safe.count) items (\(Format.bytes(safe.reduce(0) { $0 + $1.bytes }))) — history, cookies, sessions, downloads and website data. Saved passwords and autofill are kept.", disabled: safe.isEmpty || store.busy) {
+                ConfirmButton(title: "Clean \(name) Traces", message: "\(safe.count) items (\(Format.bytes(safe.reduce(0) { $0 + $1.bytes }))): history, cookies, sessions and website data. Passwords and autofill are kept.", disabled: safe.isEmpty || store.busy) {
                     Task { await store.clean(safe, title: "Clean \(name)") }
                 }
                 if store.busy { ProgressView().controlSize(.small) }

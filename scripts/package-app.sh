@@ -4,11 +4,11 @@ set -euo pipefail
 # Packages MacLean.app: the SwiftUI app, the Rust engine it drives (which is also
 # the command-line tool), the realtime agent, the YARA engine and the app icon.
 #
-#   scripts/package-app.sh              native arch, incremental (fast for development)
-#   UNIVERSAL=1 scripts/package-app.sh  arm64 + x86_64 (what releases ship)
+#   scripts/package-app.sh  Apple silicon (arm64), incremental
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+[[ "$(uname -sm)" == "Darwin arm64" ]] || { echo "Packaging MacLean requires Apple silicon and a native shell." >&2; exit 1; }
 VERSION="$(cat "$ROOT/VERSION" 2>/dev/null || echo 0.0.0)"
 start=$(date +%s)
 
@@ -18,14 +18,9 @@ if ! grep -q "^let version = \"$VERSION\"" Sources/maclean/main.swift; then
   sed -i '' "s/^let version = \".*\"/let version = \"$VERSION\"/" Sources/maclean/main.swift
 fi
 
-# One build invocation for all three products (shares one module graph).
-if [[ "${UNIVERSAL:-0}" == "1" ]]; then
-  ARCH_FLAGS=(--arch arm64 --arch x86_64)
-else
-  ARCH_FLAGS=()
-fi
+# One build invocation for the Swift products (shares one module graph).
 BUILD_LOG="$(mktemp -t maclean-build)"
-if ! swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} >"$BUILD_LOG" 2>&1; then
+if ! swift build -c release >"$BUILD_LOG" 2>&1; then
   cat "$BUILD_LOG" >&2
   rm -f "$BUILD_LOG"
   echo "release build failed; not packaging a stale app" >&2
@@ -33,7 +28,7 @@ if ! swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} >"$BUILD_LOG" 2>
 fi
 grep -E "Compiling|Build complete" "$BUILD_LOG" | tail -3 || true
 rm -f "$BUILD_LOG"
-BIN_DIR="$(swift build -c release ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} --show-bin-path)"
+BIN_DIR="$(swift build -c release --show-bin-path)"
 for product in MacLeanApp maclean-monitor MacLeanFinder; do
   [[ -x "$BIN_DIR/$product" ]] || { echo "missing build product: $product" >&2; exit 1; }
 done
@@ -50,7 +45,6 @@ if [[ -d "$BIN_DIR/maclean_MacLeanCore.bundle" ]]; then
   cp -R "$BIN_DIR/maclean_MacLeanCore.bundle" "$APP/Contents/Resources/"
 fi
 # The YARA engine lives once, in Resources/bin (the engine looks there first).
-# (SwiftPM bundles are flat for native builds and Contents/Resources for universal ones.)
 BUNDLE_BIN="$(find "$APP/Contents/Resources/maclean_MacLeanCore.bundle" -maxdepth 5 -type d -name bin | head -1)"
 if [[ -n "$BUNDLE_BIN" && -d "$BUNDLE_BIN" ]]; then
   mv "$BUNDLE_BIN" "$APP/Contents/Resources/bin"
@@ -112,6 +106,17 @@ cat > "$APP/Contents/Info.plist" <<PLIST
       <array><string>maclean</string></array>
     </dict>
   </array>
+  <!-- An app dragged onto MacLean's icon, in the Dock or in Finder, opens its uninstall review. -->
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Application</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array><string>com.apple.application-bundle</string></array>
+    </dict>
+  </array>
   <key>NSServices</key>
   <array>
     <dict>
@@ -169,6 +174,13 @@ chmod 755 "$APP/Contents/Resources/local-sign.sh"
 # app's permissions. Falls back to an ad-hoc signature if that is not possible.
 # shellcheck source=scripts/local-sign.sh
 . "$ROOT/scripts/local-sign.sh"
+while IFS= read -r -d '' binary; do
+  maclean_is_macho "$binary" || continue
+  [[ "$(lipo -archs "$binary")" == "arm64" ]] || {
+    echo "expected an arm64-only binary: ${binary#"$APP"/}" >&2
+    exit 1
+  }
+done < <(find "$APP" -type f -print0)
 maclean_sign_app_or_adhoc "$APP"
 
 echo "Packaged $APP  (v$VERSION, $(du -sh "$APP" | cut -f1), $(lipo -archs "$APP/Contents/MacOS/MacLeanApp"), $(( $(date +%s) - start ))s)"

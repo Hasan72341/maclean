@@ -170,6 +170,28 @@ fn universal_thinner_backs_up_and_thins() {
 }
 
 #[test]
+fn thinning_keeps_original_when_backup_cannot_be_created() {
+    use maclean_core::protected_stores::UniversalBinaryItem;
+    let base = base();
+    let binary = base.path().join("Test.app/Contents/MacOS/Test");
+    fs::create_dir_all(binary.parent().unwrap()).unwrap();
+    fs::write(&binary, b"original binary").unwrap();
+    let backup_root = base.path().join("not-a-directory");
+    fs::write(&backup_root, b"block directory creation").unwrap();
+    let report = ProtectedStoreReport {
+        universal_binaries: vec![UniversalBinaryItem {
+            path: binary.to_string_lossy().into_owned(), name: "Test".into(),
+            archs: vec!["arm64".into(), "x86_64".into()], bytes: 15,
+            estimated_savings: 1, device: None, inode: None,
+        }],
+        ..Default::default()
+    };
+    let result = universal_thinner::thin(&report, "arm64", true, true, &backup_root);
+    assert_eq!(result.failed.len(), 1);
+    assert_eq!(fs::read(binary).unwrap(), b"original binary");
+}
+
+#[test]
 fn mail_trash_cleanup_deletes_messages() {
     let base = base();
     let message = base
@@ -243,4 +265,32 @@ fn protected_store_cleanup_refuses_outside_root() {
     );
     assert_eq!(result.deleted.len(), 0);
     assert_eq!(result.failed.len(), 1);
+}
+
+#[test]
+fn thinning_refuses_app_store_apps() {
+    use maclean_core::protected_stores::{ProtectedStoreReport, UniversalBinaryItem};
+    let root = tempfile::tempdir().unwrap();
+    let app = root.path().join("Store.app");
+    std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+    std::fs::create_dir_all(app.join("Contents/_MASReceipt")).unwrap();
+    let binary = app.join("Contents/MacOS/Store");
+    std::fs::write(&binary, b"not really mach-o").unwrap();
+    let report = ProtectedStoreReport {
+        universal_binaries: vec![UniversalBinaryItem {
+            path: binary.to_string_lossy().into_owned(),
+            name: "Store".into(),
+            archs: vec!["arm64".into(), "x86_64".into()],
+            bytes: 17,
+            estimated_savings: 8,
+            device: None,
+            inode: None,
+        }],
+        ..Default::default()
+    };
+    let result = maclean_core::universal_thinner::thin(&report, "arm64", false, true, root.path());
+    assert!(result.planned.is_empty());
+    assert!(result.failed.is_empty(), "left alone on purpose is not a failure");
+    assert_eq!(result.skipped.len(), 1);
+    assert!(result.skipped[0].reason.contains("App Store"), "{}", result.skipped[0].reason);
 }

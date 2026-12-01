@@ -20,21 +20,36 @@ extension RustBackend {
 
     // MARK: Performance
 
+    private struct StatusPayload: Decodable { let readings: HardwareReadings }
+
+    /// Temperatures, fans, power, GPUs, Bluetooth and the proxy, from the
+    /// engine's `status`. Read when a screen that shows them opens.
+    static func hardwareReadings(binary: URL? = nil) async throws -> HardwareReadings {
+        try await json(StatusPayload.self, ["status", "--json"], binary: binary).readings
+    }
+
+    /// Swap in use and the apps holding memory out of RAM (`maclean swap`).
+    static func swapReport(binary: URL? = nil) async throws -> SwapReport {
+        try await json(SwapReport.self, ["swap", "--json", "--limit", "25"], binary: binary)
+    }
+
+    /// Quits what holds memory out of RAM, then reads the swap again. The
+    /// engine refuses MacLean itself and macOS; exit 1 means it did not quit.
+    static func quitSwapHolder(pid: Int32, force: Bool, binary: URL? = nil) async throws -> SwapReport {
+        try await json(SwapReport.self, ["swap", "--quit", String(pid), "--yes", "--json"] + (force ? ["--force"] : []),
+                       timeout: 60, binary: binary, acceptedStatuses: [0, 1])
+    }
+
     private struct MemoryPayload: Decodable { let memory: MemoryStats? }
-    private struct OutputPayload: Decodable { let output: String }
 
     /// How memory is used now.
     static func memory(binary: URL? = nil) async throws -> MemoryStats? {
         try await json(MemoryPayload.self, ["performance", "--memory"], binary: binary).memory
     }
 
-    /// Flushes the DNS cache; what the tools said.
-    static func flushDNS(binary: URL? = nil) async throws -> String {
-        try await json(OutputPayload.self, ["performance", "--flush-dns", "--yes", "--json"], binary: binary).output
-    }
-
-    /// Moves launch agents the user picked to the Trash. Each is removed
-    /// only from the folder it sits in.
+    /// Removes the launch agents the user picked, deleted or moved to the
+    /// Trash as Settings → General says. Each is removed only from the folder
+    /// it sits in.
     static func removeStartupItems(_ paths: [String], binary: URL? = nil) async throws -> RemovalSummary {
         let payload = try await json(
             RustRemovePayload.self,
@@ -130,7 +145,9 @@ extension RustBackend {
     static func rescueAssess(_ failures: [(path: String, reason: String)], binary: URL? = nil) async throws -> [RescueItem] {
         try await json(
             [RescueItem].self,
-            ["rescue", "--assess"],
+            // The mode decides what is offered: root deletes nothing below a
+            // folder the person can change, but may move it to the Trash.
+            ["rescue", "--assess", RemovalPreference.flag],
             stdin: try makeEncoder().encode(failures.map { RescueFailure(path: $0.path, reason: $0.reason) }),
             binary: binary
         )
@@ -156,6 +173,8 @@ extension RustBackend {
                 arguments: [
                     "rescue", "--run", "--no-prompt",
                     "--home=\(home)", "--owner=\(owner)",
+                    // Run as root, the environment does not carry the mode.
+                    RemovalPreference.flag,
                 ],
                 stdin: input,
                 timeout: 900
@@ -175,10 +194,103 @@ extension RustBackend {
         }
         return try await json(
             RescueOutcome.self,
-            ["rescue", "--run", "--no-prompt"],
+            ["rescue", "--run", "--no-prompt", RemovalPreference.flag],
             stdin: input,
             timeout: 900,
             binary: binary
         )
     }
+}
+
+/// The readings `maclean status --json` takes beyond CPU, memory and disk
+/// space. A temperature, fan or wattage the Mac does not report is 0.
+struct HardwareReadings: Decodable, Sendable, Equatable {
+    struct GPU: Decodable, Sendable, Equatable {
+        let name: String
+        let usagePercent: Double
+        let memoryUsedBytes: Int64
+        /// Set aside by the GPU, used or not.
+        let memoryAllocatedBytes: Int64
+        /// The pool it draws from: the RAM when integrated, else its VRAM.
+        let memoryTotalBytes: Int64
+        let cores: Int
+        let integrated: Bool
+        /// "unified" (Apple silicon), "shared" (Intel graphics), "dedicated" or "unknown".
+        let memory: String
+    }
+
+    struct Thermal: Decodable, Sendable, Equatable {
+        let cpuCelsius: Double
+        let gpuCelsius: Double
+        let batteryCelsius: Double
+        let fanRpm: [Double]
+        let systemWatts: Double
+        let adapterWatts: Double
+        /// Positive while the battery discharges.
+        let batteryWatts: Double
+    }
+
+    struct Sensor: Decodable, Sendable, Equatable {
+        let name: String
+        let celsius: Double
+    }
+
+    struct Proxy: Decodable, Sendable, Equatable {
+        let enabled: Bool
+        let kind: String
+        let host: String
+    }
+
+    struct BluetoothDevice: Decodable, Sendable, Equatable {
+        let name: String
+        let connected: Bool
+        /// "80%", or "L 70% R 80% Case 50%"; empty when unknown.
+        let battery: String
+        let kind: String
+    }
+
+    let gpus: [GPU]
+    let thermal: Thermal
+    let sensors: [Sensor]
+    let proxy: Proxy
+    let bluetooth: [BluetoothDevice]
+}
+
+/// `maclean swap --json`.
+struct SwapReport: Decodable, Sendable, Equatable {
+    struct Usage: Decodable, Sendable, Equatable {
+        struct File: Decodable, Sendable, Equatable {
+            let path: String
+            let bytes: Int64
+        }
+        let totalBytes: Int64
+        let usedBytes: Int64
+        let files: [File]
+        let filesBytes: Int64
+    }
+
+    struct Holder: Decodable, Sendable, Equatable, Identifiable {
+        let name: String
+        let path: String
+        let pid: Int32?
+        let processes: Int
+        let memoryBytes: Int64
+        let outOfRamBytes: Int64
+        /// Why MacLean will not quit it; nil when it may.
+        let protected: String?
+        var id: String { path + (pid.map { "#\($0)" } ?? "") }
+    }
+
+    struct Quit: Decodable, Sendable, Equatable {
+        let pid: Int32
+        let name: String
+        /// quit, stillRunning, refused, notFound or failed.
+        let result: String
+        let reason: String?
+    }
+
+    let swap: Usage
+    let holders: [Holder]
+    let quit: [Quit]?
+    let swapAfter: Usage?
 }

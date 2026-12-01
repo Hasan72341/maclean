@@ -2,6 +2,7 @@ import MacLeanCore
 import SwiftUI
 
 struct AppsExtensionsScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     let kind: String?
     @ObservedObject private var store = AppsStore.shared
     @EnvironmentObject private var nav: Navigator
@@ -15,7 +16,7 @@ struct AppsExtensionsScreen: View {
         let visible = query.isEmpty ? scoped : scoped.filter { $0.name.localizedCaseInsensitiveContains(query) || ($0.bundleID?.localizedCaseInsensitiveContains(query) ?? false) }
         let chosen = scoped.filter { selected.contains($0.path) }
         let systemChosen = chosen.filter(\.isSystem)
-        ScreenScaffold(kind ?? "Extensions", subtitle: "Preference panes, QuickLook and Spotlight plug-ins, Internet plug-ins, screen savers, audio units and services") {
+        ScreenScaffold(kind ?? "Extensions", subtitle: "Preference panes, plug-ins, screen savers, audio units and services") {
             RefreshLine(state: store.extensionsState) { store.loadExtensions(force: true) }
         } content: {
             TileGrid {
@@ -65,8 +66,8 @@ struct AppsExtensionsScreen: View {
                 selectedBytes: chosen.reduce(0) { $0 + $1.bytes },
                 actionTitle: "Remove Selected",
                 confirmMessage: systemChosen.isEmpty
-                    ? "Selected extensions move to the Trash. Relaunch the host app (System Settings, Finder, Logic…) to unload them."
-                    : "User extensions move to the Trash. \(systemChosen.count) all-users item(s) are listed afterwards for administrator removal.",
+                    ? "Selected extensions \(settings.removal.verbPlural). Relaunch the app that hosts them to unload them."
+                    : "User extensions \(settings.removal.verbPlural). \(systemChosen.count) all-users item(s) are offered separately afterwards.",
                 busy: busy,
                 onSelectAll: { selected = Set(visible.map(\.path)) },
                 onSelectNone: { selected = [] },
@@ -86,6 +87,7 @@ struct AppsExtensionsScreen: View {
 }
 
 struct AppsExtensionDetailScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     let path: String
     @ObservedObject private var store = AppsStore.shared
     @EnvironmentObject private var nav: Navigator
@@ -129,7 +131,7 @@ struct AppsExtensionDetailScreen: View {
                 HStack {
                     Button("Reveal in Finder") { EngineActions.reveal(path) }.buttonStyle(EditorialButtonStyle(kind: .secondary))
                     if !item.isSystem {
-                        ConfirmButton(title: "Move to Trash", message: "\(item.name) (\(Format.bytes(item.bytes))) moves to the Trash.", kind: .destructive) {
+                        ConfirmButton(title: settings.removal.actionTitle, message: "\(item.name) (\(Format.bytes(item.bytes))) \(settings.removal.verbSingular).", kind: .destructive) {
                             Task {
                                 summary = await store.trashExtensions([item])
                                 if summary?.failures.isEmpty == true { nav.pop() }

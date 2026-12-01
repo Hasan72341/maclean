@@ -1185,7 +1185,8 @@ pub fn installed_bundle_ids(home: &Path, use_spotlight: bool) -> HashSet<String>
         let result = process_runner::run(
             "/usr/bin/mdfind",
             &["kMDItemContentType == 'com.apple.application-bundle'".to_string()],
-            Duration::from_secs(30),
+            // Mole bounds finding installed apps for leftovers with this limit.
+            crate::timeouts::disk_verify(Duration::from_secs(30)),
         );
         if result.status == 0 {
             for line in result.stdout.split('\n') {

@@ -115,7 +115,7 @@ enum NavCatalog {
         case .dashboard: keywords = "home overview monitor live system status"
         case .cleanup: keywords = "smart scan junk caches logs clean free space"
         case .apps: keywords = "apps uninstall remove programs"
-        case .homebrew: keywords = "homebrew brew formulae casks packages services taps"
+        case .developer: keywords = "developer dev code programming homebrew brew terminal xcode"
         case .privacy: keywords = "traces history tracks"
         case .performance: keywords = "speed startup optimize slow"
         case .space: keywords = "storage disk files folders"
@@ -136,7 +136,7 @@ enum NavCatalog {
         case .dashboard: return dashboard
         case .cleanup: return cleanup
         case .apps: return apps
-        case .homebrew: return homebrew
+        case .developer: return developer
         case .privacy: return privacy
         case .performance: return performance
         case .space: return space
@@ -183,12 +183,11 @@ enum NavCatalog {
             p(.largeFiles, "doc.text.magnifyingglass", "big files", pinned: true),
             p(.trash, "trash", "empty bin", pinned: true),
             p(.rulesCatalog, "books.vertical", "rules edit enable disable", pinned: true),
-            p(.scanOptions, "slider.horizontal.3", "settings minimum size categories permanent", pinned: true),
+            p(.scanOptions, "slider.horizontal.3", "settings minimum size categories", pinned: true),
             p(.cleanupHistory, "chart.bar.xaxis", "space freed by day past", pinned: true),
             p(.systemJunk, "gearshape.2", "caches logs temporary files"),
-            p(.devJunk, "hammer", "xcode derived data node_modules simulators caches"),
+            p(.devJunk, "hammer", "xcode derived data simulators caches developer junk"),
             p(.browserCaches, "globe", "safari chrome firefox edge cache"),
-            p(.aiData, "sparkles", "models llm assistants"),
             p(.updateLeftovers, "arrow.down.circle", "installers updates old"),
             p(.cautionItems, "exclamationmark.triangle", "caution risky check"),
             p(.rootItems, "lock.shield", "admin password system sudo"),
@@ -207,10 +206,16 @@ enum NavCatalog {
         return [
             p(.allApps, "list.bullet", "installed apps uninstall remove", pinned: true),
             p(.unusedApps, "moon.zzz", "not used old forgotten", pinned: true),
-            p(.largeApps, "externaldrive", "biggest apps", pinned: true),
+            p(.largeApps, "externaldrive", "biggest apps"),
             p(.orphans, "trash", "remnants orphaned data removed apps", pinned: true),
-            p(.extensions, "puzzlepiece.extension", "plug-ins preference panes importers savers", pinned: true),
-            p(.runningApps, "bolt.horizontal", "quit force open now", pinned: true),
+            // Tools that act on apps, wherever their screens were first built.
+            page(.apps, .homebrew(.appUpdates), "arrow.down.circle", "app updates sparkle app store third-party upgrades newer versions", pinned: true),
+            p(.slimApps, "arrow.down.right.and.arrow.up.left", "slim apps smaller intel code universal translations thin lipo mo slim", pinned: true),
+            page(.apps, .protection(.translations), "character.bubble", "languages lproj localizations unused translations smaller"),
+            page(.apps, .protection(.universalBinaries), "cpu", "thin architecture slices intel universal binaries lipo"),
+            page(.apps, .homebrew(.pkgReceipts), "shippingbox", "pkg package receipts installer forget pkgutil"),
+            p(.extensions, "puzzlepiece.extension", "plug-ins preference panes importers savers"),
+            p(.runningApps, "bolt.horizontal", "quit force open now"),
             p(.loginItems, "power", "login items startup open at login", pinned: true),
             p(.systemUpdates, "arrow.down.circle", "macos software update pending", pinned: true),
             p(.recentApps, "clock.arrow.circlepath", "new apps latest"),
@@ -221,19 +226,30 @@ enum NavCatalog {
         ]
     }
 
-    private static var homebrew: [NavDestination] {
-        func p(_ route: HomebrewRoute, _ icon: String, _ keywords: String = "", pinned: Bool = false) -> NavDestination {
-            page(.homebrew, .homebrew(route), icon, keywords, pinned: pinned)
+    /// Code, packages and the terminal: Homebrew, project build folders,
+    /// developer caches and the command-line tool, wherever their screens live.
+    /// Code work: project build folders, each toolchain, Homebrew and the
+    /// command-line tool, wherever their screens live.
+    private static var developer: [NavDestination] {
+        func brew(_ route: HomebrewRoute, _ icon: String, _ keywords: String = "") -> NavDestination {
+            page(.developer, .homebrew(route), icon, keywords)
+        }
+        let tools = DeveloperModule.tools.map { tool in
+            page(.developer, .developer(.tool(tool.id)), tool.icon, tool.keywords, pinned: tool.id != "docker")
         }
         return [
-            p(.installed, "shippingbox", "installed packages formulae casks brew list uninstall remove", pinned: true),
-            p(.search, "magnifyingglass", "search find install brew packages", pinned: true),
-            p(.outdated, "arrow.triangle.2.circlepath", "outdated updates upgrade newer versions", pinned: true),
-            p(.services, "gearshape.2", "brew services start stop daemon", pinned: true),
-            p(.taps, "square.stack.3d.up", "brew tap repositories", pinned: true),
-            p(.maintenance, "wrench.and.screwdriver", "brew update cleanup doctor maintenance", pinned: true),
-            p(.pkgReceipts, "shippingbox", "pkg package receipts installer forget pkgutil", pinned: true),
-            p(.appUpdates, "arrow.down.circle", "app updates sparkle app store third-party upgrades", pinned: true),
+            page(.developer, .space(.projectArtifacts), "folder.badge.gearshape",
+                 "purge project build files node_modules target build dist venv pods dependencies mo purge", pinned: true),
+        ] + tools + [
+            page(.developer, .cleanup(.aiData), "sparkles", "models llm assistants ollama hugging face"),
+            page(.developer, .homebrew(.overview), "cup.and.saucer", "homebrew brew formulae casks packages", pinned: true),
+            brew(.installed, "shippingbox", "installed packages formulae casks brew list uninstall remove"),
+            brew(.outdated, "arrow.triangle.2.circlepath", "outdated updates upgrade newer versions brew"),
+            brew(.services, "gearshape.2", "brew services start stop daemon"),
+            brew(.search, "magnifyingglass", "search find install brew packages"),
+            brew(.taps, "square.stack.3d.up", "brew tap repositories"),
+            brew(.maintenance, "wrench.and.screwdriver", "brew update cleanup doctor maintenance"),
+            page(.developer, .settings(.cliInstall), "terminal", "command line cli install path shell completion zsh bash fish terminal", pinned: true),
         ]
     }
 
@@ -292,6 +308,7 @@ enum NavCatalog {
             p(.repairHomePermissions, "house", "home folder access"),
             p(.thinSnapshots, "scissors", "time machine reclaim space"),
             p(.freeRAM, "memorychip", "purge memory"),
+            p(.freeSwap, "arrow.left.arrow.right", "swap swapfile vm quit apps memory out of ram"),
         ])
         return items
     }
@@ -309,7 +326,6 @@ enum NavCatalog {
             p(.fileTypes, "chart.bar.doc.horizontal", "video audio images documents kinds", pinned: true),
             p(.cloud, "icloud", "icloud dropbox google drive onedrive", pinned: true),
             p(.trash, "trash", "empty bin", pinned: true),
-            p(.projectArtifacts, "hammer", "node_modules target build pods developer"),
             p(.diskImages, "opticaldiscdrive", "dmg iso"),
             p(.archives, "archivebox", "zip pkg tar rar 7z"),
             p(.emptyFolders, "folder.badge.minus", "nothing inside"),
@@ -343,7 +359,6 @@ enum NavCatalog {
             p(.documentVersions, "doc.on.doc", "autosave revisions"),
             p(.deletedUsers, "person.crop.circle.badge.xmark", "old accounts"),
             p(.systemCaches, "internaldrive", "library caches var log diagnostics"),
-            p(.universalBinaries, "cpu", "thin architecture slices intel"),
         ]
     }
 
@@ -352,7 +367,7 @@ enum NavCatalog {
             page(.settings, .settings(route), icon, keywords, pinned: pinned)
         }
         return [
-            p(.general, "paintbrush", "appearance theme dark light text size removal mode", pinned: true),
+            p(.general, "paintbrush", "appearance theme dark light text size removal mode delete permanently", pinned: true),
             p(.monitoring, "waveform.path.ecg", "sampling interval live", pinned: true),
             p(.menuBar, "menubar.rectangle", "dock open at login launch panel icon", pinned: true),
             p(.fullDiskAccess, "lock.shield", "permission protected locations", pinned: true),
@@ -364,7 +379,6 @@ enum NavCatalog {
             p(.permissionsGuide, "questionmark.circle", "what each permission unlocks"),
             p(.rules, "list.bullet.rectangle", "cleanup engine"),
             p(.yaraRules, "shield.checkered", "signatures"),
-            p(.cliInstall, "terminal", "command line install path shell"),
             p(.appData, "folder", "application support reset files"),
             p(.caches, "internaldrive", "cache corpus yara space lens maps temporary clear"),
             p(.diagnostics, "stethoscope", "debug report logs"),

@@ -19,6 +19,8 @@ pub struct EntryInfo {
     pub link_count: u64,
     pub modified: Option<Date>,
     pub compressed: bool,
+    /// An iCloud item kept online only: nothing of it is on this disk.
+    pub dataless: bool,
 }
 
 /// One directory entry as it appears in the `getattrlistbulk` buffer. `name`
@@ -714,6 +716,7 @@ fn read_dir_bulk(fd: libc::c_int) -> io::Result<Vec<EntryInfo>> {
             link_count: entry.link_count,
             modified: entry.modified,
             compressed: entry.compressed,
+            dataless: entry.flags & SF_DATALESS != 0,
         });
     })?;
     Ok(entries)
@@ -739,7 +742,8 @@ pub(crate) fn read_dir_fallback(path: &Path) -> io::Result<Vec<EntryInfo>> {
         if name.starts_with("._") {
             continue;
         }
-        let compressed = std::os::macos::fs::MetadataExt::st_flags(&metadata) & UF_COMPRESSED != 0;
+        let flags = std::os::macos::fs::MetadataExt::st_flags(&metadata);
+        let compressed = flags & UF_COMPRESSED != 0;
         out.push(EntryInfo {
             name,
             is_dir: file_type.is_dir(),
@@ -751,6 +755,7 @@ pub(crate) fn read_dir_fallback(path: &Path) -> io::Result<Vec<EntryInfo>> {
             link_count: metadata.nlink(),
             modified: metadata.modified().ok().map(Date::from_system_time),
             compressed,
+            dataless: flags & SF_DATALESS != 0,
         });
     }
     Ok(out)

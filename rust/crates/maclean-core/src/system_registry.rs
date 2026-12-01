@@ -85,7 +85,7 @@ impl SystemRegistry {
         let listed = process_runner::run(
             "/bin/launchctl",
             &["list".to_string()],
-            Duration::from_secs(10),
+            crate::timeouts::short_query(Duration::from_secs(10)),
         );
         if listed.status == 0 {
             for line in listed.stdout.split('\n').skip(1) {

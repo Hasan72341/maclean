@@ -122,7 +122,7 @@ final class LensStore: ObservableObject {
         didSet { UserDefaults.standard.set(style.rawValue, forKey: "lens.style") }
     }
 
-    static func normalize(_ path: String) -> String {
+    nonisolated static func normalize(_ path: String) -> String {
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL.resolvingSymlinksInPath()
         return url.path.isEmpty ? "/" : url.path
     }
@@ -412,7 +412,8 @@ final class LensStore: ObservableObject {
         revision += 1
     }
 
-    /// Moves items to the Trash through the validating engine path; the trees
+    /// Removes items through the validating engine path (deleted or moved to
+    /// the Trash as Settings → General says); the trees
     /// are patched by `didRemove` when the removal succeeds.
     func remove(_ items: [LensItem], title: String) async -> RemovalSummary {
         let files = items.filter { !$0.isAggregate }.map {

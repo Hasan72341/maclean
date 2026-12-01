@@ -105,6 +105,8 @@ enum MonitorFmt {
     static func psCPU(_ value: Double) -> String { String(format: "%.1f%%", value) }
     static func load(_ value: Double) -> String { String(format: "%.2f", value) }
     static func bytes(_ value: Double) -> String { Format.bytes(Int64(max(0, value))) }
+    /// Memory in 1024s, as Activity Monitor shows it.
+    static func memory(_ value: Double) -> String { Format.memory(Int64(max(0, value))) }
     static func average(_ values: [Double]) -> Double { values.isEmpty ? 0 : values.reduce(0, +) / Double(values.count) }
 
     static func tint(forFraction value: Double) -> Color {
@@ -199,7 +201,7 @@ struct MonitorRankedProcessBar: View {
                 tint: { [tint] _ in tint },
                 valueText: { [rank, order] _ in
                     guard let process = Self.process(rank, order) else { return "" }
-                    return order == .cpu ? MonitorFmt.psCPU(process.cpu) : Format.bytes(process.memory)
+                    return order == .cpu ? MonitorFmt.psCPU(process.cpu) : Format.memory(process.memory)
                 },
                 fraction: { [rank, order] _ in Self.fraction(rank, order) }
             )

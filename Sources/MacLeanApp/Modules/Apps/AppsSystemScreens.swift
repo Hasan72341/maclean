@@ -17,7 +17,7 @@ struct AppsRunningScreen: View {
     var body: some View {
         let list = store.running.filter { (showBackground || $0.isRegular) && (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)) }
         let regular = store.running.filter(\.isRegular)
-        ScreenScaffold("Running Apps", subtitle: "Live from NSWorkspace, memory and CPU read for each app with every sample") {
+        ScreenScaffold("Running Apps", subtitle: "Memory and CPU of every open app, live") {
             Button("Refresh") { store.refreshRunning() }.buttonStyle(EditorialButtonStyle(kind: .ghost))
         } content: {
             TileGrid {
@@ -29,7 +29,7 @@ struct AppsRunningScreen: View {
                 )
                 LiveStatTile(
                     label: "App memory", icon: "memorychip", tint: Theme.accent,
-                    value: { _ in Format.bytes(Self.totals().memory) },
+                    value: { _ in Format.memory(Self.totals().memory) },
                     detail: { source in
                         let installed = source.s.memory.total
                         return installed > 0 ? Format.percent(Double(Self.totals().memory) / Double(installed)) + " of RAM" : ""
@@ -47,7 +47,7 @@ struct AppsRunningScreen: View {
                 LiveChartView(
                     spec: LiveChartSpec(
                         series: [.init(label: "Memory", color: { _ in Theme.info }, values: { _ in AppsStore.shared.runningMemoryHistory })],
-                        format: { Format.bytes(Int64($0)) }
+                        format: { Format.memory(Int64($0)) }
                     ),
                     height: 100
                 )
@@ -94,7 +94,7 @@ struct AppsRunningBar: View {
             if let path = app.path { AppsIcon(path: path, size: 26) }
             LiveBarRow(
                 app.name, tint: { _ in Theme.info },
-                valueText: { _ in Format.bytes(AppsStore.shared.figures[pid]?.memory ?? 0) },
+                valueText: { _ in Format.memory(AppsStore.shared.figures[pid]?.memory ?? 0) },
                 fraction: { _ in
                     let store = AppsStore.shared
                     return Double(store.figures[pid]?.memory ?? 0) / Double(max(1, store.totals.peakMemory))
@@ -138,7 +138,7 @@ struct AppsRunningRow: View {
                 .frame(width: 80, height: 20)
             VStack(alignment: .trailing, spacing: 2) {
                 LiveText(.mono(12, weight: .semibold), align: .trailing, label: "Memory") { _ in
-                    Format.bytes(AppsStore.shared.figures[pid]?.memory ?? 0)
+                    Format.memory(AppsStore.shared.figures[pid]?.memory ?? 0)
                 }
                 LiveText(.mono(10), color: { _ in Theme.muted }, align: .trailing, label: "CPU") { _ in
                     String(format: "%.1f%% CPU", AppsStore.shared.figures[pid]?.cpu ?? 0)
@@ -163,6 +163,7 @@ struct AppsRunningRow: View {
 // MARK: - Launch items
 
 struct AppsLoginItemsScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     @ObservedObject private var store = AppsStore.shared
     @EnvironmentObject private var nav: Navigator
     @State private var selected: Set<String> = []
@@ -181,7 +182,7 @@ struct AppsLoginItemsScreen: View {
             }
         }()
         let chosen = all.filter { selected.contains($0.item.path) }
-        ScreenScaffold("Launch Items", subtitle: "LaunchAgents and LaunchDaemons from PerformanceScanner, matched to installed apps") {
+        ScreenScaffold("Launch Items", subtitle: "Agents and daemons, matched to the apps that own them") {
             RefreshLine(state: store.launchState) { store.loadLaunchItems(force: true) }
         } content: {
             TileGrid {
@@ -221,7 +222,7 @@ struct AppsLoginItemsScreen: View {
                 }
             }
             Card("Background items in System Settings") {
-                Text("Apps registered with SMAppService appear under General › Login Items & Extensions rather than as plist files.")
+                Text("Apps that register with macOS are under General › Login Items & Extensions.")
                     .font(Type.text(12)).foregroundStyle(Theme.muted)
                 HStack {
                     Button("Open Login Items Settings") {
@@ -237,7 +238,7 @@ struct AppsLoginItemsScreen: View {
                 totalCount: shown.count,
                 selectedBytes: 0,
                 actionTitle: "Remove Selected",
-                confirmMessage: "User launch agents move to the Trash and stop loading at next login. System items are offered for administrator removal afterwards.",
+                confirmMessage: "User launch agents \(settings.removal.verbPlural). System items are offered separately afterwards.",
                 busy: busy,
                 onSelectAll: { selected = Set(shown.map(\.item.path)) },
                 onSelectNone: { selected = [] },
@@ -265,7 +266,7 @@ struct AppsUpdatesScreen: View {
         let pending = store.updates.filter { $0.contains("—") }
         let messages = store.updates.filter { !$0.contains("—") }
         let os = ProcessInfo.processInfo.operatingSystemVersion
-        ScreenScaffold("System Updates", subtitle: "Pending updates from softwareupdate -l and installation history") {
+        ScreenScaffold("System Updates", subtitle: "Pending macOS updates and what was installed") {
             RefreshLine(state: store.updatesState) { store.loadUpdates(force: true) }
         } content: {
             TileGrid {
@@ -300,7 +301,7 @@ struct AppsUpdatesScreen: View {
                         AppsCopyBox(title: "Install all", text: "sudo softwareupdate -i -a")
                     }
                     if !pending.isEmpty {
-                        Text("Updates that need a restart are best installed from System Settings, which schedules the restart for you.")
+                        Text("Install updates that need a restart from System Settings.")
                             .font(Type.text(11)).foregroundStyle(Theme.faint)
                     }
                 }

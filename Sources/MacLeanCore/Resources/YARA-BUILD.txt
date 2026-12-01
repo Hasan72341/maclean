@@ -1,3 +1,3 @@
 YARA 4.5.4
-Universal arm64+x86_64 static build
+Apple silicon (arm64) static build for macOS 13.0+
 Macho module enabled; OpenSSL 3.0.16 static; loop nesting limit 32.

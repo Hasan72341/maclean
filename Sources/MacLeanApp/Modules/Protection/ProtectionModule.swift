@@ -23,7 +23,7 @@ enum ProtectionRoute: Hashable {
     case mailTrash
     case mailbox(String)
     case photosDuplicates
-    case photoGroup(String)
+    case photoGroup(PhotoDuplicateGroup.ID)
     case photoLibraries
     case documentVersions
     case documentVersionFile(String)
@@ -32,6 +32,7 @@ enum ProtectionRoute: Hashable {
     case storeItem(String)
     case universalBinaries
     case universalBinaryDetail(String)
+    case translations
 }
 
 enum ProtectionModule {
@@ -64,7 +65,7 @@ enum ProtectionModule {
         case .mailTrash: ProtectionMailTrashScreen()
         case .mailbox(let path): ProtectionMailboxScreen(path: path)
         case .photosDuplicates: ProtectionPhotosScreen()
-        case .photoGroup(let hash): ProtectionPhotoGroupScreen(hash: hash)
+        case .photoGroup(let id): ProtectionPhotoGroupScreen(id: id)
         case .photoLibraries: ProtectionPhotoLibrariesScreen()
         case .documentVersions: ProtectionDocumentsScreen()
         case .documentVersionFile(let path): ProtectionDocumentFileScreen(path: path)
@@ -73,6 +74,7 @@ enum ProtectionModule {
         case .storeItem(let path): ProtectionStoreItemScreen(path: path)
         case .universalBinaries: ProtectionUniversalScreen()
         case .universalBinaryDetail(let path): ProtectionUniversalDetailScreen(path: path)
+        case .translations: ProtectionTranslationsScreen()
         }
     }
 
@@ -108,6 +110,7 @@ enum ProtectionModule {
         case .storeItem(let path): return URL(fileURLWithPath: path).lastPathComponent
         case .universalBinaries: return "Universal Binaries"
         case .universalBinaryDetail(let path): return URL(fileURLWithPath: path).lastPathComponent
+        case .translations: return "Unused Translations"
         }
     }
 }

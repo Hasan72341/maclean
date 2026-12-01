@@ -13,6 +13,7 @@ struct BrewPackage: Codable, Identifiable, Hashable, Sendable {
     let pinned: Bool
     let outdated: Bool
     let latestVersion: String?
+    let bytes: Int64?
 
     var id: String { "\(kind):\(name)" }
     var isCask: Bool { kind == "cask" }

@@ -6,11 +6,10 @@ import SwiftUI
 
 struct ProtectionOverviewScreen: View {
     @ObservedObject private var store = ProtectionStore.shared
-    @ObservedObject private var monitor = ProtectionStore.shared.monitor
     @EnvironmentObject private var nav: Navigator
 
     var body: some View {
-        ScreenScaffold("Protection", subtitle: "Malware scanning, quarantine, realtime monitoring and protected-store deep scan") {
+        ScreenScaffold("Protection", subtitle: "Malware scanning, quarantine, realtime monitoring and protected-store deep scan", liveContent: false) {
             HStack(spacing: 8) {
                 if store.scanState.isLoading {
                     Button("View Running Scan") { nav.push(.protection(.scanRun)) }
@@ -24,34 +23,39 @@ struct ProtectionOverviewScreen: View {
                 }
             }
         } content: {
-            ProtectionOverviewTiles()
-            if let error = scanError {
-                ErrorPanel(message: error) { store.runScan(profileID: store.selectedProfile) }
-            }
-
-            if store.report != nil {
-                Card("Open findings by severity", trailing: Format.count(store.openFindings.count)) {
-                    ProtectionSeverityBar()
+            LazyVStack(alignment: .leading, spacing: 16) {
+                ProtectionOverviewTiles()
+                if let error = scanError {
+                    ErrorPanel(message: error) { store.runScan(profileID: store.selectedProfile) }
                 }
-            }
 
-            if store.history.count > 1 {
-                Card("Threat trend", trailing: "\(store.history.count) scans") {
-                    LiveChart(series: [
-                        .init(values: store.history.reversed().map { Double($0.high) }, color: Theme.danger, label: "High"),
-                        .init(values: store.history.reversed().map { Double($0.medium) }, color: Theme.warning, label: "Medium"),
-                        .init(values: store.history.reversed().map { Double($0.low) }, color: Theme.info, label: "Low", fill: false),
-                    ], capacity: max(2, store.history.count), height: 110)
+                if store.report != nil {
+                    Card("Open findings by severity", trailing: Format.count(store.openFindings.count)) {
+                        ProtectionSeverityBar()
+                    }
                 }
-            }
 
-            ProtectionOverviewLinks()
+                if store.history.count > 1 {
+                    Card("Threat trend", trailing: "\(store.history.count) scans") {
+                        LiveChart(series: [
+                            .init(values: store.history.reversed().map { Double($0.high) }, color: Theme.danger, label: "High"),
+                            .init(values: store.history.reversed().map { Double($0.medium) }, color: Theme.warning, label: "Medium"),
+                            .init(values: store.history.reversed().map { Double($0.low) }, color: Theme.info, label: "Low", fill: false),
+                        ], capacity: max(2, store.history.count), height: 110)
+                    }
+                }
+
+                ProtectionOverviewLinks()
+            }
         }
         .task {
+            // Leave the first frames to navigation. Brief visits can use the
+            // cached overview without starting any of these probes.
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             if store.quarantineState == .idle { await store.loadQuarantine() }
-            if store.rulesState == .idle { await store.loadRules() }
-            if store.corpusState == .idle { await store.loadCorpus() }
-            await store.refreshRealtime()
+            if !Task.isCancelled, store.rulesState == .idle { await store.loadRules() }
+            if !Task.isCancelled, store.corpusState == .idle { await store.loadCorpus() }
+            if !Task.isCancelled { await store.refreshRealtime() }
         }
     }
 
@@ -92,16 +96,21 @@ struct ProtectionProfilesScreen: View {
         ScreenScaffold("Scan Profiles", subtitle: "Six engine configurations, from seconds to exhaustive") {
             TileGrid {
                 StatTile(label: "Profiles", value: "\(ProtectionProfile.all.count)", icon: "slider.horizontal.3")
-                StatTile(label: "Detectors", value: "\(EngineProtection.detectors().count)", detail: "available in the engine", icon: "sensor")
+                StatTile(label: "Detectors", value: store.profileDetails.map { "\($0.detectors.count)" } ?? "—", detail: "available in the engine", icon: "sensor")
                 StatTile(label: "Selected", value: ProtectionProfile.find(store.selectedProfile)?.title ?? "—", icon: "checkmark.circle")
                 StatTile(label: "Last profile", value: store.reportProfile.flatMap { ProtectionProfile.find($0)?.title } ?? "—", icon: "clock")
             }
-            Card("Detector coverage") {
-                ForEach(ProtectionProfile.all) { profile in
-                    let config = profile.configuration(paths: store.folderPaths)
-                    BarRow(label: profile.title, value: Double(config.scanOption.names.count), total: Double(EngineProtection.detectors().count),
-                           valueText: "\(config.scanOption.names.count) detectors · depth \(config.maxEnumerationDepth < 0 ? "∞" : String(config.maxEnumerationDepth))")
+            if let details = store.profileDetails {
+                Card("Detector coverage") {
+                    ForEach(ProtectionProfile.all) { profile in
+                        if let config = details.profiles[profile.id] {
+                            BarRow(label: profile.title, value: Double(config.scanOption.names.count), total: Double(details.detectors.count),
+                                   valueText: "\(config.scanOption.names.count) detectors · depth \(config.maxEnumerationDepth < 0 ? "∞" : String(config.maxEnumerationDepth))")
+                        }
+                    }
                 }
+            } else {
+                ProtectionProfileStatus()
             }
             VStack(spacing: 8) {
                 ForEach(ProtectionProfile.all) { profile in
@@ -111,6 +120,7 @@ struct ProtectionProfilesScreen: View {
                 }
             }
         }
+        .task(id: store.folderPaths) { await store.loadProfiles() }
     }
 }
 
@@ -121,8 +131,6 @@ struct ProtectionProfileDetailScreen: View {
 
     var body: some View {
         if let profile = ProtectionProfile.find(profileID) {
-            let config = profile.configuration(paths: store.folderPaths)
-            let enabled = Set(config.scanOption.names)
             ScreenScaffold(profile.title, subtitle: profile.summary) {
                 Button(store.scanState.isLoading ? "Scan running…" : "Run \(profile.title) Scan") {
                     store.selectedProfile = profile.id
@@ -132,48 +140,68 @@ struct ProtectionProfileDetailScreen: View {
                 .buttonStyle(EditorialButtonStyle(kind: .primary))
                 .disabled(store.scanState.isLoading || (profile.needsPaths && store.folderPaths.isEmpty))
             } content: {
-                TileGrid {
-                    StatTile(label: "Mode", value: config.scanMode.title, detail: "engine mode \(config.scanMode.rawValue)", icon: profile.icon)
-                    StatTile(label: "Detectors", value: "\(enabled.count)", unit: "/ \(EngineProtection.detectors().count)", icon: "sensor")
-                    StatTile(label: "Depth", value: config.maxEnumerationDepth < 0 ? "Unlimited" : "\(config.maxEnumerationDepth)", detail: "folder enumeration", icon: "arrow.down.to.line")
-                    StatTile(label: "Archives", value: config.isArchiveScanEnabled ? "On" : "Off",
-                             detail: "nesting \(config.maxArchiveNestingDepth)", icon: "doc.zipper")
-                    StatTile(label: "Previous runs", value: "\(store.history.filter { $0.profile == profile.id }.count)", icon: "clock.arrow.circlepath")
-                }
                 Card("About") {
                     Text(profile.detail).font(Type.text(12)).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true)
                 }
-                Card("Detectors", trailing: "\(enabled.count) enabled") {
-                    ForEach(EngineProtection.detectors(), id: \.self) { name in
-                        HStack {
-                            Image(systemName: enabled.contains(name) ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(enabled.contains(name) ? Theme.success : Theme.faint)
-                            Text(name.prefix(1).uppercased() + name.dropFirst()).font(Type.text(12)).foregroundStyle(enabled.contains(name) ? Theme.ink : Theme.muted)
-                            Spacer()
+                if let details = store.profileDetails, let config = details.profiles[profile.id] {
+                    let enabled = Set(config.scanOption.names)
+                    TileGrid {
+                        StatTile(label: "Mode", value: config.scanMode.title, detail: "engine mode \(config.scanMode.rawValue)", icon: profile.icon)
+                        StatTile(label: "Detectors", value: "\(enabled.count)", unit: "/ \(details.detectors.count)", icon: "sensor")
+                        StatTile(label: "Depth", value: config.maxEnumerationDepth < 0 ? "Unlimited" : "\(config.maxEnumerationDepth)", detail: "folder enumeration", icon: "arrow.down.to.line")
+                        StatTile(label: "Archives", value: config.isArchiveScanEnabled ? "On" : "Off",
+                                 detail: "nesting \(config.maxArchiveNestingDepth)", icon: "doc.zipper")
+                        StatTile(label: "Previous runs", value: "\(store.history.filter { $0.profile == profile.id }.count)", icon: "clock.arrow.circlepath")
+                    }
+                    Card("Detectors", trailing: "\(enabled.count) enabled") {
+                        ForEach(details.detectors, id: \.self) { name in
+                            HStack {
+                                Image(systemName: enabled.contains(name) ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(enabled.contains(name) ? Theme.success : Theme.faint)
+                                Text(name.prefix(1).uppercased() + name.dropFirst()).font(Type.text(12)).foregroundStyle(enabled.contains(name) ? Theme.ink : Theme.muted)
+                                Spacer()
+                            }
                         }
                     }
-                }
-                Card("Limits") {
-                    KeyValueRow(key: "DMG inspection", value: config.isDMGScanEnabled ? "On" : "Off")
-                    KeyValueRow(key: "PKG inspection", value: config.isPKGScanEnabled ? "On" : "Off")
-                    KeyValueRow(key: "PUA detection", value: config.isPUAScanEnabled ? "On" : "Off")
-                    KeyValueRow(key: "Extended corpus rules", value: config.extendedRulesUsageEnabled ? "On" : "Off")
-                    KeyValueRow(key: "Package depth", value: config.maxPackageEnumerationDepth < 0 ? "Unlimited" : "\(config.maxPackageEnumerationDepth)")
-                    KeyValueRow(key: "Max archive file", value: Format.bytes(config.maxArchiveFileSize))
-                    KeyValueRow(key: "Max archive uncompressed", value: Format.bytes(config.maxArchiveTotalUncompressedSize))
-                    KeyValueRow(key: "Max extracted files", value: Format.count(config.maxArchiveExtractedFilesCount))
-                    KeyValueRow(key: "Max compression ratio", value: String(format: "%.0f×", config.maxArchiveCompressionRatio))
-                    KeyValueRow(key: "Max PKG size", value: Format.bytes(config.maxPKGFileSize))
-                    KeyValueRow(key: "Concurrency", value: "\(config.maxConcurrentOperationCount)")
-                    KeyValueRow(key: "Privileged prompt allowed", value: config.scanMode.canAskPrivilegedAgentAuthorizationOnScan ? "Yes (never requested)" : "No")
+                    Card("Limits") {
+                        KeyValueRow(key: "DMG inspection", value: config.isDMGScanEnabled ? "On" : "Off")
+                        KeyValueRow(key: "PKG inspection", value: config.isPKGScanEnabled ? "On" : "Off")
+                        KeyValueRow(key: "PUA detection", value: config.isPUAScanEnabled ? "On" : "Off")
+                        KeyValueRow(key: "Extended corpus rules", value: config.extendedRulesUsageEnabled ? "On" : "Off")
+                        KeyValueRow(key: "Package depth", value: config.maxPackageEnumerationDepth < 0 ? "Unlimited" : "\(config.maxPackageEnumerationDepth)")
+                        KeyValueRow(key: "Max archive file", value: Format.bytes(config.maxArchiveFileSize))
+                        KeyValueRow(key: "Max archive uncompressed", value: Format.bytes(config.maxArchiveTotalUncompressedSize))
+                        KeyValueRow(key: "Max extracted files", value: Format.count(config.maxArchiveExtractedFilesCount))
+                        KeyValueRow(key: "Max compression ratio", value: String(format: "%.0f×", config.maxArchiveCompressionRatio))
+                        KeyValueRow(key: "Max PKG size", value: Format.bytes(config.maxPKGFileSize))
+                        KeyValueRow(key: "Concurrency", value: "\(config.maxConcurrentOperationCount)")
+                        KeyValueRow(key: "Privileged prompt allowed", value: config.scanMode.canAskPrivilegedAgentAuthorizationOnScan ? "Yes (never requested)" : "No")
+                    }
+                } else {
+                    ProtectionProfileStatus()
                 }
                 ProtectionScanOptionsCard()
                 if profile.needsPaths || !store.folderPaths.isEmpty {
                     ProtectionFolderPickerCard(required: profile.needsPaths)
                 }
             }
+            .task(id: store.folderPaths) { await store.loadProfiles() }
         } else {
             ScreenScaffold("Profile") { EmptyPanel(icon: "questionmark", title: "Unknown profile") }
+        }
+    }
+}
+
+private struct ProtectionProfileStatus: View {
+    @ObservedObject private var store = ProtectionStore.shared
+
+    var body: some View {
+        if let error = store.profileError {
+            ErrorPanel(message: error) { Task { await store.loadProfiles() } }
+        } else if store.profileDetails != nil {
+            EmptyPanel(icon: "slider.horizontal.3", title: "Profile configuration unavailable")
+        } else {
+            LoadingPanel(text: "Loading scan profiles…")
         }
     }
 }
@@ -286,8 +314,10 @@ struct ProtectionScanRunScreen: View {
                         height: 90
                     )
                 }
-                LoadingPanel(text: store.scanState.isLoading ? "Scanning persistence, disk locations and signatures…" : "",
-                             detail: "Detectors: \(profile?.configuration(paths: store.folderPaths).optionsDescription ?? "")")
+                let detectors = profile.flatMap { store.profileDetails?.profiles[$0.id]?.optionsDescription }
+                LoadingPanel(text: "Scanning persistence, disk locations and signatures…",
+                             detail: detectors.map { "Detectors: \($0)" })
+                    .task(id: store.folderPaths) { await store.loadProfiles() }
             } else if case .failed(let message) = store.scanState {
                 ErrorPanel(message: message) { store.runScan(profileID: profile?.id ?? "smart") }
             } else if let report = store.report {
@@ -311,8 +341,8 @@ struct ProtectionScanRunScreen: View {
                 NavRow(icon: "exclamationmark.triangle", title: "Review all findings", value: Format.count(report.findings.count), route: .protection(.findings))
                 if !report.findings.isEmpty {
                     Card("Top findings") {
-                        ForEach(store.findings.prefix(8), id: \.protectionID) { finding in
-                            ProtectionFindingLine(finding: finding)
+                        ForEach(store.findingIndex.all.prefix(8)) { entry in
+                            ProtectionFindingLine(finding: entry.finding)
                         }
                     }
                 } else {
@@ -360,8 +390,8 @@ struct ProtectionFindingsScreen: View {
     @ObservedObject private var store = ProtectionStore.shared
 
     var body: some View {
-        let kinds = Dictionary(grouping: store.openFindings, by: \.kind).map { ($0.key, $0.value.count) }.sorted { $0.1 > $1.1 }
-        ScreenScaffold("Findings", subtitle: store.reportDate.map { "Scan \(Format.date($0))" }) {
+        let kinds = store.findingIndex.byKind.map { ($0.key, $0.value.count) }.sorted { $0.1 > $1.1 }
+        ScreenScaffold("Findings", subtitle: store.reportDate.map { "Scan \(Format.date($0))" }, liveContent: false) {
             RefreshLine(state: store.scanState) { store.runScan(profileID: store.reportProfile ?? store.selectedProfile) }
         } content: {
             TileGrid {
@@ -391,9 +421,10 @@ struct ProtectionFindingsScreen: View {
                         }
                     }
                 }
-                ProtectionFindingSelectList(findings: store.openFindings)
+                ProtectionFindingSelectList(findings: store.openFindings, revision: store.findingRevision)
             }
         }
+        .task(id: store.findingReportRevision) { await store.loadFindingFiles() }
     }
 }
 
@@ -407,25 +438,26 @@ struct ProtectionFindingListScreen: View {
     @ObservedObject private var store = ProtectionStore.shared
 
     var body: some View {
-        let list = store.openFindings.filter {
-            switch filter {
-            case .severity(let s): return $0.severity.rawValue == s
-            case .kind(let k): return $0.kind == k
-            }
+        let list = switch filter {
+        case .severity(let name): Severity(rawValue: name).flatMap { store.findingIndex.bySeverity[$0] } ?? []
+        case .kind(let kind): store.findingIndex.byKind[kind] ?? []
         }
-        ScreenScaffold(title, subtitle: "\(list.count) open findings") {
+        ScreenScaffold(title, subtitle: "\(list.count) open findings", liveContent: false) {
             TileGrid {
                 StatTile(label: "Findings", value: Format.count(list.count), icon: "exclamationmark.triangle")
-                StatTile(label: "Need admin", value: Format.count(list.filter(\.requiresRoot).count), icon: "lock")
-                StatTile(label: "Files present", value: Format.count(list.filter { FileManager.default.fileExists(atPath: $0.path) }.count), icon: "doc")
-                StatTile(label: "Locations", value: Format.count(Set(list.map { ($0.path as NSString).deletingLastPathComponent }).count), icon: "folder")
+                StatTile(label: "Need admin", value: Format.count(list.count { $0.finding.requiresRoot }), icon: "lock")
+                StatTile(label: "Files present", value: store.findingFiles.map { files in
+                    Format.count(list.count { files[$0.finding.path] != nil })
+                } ?? (list.isEmpty ? "0" : "…"), icon: "doc")
+                StatTile(label: "Locations", value: Format.count(Set(list.map { ($0.finding.path as NSString).deletingLastPathComponent }).count), icon: "folder")
             }
             if list.isEmpty {
                 EmptyPanel(icon: "checkmark.shield", title: "Nothing here")
             } else {
-                ProtectionFindingSelectList(findings: list)
+                ProtectionFindingSelectList(findings: list, revision: store.findingRevision)
             }
         }
+        .task(id: store.findingReportRevision) { await store.loadFindingFiles() }
     }
 
     private var title: String {
@@ -438,98 +470,123 @@ struct ProtectionFindingListScreen: View {
 
 /// Searchable, selectable finding list with bulk quarantine.
 struct ProtectionFindingSelectList: View {
-    let findings: [ProtectionFinding]
+    let findings: [ProtectionFindingIndex.Entry]
+    let revision: Int
     @ObservedObject private var store = ProtectionStore.shared
     @EnvironmentObject private var nav: Navigator
     @State private var query = ""
+    @State private var searchResult: (key: SearchKey, entries: [ProtectionFindingIndex.Entry])?
     @State private var selected: Set<String> = []
-    @State private var sizes: [String: Int64] = [:]
     @State private var failures: [(path: String, reason: String)] = []
     @State private var working = false
 
-    private var visible: [ProtectionFinding] {
-        query.isEmpty ? findings : findings.filter {
-            $0.title.localizedCaseInsensitiveContains(query) || $0.path.localizedCaseInsensitiveContains(query) || $0.detail.localizedCaseInsensitiveContains(query)
-        }
-    }
-
-    private func quarantinable(_ f: ProtectionFinding) -> Bool {
-        !f.requiresRoot && sizes[f.protectionID] != nil
+    private struct SearchKey: Equatable {
+        let query: String
+        let revision: Int
     }
 
     var body: some View {
-        let list = visible
-        let candidates = list.filter(quarantinable)
+        let key = SearchKey(query: query.trimmingCharacters(in: .whitespacesAndNewlines), revision: revision)
+        let list = key.query.isEmpty ? findings : (searchResult?.key == key ? searchResult?.entries : nil)
+        let files = store.findingFiles
         VStack(alignment: .leading, spacing: 10) {
             SearchField(text: $query, prompt: "Filter findings")
-            ForEach(ProtectionUI.severities, id: \.self) { severity in
-                let group = list.filter { $0.severity == severity }
-                if !group.isEmpty {
-                    Card(severity.rawValue.capitalized, trailing: "\(group.count)") {
-                        ForEach(group, id: \.protectionID) { finding in
-                            CheckRow(
-                                isOn: Binding(
-                                    get: { selected.contains(finding.protectionID) },
-                                    set: { on in
-                                        guard quarantinable(finding) else { return }
-                                        if on { selected.insert(finding.protectionID) } else { selected.remove(finding.protectionID) }
-                                    }
-                                ),
-                                title: finding.title,
-                                subtitle: Format.abbreviated(finding.path),
-                                value: sizes[finding.protectionID].map { Format.bytes($0) },
-                                badge: finding.requiresRoot ? "ADMIN" : (sizes[finding.protectionID] == nil ? "NO FILE" : finding.kind),
-                                badgeTint: ProtectionUI.tint(finding.severity),
-                                onOpen: { nav.push(.protection(.findingDetail(finding.protectionID))) },
-                                onReveal: sizes[finding.protectionID] == nil ? nil : { EngineActions.reveal(finding.path) }
-                            )
+            FailureList(failures: failures)
+            if let list {
+                let candidates = files.map { files in
+                    list.filter { !$0.finding.requiresRoot && files[$0.finding.path] != nil }
+                } ?? []
+                if !candidates.isEmpty {
+                    let chosen = selected.isEmpty ? [] : candidates.filter { selected.contains($0.id) }
+                    SelectionBar(
+                        selectedCount: chosen.count,
+                        totalCount: candidates.count,
+                        selectedBytes: selectedBytes(chosen, in: files ?? [:]),
+                        actionTitle: "Quarantine Selected",
+                        confirmMessage: "Selected files are moved into MacLean's quarantine folder. You can restore them later.",
+                        busy: working,
+                        onSelectAll: { selected = Set(candidates.map(\.id)) },
+                        onSelectNone: { selected = [] },
+                        action: { quarantine(chosen) }
+                    )
+                }
+                if list.isEmpty, !key.query.isEmpty {
+                    EmptyPanel(icon: "magnifyingglass", title: "No matching findings")
+                }
+                let groups = Dictionary(grouping: list, by: { $0.finding.severity })
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    ForEach(ProtectionUI.severities, id: \.self) { severity in
+                        if let group = groups[severity] {
+                            Section {
+                                ForEach(group) { entry in
+                                    row(entry, file: files?[entry.finding.path], checked: files != nil)
+                                }
+                            } header: {
+                                SectionHeader(title: severity.rawValue.capitalized, detail: Format.count(group.count))
+                            }
                         }
                     }
                 }
-            }
-            FailureList(failures: failures)
-            if !candidates.isEmpty {
-                SelectionBar(
-                    selectedCount: selected.count,
-                    totalCount: candidates.count,
-                    selectedBytes: selected.reduce(Int64(0)) { $0 + (sizes[$1] ?? 0) },
-                    actionTitle: "Quarantine Selected",
-                    confirmMessage: "Selected files are moved into MacLean's quarantine folder. You can restore them later.",
-                    busy: working,
-                    onSelectAll: { selected = Set(candidates.map(\.protectionID)) },
-                    onSelectNone: { selected = [] },
-                    action: quarantineSelected
-                )
+            } else {
+                LoadingPanel(text: "Filtering findings…")
             }
         }
-        .task(id: findings.map(\.protectionID)) { await measure() }
-    }
-
-    private func measure() async {
-        let items = findings.map { ($0.protectionID, $0.path) }
-        sizes = await engine { () -> [String: Int64] in
-            var result: [String: Int64] = [:]
-            for ((id, _), entry) in zip(items, EngineFiles.measure(items.map(\.1))) where entry.exists {
-                result[id] = entry.bytes
-            }
-            return result
-        }
-    }
-
-    private func quarantineSelected() {
-        let chosen = findings.filter { selected.contains($0.protectionID) }
-        working = true
-        Task {
-            var errors: [(path: String, reason: String)] = []
-            for finding in chosen {
-                if let error = await store.quarantinePath(finding.path, reason: "\(finding.severity.label): \(finding.title)", findingID: finding.protectionID) {
-                    errors.append((finding.path, error))
+        .task(id: key) {
+            guard !key.query.isEmpty else { searchResult = nil; return }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            let rows = findings
+            let matches = await engine(priority: .utility) {
+                rows.filter {
+                    let finding = $0.finding
+                    return finding.title.localizedCaseInsensitiveContains(key.query)
+                        || finding.path.localizedCaseInsensitiveContains(key.query)
+                        || finding.detail.localizedCaseInsensitiveContains(key.query)
                 }
             }
-            failures = errors
+            guard !Task.isCancelled else { return }
+            searchResult = (key, matches)
+        }
+    }
+
+    private func row(_ entry: ProtectionFindingIndex.Entry, file: ProtectionFindingFile?, checked: Bool) -> some View {
+        let finding = entry.finding
+        let selectable = !finding.requiresRoot && file != nil
+        return CheckRow(
+            isOn: Binding(
+                get: { selected.contains(entry.id) && selectable },
+                set: { on in
+                    guard !working, selectable else { return }
+                    if on { selected.insert(entry.id) } else { selected.remove(entry.id) }
+                }
+            ),
+            title: finding.title,
+            subtitle: entry.displayPath,
+            value: file?.label,
+            badge: finding.requiresRoot ? "ADMIN" : (checked && file == nil ? "NO FILE" : finding.kind),
+            badgeTint: ProtectionUI.tint(finding.severity),
+            selectable: selectable,
+            tracksHover: false,
+            onOpen: { nav.push(.protection(.findingDetail(entry.id))) },
+            onReveal: file == nil ? nil : { EngineActions.reveal(finding.path) }
+        )
+    }
+
+    private func selectedBytes(_ chosen: [ProtectionFindingIndex.Entry], in files: [String: ProtectionFindingFile]) -> Int64 {
+        var bytes: Int64 = 0
+        for path in Set(chosen.map { $0.finding.path }) {
+            guard let size = files[path]?.bytes else { return 0 }
+            bytes += size
+        }
+        return bytes
+    }
+
+    private func quarantine(_ chosen: [ProtectionFindingIndex.Entry]) {
+        guard !working, !chosen.isEmpty else { return }
+        working = true
+        Task {
+            failures = await store.quarantineFindings(chosen)
             selected = []
             working = false
-            await measure()
         }
     }
 }
@@ -711,7 +768,7 @@ struct ProtectionOverviewLinks: View {
     @ObservedObject private var monitor = ProtectionStore.shared.monitor
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        LazyVStack(alignment: .leading, spacing: 16) {
             SectionHeader(title: "Malware scan")
             VStack(spacing: 8) {
                 NavRow(icon: "slider.horizontal.3", title: "Scan profiles", subtitle: "Fast, Default, Smart, Protected, Folders, Paranoid",

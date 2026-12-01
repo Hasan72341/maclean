@@ -78,7 +78,7 @@ struct AppsDetailScreen: View {
                 let pid = runningApp.pid
                 LiveStatTile(
                     label: "Memory", icon: "memorychip", tint: Theme.info,
-                    value: { _ in Format.bytes(AppsStore.shared.figures[pid]?.memory ?? 0) }, detail: { _ in "pid \(pid)" },
+                    value: { _ in Format.memory(AppsStore.shared.figures[pid]?.memory ?? 0) }, detail: { _ in "pid \(pid)" },
                     history: { _ in AppsStore.shared.pidMemory[pid] ?? [] }
                 )
                 LiveStatTile(
@@ -103,7 +103,7 @@ struct AppsDetailScreen: View {
                 LiveChartView(
                     spec: LiveChartSpec(
                         series: [.init(label: "Memory", color: { _ in Theme.info }, values: { _ in AppsStore.shared.pidMemory[pid] ?? [] })],
-                        format: { Format.bytes(Int64($0)) }
+                        format: { Format.memory(Int64($0)) }
                     ),
                     height: 90
                 )
@@ -157,6 +157,8 @@ struct AppsDetailScreen: View {
                 }
             }
         }
+
+        AppsTranslationsCard(path: app.path, name: app.name, running: runningApp != nil)
 
         Card("Leftovers on disk", trailing: store.plans[path] == nil ? "scanning…" : "\(leftovers.count) · \(Format.bytes(leftoverBytes))") {
             if store.plans[path] == nil {
@@ -216,6 +218,7 @@ struct AppsDetailScreen: View {
 struct AppsAnatomyScreen: View {
     let path: String
     @ObservedObject private var store = AppsStore.shared
+    @EnvironmentObject private var nav: Navigator
 
     var body: some View {
         let info = store.bundleInfos[path]
@@ -256,8 +259,8 @@ struct AppsAnatomyScreen: View {
                         Text(info.localizations.joined(separator: " · "))
                             .font(Type.mono(11)).foregroundStyle(Theme.muted)
                             .textSelection(.enabled)
-                        Text("Language files are part of the signed bundle; removing them breaks the code signature, so MacLean only reports them.")
-                            .font(Type.text(11)).foregroundStyle(Theme.faint)
+                        Button("Remove the ones you don't use…") { nav.push(.protection(.translations)) }
+                            .buttonStyle(EditorialButtonStyle(kind: .inline))
                     }
                 }
                 if !info.entitlementKeys.isEmpty {
@@ -338,5 +341,87 @@ struct AppSystemSettingsCard: View {
 
     private func row(_ pane: SystemPane, _ title: String, _ subtitle: String) -> some View {
         NavRow(icon: pane.icon, title: title, subtitle: "\(subtitle) · System Settings › \(pane.path)", tint: Theme.muted, action: { pane.open() })
+    }
+}
+
+/// This app's unused translations, with the same removal and undo as the
+/// Unused Translations screen.
+struct AppsTranslationsCard: View {
+    let path: String
+    let name: String
+    let running: Bool
+    @ObservedObject private var store = ProtectionStore.shared
+    @ObservedObject private var apps = AppsStore.shared
+    @EnvironmentObject private var nav: Navigator
+    @State private var failures: [(path: String, reason: String)] = []
+
+    var body: some View {
+        let resolved = PathCanon.resolve(path)
+        let slim = AppsSlim.candidate(for: resolved, store, apps)
+        let entry = slim?.translations
+        Group {
+            if let slim, slim.intelBytes > 0 || (entry?.bytes ?? 0) > 0 {
+                Card("Slim this app", trailing: Format.bytes(slim.blocked == nil ? slim.total : slim.intelBytes + (entry?.bytes ?? 0))) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if let blocked = slim.blocked {
+                            Text(blocked).font(Type.text(12)).foregroundStyle(Theme.muted)
+                        }
+                        if slim.intelBytes > 0 {
+                            row(icon: "cpu", title: "\(ProtectionUI.foreignCode) · \(Format.bytes(slim.intelBytes))",
+                                detail: "\(slim.binaries.count) universal binar\(slim.binaries.count == 1 ? "y" : "ies") carry code for \(ProtectionUI.foreignMacs), which this Mac never runs.") {
+                                if slim.blocked == nil {
+                                    ConfirmButton(
+                                        title: "Remove",
+                                        message: "Replaces \(name)'s developer signature: its updater, iCloud and keychain features can stop working. The originals are backed up.",
+                                        kind: .destructive, disabled: running || store.busy
+                                    ) {
+                                        Task { failures = await store.thin(slim.binaries).0.failures }
+                                    }
+                                }
+                            }
+                        }
+                        if let entry, entry.bytes > 0 {
+                            row(icon: "character.bubble", title: "Unused translations · \(Format.bytes(entry.bytes))",
+                                detail: "\(entry.removable.count) language\(entry.removable.count == 1 ? "" : "s") you don't use: "
+                                    + entry.removable.prefix(8).map { Locale.current.localizedString(forIdentifier: $0.language) ?? $0.language }.joined(separator: ", ")
+                                    + (entry.removable.count > 8 ? " and \(entry.removable.count - 8) more" : "")) {
+                                if entry.canRemove && slim.blocked == nil {
+                                    ConfirmButton(
+                                        title: "Remove",
+                                        message: "Moves \(name)'s unused translations to the Trash and replaces its developer signature.\(entry.needsAdmin ? " Asks for Touch ID." : "") Undo is on the Unused Translations page.",
+                                        kind: .destructive, disabled: running || store.busy
+                                    ) {
+                                        Task { failures = await store.removeTranslations([entry]).failures }
+                                    }
+                                } else if let reason = entry.reason, slim.blocked == nil {
+                                    Text(reason).font(Type.text(11)).foregroundStyle(Theme.muted)
+                                }
+                            }
+                        }
+                        HStack {
+                            if running { Text("Quit \(name) first.").font(Type.text(11)).foregroundStyle(Theme.warning) }
+                            Spacer()
+                            Button("Slim other apps") { nav.push(.apps(.slimApps)) }.buttonStyle(EditorialButtonStyle(kind: .inline))
+                        }
+                        FailureList(failures: failures)
+                    }
+                }
+            }
+        }
+        .task {
+            if store.translations == nil && !store.translationsState.isLoading { await store.scanTranslations() }
+        }
+    }
+
+    private func row<Action: View>(icon: String, title: String, detail: String, @ViewBuilder action: () -> Action) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon).foregroundStyle(Theme.muted).frame(width: 18)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(Type.text(12, weight: .semibold)).foregroundStyle(Theme.ink)
+                Text(detail).font(Type.text(11)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            action()
+        }
     }
 }

@@ -4,7 +4,9 @@ import SwiftUI
 // MARK: - Options
 
 struct CleanupOptionsScreen: View {
+    @ObservedObject private var rules = RuleLab.shared
     @ObservedObject private var store = CleanupStore.shared
+    @ObservedObject private var settings = SettingsStore.shared
     @ObservedObject private var trace = ScanTrace.shared
 
     var body: some View {
@@ -15,7 +17,7 @@ struct CleanupOptionsScreen: View {
                 StatTile(label: "Categories", value: "\(store.settings.enabledCategories.count)/\(JunkCategory.allCases.count)")
                 StatTile(label: "Minimum size", value: store.settings.minSizeMB == 0 ? "Any" : Format.megabytes(store.settings.minSizeMB))
                 StatTile(label: "Large file", value: "≥ " + Format.megabytes(store.settings.largeThresholdMB))
-                StatTile(label: "Removal", value: store.settings.permanent ? "Delete" : "Trash", tint: store.settings.permanent ? Theme.danger : Theme.success)
+                StatTile(label: "Removal", value: settings.removal.modeLabel, detail: "Settings → General", tint: settings.permanentDelete ? Theme.danger : Theme.success)
             }
             Card("Categories to scan") {
                 ForEach(JunkCategory.allCases, id: \.self) { category in
@@ -51,17 +53,15 @@ struct CleanupOptionsScreen: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 Text(trace.verbosity.blurb).font(Type.text(11)).foregroundStyle(Theme.muted)
-                Text("Every scan writes its log to ~/Library/Application Support/MacLean/scan-logs (the 20 most recent are kept).").font(Type.text(11)).foregroundStyle(Theme.faint)
+                Text("Logs of the last 20 scans: ~/Library/Application Support/MacLean/scan-logs").font(Type.text(11)).foregroundStyle(Theme.faint)
             }
             Card("Rules") {
                 NavRow(icon: "books.vertical", title: "Edit rules", subtitle: "Turn rules on or off, change risk, auto-select and exclusions, or add your own", value: "\(EngineRules.all.count) active", tint: Theme.info, route: .cleanup(.rulesCatalog))
             }
             Card("Safety") {
                 Toggle("Include caution items in lists and totals", isOn: $store.settings.includeCaution).toggleStyle(EditorialToggleStyle())
-                Text("Caution items are never pre-selected either way; this only controls whether they are shown and selectable.").font(Type.text(11)).foregroundStyle(Theme.muted)
-                Toggle("Delete permanently instead of moving to Trash", isOn: $store.settings.permanent).toggleStyle(EditorialToggleStyle())
-                Text(store.settings.permanent ? "Every clean deletes immediately. Files cannot be recovered." : "Cleaned items go to the Trash and can be put back until the Trash is emptied.")
-                    .font(Type.text(11)).foregroundStyle(store.settings.permanent ? Theme.danger : Theme.muted)
+                Text("Caution items are never pre-selected.").font(Type.text(11)).foregroundStyle(Theme.muted)
+                RemovalModeNote()
             }
         }
     }

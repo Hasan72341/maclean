@@ -247,7 +247,7 @@ final class AppsStore: ObservableObject {
     }
 
     /// Removes leftovers through the engine's ArtifactCleaner (root-scoped,
-    /// identity-checked, Trash by default).
+    /// identity-checked, deleted or moved to the Trash as Settings → General says).
     func cleanLeftovers(_ items: [Artifact], title: String) async -> RemovalSummary {
         let summary = await EngineActions.cleanArtifacts(items)
         let failed = Set(summary.failures.map(\.path))
@@ -594,11 +594,13 @@ final class AppsStore: ObservableObject {
         return summary
     }
 
-    /// Moves root-owned paths to the Trash behind the macOS administrator prompt.
+    /// Removes root-owned paths behind the macOS administrator prompt,
+    /// deleted or moved to the Trash as Settings → General says.
     func adminRemove(_ paths: [String], outcomeKey: String? = nil) async {
         let eligible = paths.filter(AppsAdmin.isEligible)
         guard !eligible.isEmpty else { return }
-        let (ok, output) = await engine { AppsAdmin.moveToTrash(eligible) }
+        let permanent = RemovalPreference.permanent
+        let (ok, output) = await engine { AppsAdmin.remove(eligible, permanent: permanent) }
         lastAdminOutput = output
         var summary = RemovalSummary()
         if ok {

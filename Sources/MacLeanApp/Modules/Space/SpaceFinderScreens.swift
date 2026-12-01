@@ -48,7 +48,7 @@ struct SpaceLargeFilesScreen: View {
                 SpaceFileList(
                     files: files,
                     title: "Files",
-                    activityTitle: "Large & old files moved to Trash",
+                    activityTitle: "Large & old files \(RemovalPreference.wording.doneShort)",
                     badge: { f in SpaceAgeBucket.of(f.modified) == .older ? ("Old", Theme.warning) : nil },
                     detail: { f in "\(Format.abbreviated((f.path as NSString).deletingLastPathComponent)) · modified \(Format.relative(f.modified)) · opened \(Format.relative(f.accessed))" }
                 )
@@ -64,7 +64,7 @@ struct SpaceEmptyFoldersScreen: View {
     @ObservedObject private var store = SpaceStore.shared
 
     var body: some View {
-        ScreenScaffold("Empty Folders", subtitle: "Folders in your home with no content (Finder metadata ignored)") {
+        ScreenScaffold("Empty Folders", subtitle: "Folders in your home folder with nothing in them") {
             if store.emptyState.isLoading {
                 Button("Stop") { store.cancel("empty") }.buttonStyle(EditorialButtonStyle(kind: .secondary))
             }
@@ -84,7 +84,7 @@ struct SpaceEmptyFoldersScreen: View {
                 SpaceFileList(
                     files: store.emptyFolders,
                     title: "Folders",
-                    activityTitle: "Empty folders moved to Trash",
+                    activityTitle: "Empty folders \(RemovalPreference.wording.doneShort)",
                     detail: { f in "\(Format.abbreviated(f.path)) · \(f.note) · created \(Format.relative(f.created))" },
                     showSizes: false
                 )
@@ -135,7 +135,7 @@ struct SpaceArchivesScreen: View {
                 SpaceFileList(
                     files: files,
                     title: ext == "all" ? "All archives" : ".\(ext) files",
-                    activityTitle: "Archives moved to Trash",
+                    activityTitle: "Archives \(RemovalPreference.wording.doneShort)",
                     badge: { f in SpaceKind.installerExtensions.contains(f.ext) ? ("Installer", Theme.info) : nil }
                 )
                 .id(ext)
@@ -194,7 +194,7 @@ struct SpaceFileTypesScreen: View {
                 }
                 NavRow(icon: "textformat", title: "By extension", subtitle: "\(report.extensions.count) extensions", route: .space(.extensions))
             } else if store.typeState == .idle {
-                EmptyPanel(icon: "chart.bar.doc.horizontal", title: "Analyse a folder", message: "Every file below the chosen root is classified by extension. ~/Library and hidden items are skipped.", actionTitle: "Analyse") {
+                EmptyPanel(icon: "chart.bar.doc.horizontal", title: "Analyse a folder", message: "Files are grouped by extension. ~/Library and hidden items are skipped.", actionTitle: "Analyse") {
                     Task { await store.scanTypes() }
                 }
             }
@@ -228,7 +228,7 @@ struct SpaceTypeFilesScreen: View {
                         })
                     }
                 }
-                SpaceFileList(files: files, title: "\(k.title) files", activityTitle: "\(k.title) files moved to Trash")
+                SpaceFileList(files: files, title: "\(k.title) files", activityTitle: "\(k.title) files \(RemovalPreference.wording.doneShort)")
             }
         }
     }
@@ -309,7 +309,7 @@ struct SpaceDownloadsScreen: View {
                 SpaceFileList(
                     files: files,
                     title: "Everything in Downloads",
-                    activityTitle: "Downloads moved to Trash",
+                    activityTitle: "Downloads \(RemovalPreference.wording.doneShort)",
                     preselect: SpaceStore.isStaleInstaller,
                     badge: { f in SpaceStore.isStaleInstaller(f) ? ("Old installer", Theme.warning) : nil },
                     detail: { f in "added \(Format.relative(f.ageReference)) · \(f.isDirectory ? "\(Format.count(f.files)) files" : f.kind.title)" }
@@ -353,7 +353,7 @@ struct SpaceDownloadsBucketScreen: View {
             SpaceFileList(
                 files: files,
                 title: "Items",
-                activityTitle: "\(SpaceDownloadsKey.title(key)) moved to Trash",
+                activityTitle: "\(SpaceDownloadsKey.title(key)) \(RemovalPreference.wording.doneShort)",
                 preselect: key == "installers" ? { _ in true } : SpaceStore.isStaleInstaller,
                 badge: { f in SpaceStore.isStaleInstaller(f) ? ("Old installer", Theme.warning) : nil },
                 detail: { f in "added \(Format.relative(f.ageReference)) · modified \(Format.relative(f.modified))" }

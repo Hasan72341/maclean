@@ -1,9 +1,12 @@
+import Darwin
 import Foundation
 
 public struct UniversalThinResult: Codable, Sendable {
     public var planned: [String] = []
     public var thinned: [String] = []
     public var failed: [DeepCleanFailure] = []
+    /// Apps that cannot run re-signed, left alone on purpose.
+    public var skipped: [DeepCleanFailure] = []
     public var backups: [String] = []
 
     public init() {}
@@ -53,6 +56,7 @@ public enum UniversalThinner {
             )
             let backup = container.appendingPathComponent(binary.lastPathComponent)
             let thin = container.appendingPathComponent("thin-\(binary.lastPathComponent)")
+            var replaced = false
             do {
                 try fileManager.createDirectory(
                     at: container,
@@ -73,12 +77,8 @@ public enum UniversalThinner {
                 guard lipo.status == 0 else {
                     throw ThinnerError("lipo failed: \(lipo.stderr)")
                 }
-                try fileManager.removeItem(at: binary)
-                try fileManager.copyItem(at: thin, to: binary)
-                try fileManager.setAttributes(
-                    [.posixPermissions: mode],
-                    ofItemAtPath: binary.path
-                )
+                try replaceBinary(from: thin, to: binary, mode: mode, fileManager: fileManager)
+                replaced = true
 
                 if resign {
                     let codesign = ProcessRunner.run(
@@ -93,19 +93,31 @@ public enum UniversalThinner {
                 result.thinned.append(path)
                 try? fileManager.removeItem(at: thin)
             } catch {
-                try? fileManager.removeItem(at: binary)
-                try? fileManager.copyItem(at: backup, to: binary)
-                try? fileManager.setAttributes(
-                    [.posixPermissions: mode],
-                    ofItemAtPath: binary.path
-                )
+                var reason = error.localizedDescription
+                if replaced {
+                    do {
+                        try replaceBinary(from: backup, to: binary, mode: mode, fileManager: fileManager)
+                    } catch {
+                        reason += "; could not restore the original: \(error.localizedDescription). Backup kept at \(backup.path)"
+                    }
+                }
                 result.failed.append(DeepCleanFailure(
                     path: path,
-                    reason: error.localizedDescription
+                    reason: reason
                 ))
             }
         }
         return result
+    }
+
+    private static func replaceBinary(from source: URL, to binary: URL, mode: NSNumber, fileManager: FileManager) throws {
+        let staged = binary.deletingLastPathComponent().appendingPathComponent(".maclean-\(UUID().uuidString)")
+        defer { try? fileManager.removeItem(at: staged) }
+        try fileManager.copyItem(at: source, to: staged)
+        try fileManager.setAttributes([.posixPermissions: mode], ofItemAtPath: staged.path)
+        guard Darwin.rename(staged.path, binary.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 
     private static func isSymbolicLink(

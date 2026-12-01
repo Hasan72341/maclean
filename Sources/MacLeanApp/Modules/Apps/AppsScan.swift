@@ -321,7 +321,9 @@ enum AppsAdmin {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    static func commands(for paths: [String]) -> [String] {
+    /// One shell line per eligible path: deleted, or moved into the user's
+    /// Trash, as Settings → General says.
+    static func commands(for paths: [String], permanent: Bool = RemovalPreference.permanent) -> [String] {
         let trash = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash").path
         let stamp = Int(Date().timeIntervalSince1970)
         return paths.filter(isEligible).map { path in
@@ -331,22 +333,23 @@ enum AppsAdmin {
             if path.hasPrefix("/Library/LaunchDaemons/") || path.hasPrefix("/Library/LaunchAgents/") {
                 line += "/bin/launchctl bootout system \(quote(path)) 2>/dev/null; "
             }
-            line += "/bin/mv \(quote(path)) \(quote(dest))"
+            line += permanent ? "/bin/rm -rf -- \(quote(path))" : "/bin/mv \(quote(path)) \(quote(dest))"
             return line
         }
     }
 
-    static func sudoText(for paths: [String]) -> String {
-        commands(for: paths).map { "sudo sh -c \(quote($0))" }.joined(separator: "\n")
+    static func sudoText(for paths: [String], permanent: Bool = RemovalPreference.permanent) -> String {
+        commands(for: paths, permanent: permanent).map { "sudo sh -c \(quote($0))" }.joined(separator: "\n")
     }
 
     /// Runs through the shared administrator grant. Returns (success, output).
-    static func moveToTrash(_ paths: [String]) -> (Bool, String) {
-        let cmds = commands(for: paths)
+    static func remove(_ paths: [String], permanent: Bool = RemovalPreference.permanent) -> (Bool, String) {
+        let cmds = commands(for: paths, permanent: permanent)
         guard !cmds.isEmpty else { return (false, "No eligible system paths.") }
         let shell = cmds.joined(separator: " && ")
         let result = AdminRunner.run(shell, timeout: 300)
         let output = (result.stdout + result.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
-        return (result.status == 0, output.isEmpty ? (result.status == 0 ? "Moved \(cmds.count) item(s) to the Trash." : "osascript exited \(result.status)") : output)
+        let done = permanent ? "Deleted \(cmds.count) item(s) permanently." : "Moved \(cmds.count) item(s) to the Trash."
+        return (result.status == 0, output.isEmpty ? (result.status == 0 ? done : "osascript exited \(result.status)") : output)
     }
 }

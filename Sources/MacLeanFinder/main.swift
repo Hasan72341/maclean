@@ -9,7 +9,10 @@ final class FinderSync: FIFinderSync {
         let controller = FIFinderSyncController.default()
         var directories: Set<URL> = []
         let applications = URL(fileURLWithPath: "/Applications")
-        let userApplications = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Applications")
+        // Sandboxed, NSHomeDirectory() is the extension's container; the real
+        // home comes from the user database.
+        let home = getpwuid(getuid()).flatMap { String(validatingCString: $0.pointee.pw_dir) } ?? NSHomeDirectory()
+        let userApplications = URL(fileURLWithPath: home).appendingPathComponent("Applications")
         for directory in [applications, userApplications] where FileManager.default.fileExists(atPath: directory.path) {
             directories.insert(directory)
         }

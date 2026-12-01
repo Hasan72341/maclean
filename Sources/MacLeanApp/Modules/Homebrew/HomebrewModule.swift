@@ -1,6 +1,7 @@
 import SwiftUI
 
 enum HomebrewRoute: Hashable {
+    case overview
     case installed
     case search
     case outdated
@@ -14,13 +15,9 @@ enum HomebrewRoute: Hashable {
 
 enum HomebrewModule {
     @MainActor @ViewBuilder
-    static func root() -> some View {
-        HomebrewOverviewScreen()
-    }
-
-    @MainActor @ViewBuilder
     static func destination(_ route: HomebrewRoute) -> some View {
         switch route {
+        case .overview: HomebrewOverviewScreen()
         case .installed: HomebrewInstalledScreen()
         case .search: HomebrewSearchScreen()
         case .outdated: HomebrewOutdatedScreen()
@@ -35,6 +32,7 @@ enum HomebrewModule {
 
     static func title(_ route: HomebrewRoute) -> String {
         switch route {
+        case .overview: return "Homebrew"
         case .installed: return "Installed Packages"
         case .search: return "Search Packages"
         case .outdated: return "Outdated Packages"

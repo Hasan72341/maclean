@@ -88,10 +88,14 @@ final class ProcessRunnerTests: XCTestCase {
         let after = try FileManager.default.contentsOfDirectory(atPath: "/dev/fd").count
         XCTAssertLessThan(after, before + 20, "open files before \(before), after \(after)")
 
-        let children = ProcessRunner.run("/bin/ps", ["-axo", "ppid=,stat="]).stdout
-            .split(separator: "\n")
-            .map { $0.split(separator: " ") }
-            .filter { $0.count == 2 && Int32($0[0]) == getpid() && $0[1].hasPrefix("Z") }
-        XCTAssertEqual(children.count, 0, "ended tools not collected")
+        let output = ProcessRunner.run("/bin/ps", ["-axo", "ppid=,stat="]).stdout
+        var zombieChildren = 0
+        for line in output.split(separator: "\n") {
+            let fields = line.split(separator: " ")
+            if fields.count == 2, let parent = Int32(fields[0]), parent == getpid(), fields[1].hasPrefix("Z") {
+                zombieChildren += 1
+            }
+        }
+        XCTAssertEqual(zombieChildren, 0, "ended tools not collected")
     }
 }

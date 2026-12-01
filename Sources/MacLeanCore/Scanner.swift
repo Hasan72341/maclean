@@ -9,6 +9,12 @@ public enum ScanEvent: Sendable {
         case symbolicLink
         case empty
         case belowMinimum(Int64)
+        /// The rule's time budget ran out before this entry was measured.
+        case timeLimit
+        /// Nothing in it could be read, so it is not known to be empty.
+        case unreadable
+        /// Changed more recently than the rule's minimum age.
+        case tooRecent
 
         public var text: String {
             switch self {
@@ -17,6 +23,9 @@ public enum ScanEvent: Sendable {
             case .symbolicLink: return "symbolic link"
             case .empty: return "empty"
             case .belowMinimum: return "below minimum size"
+            case .timeLimit: return "time limit reached"
+            case .unreadable: return "could not be read, so its size is unknown"
+            case .tooRecent: return "changed too recently"
             }
         }
     }

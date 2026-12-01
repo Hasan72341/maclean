@@ -29,6 +29,7 @@ enum LeftoverText {
 // MARK: - All leftovers, grouped by app
 
 struct AppsOrphansScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     @ObservedObject private var store = AppsStore.shared
     @EnvironmentObject private var nav: Navigator
     @State private var query = ""
@@ -73,7 +74,7 @@ struct AppsOrphansScreen: View {
         let all = store.visibleOrphans
         let allItems = shown.flatMap(\.items)
         let chosen = allItems.filter { store.leftoverSelection.contains($0.path) }
-        ScreenScaffold("Leftovers", subtitle: "Files left behind by apps that are no longer installed, grouped by app") {
+        ScreenScaffold("Leftovers", subtitle: "Files left by apps that are no longer installed") {
             HStack(spacing: 8) {
                 Button("Select recommended") { store.selectRecommendedLeftovers() }
                     .buttonStyle(EditorialButtonStyle(kind: .secondary))
@@ -132,7 +133,7 @@ struct AppsOrphansScreen: View {
                 totalCount: allItems.count,
                 selectedBytes: chosen.reduce(0) { $0 + $1.bytes },
                 actionTitle: "Remove Leftovers",
-                confirmMessage: "\(Format.count(chosen.count)) leftover items of \(Set(shown.filter { g in g.items.contains { store.leftoverSelection.contains($0.path) } }.map(\.appID)).count) apps move to the Trash. The engine re-checks every path and file identity first; restore from the Trash if an app needs them.",
+                confirmMessage: "\(Format.count(chosen.count)) leftover items of \(Set(shown.filter { g in g.items.contains { store.leftoverSelection.contains($0.path) } }.map(\.appID)).count) apps \(settings.removal.verbPlural).\(settings.permanentDelete ? " They cannot be recovered." : " Restore them from the Trash if an app needs them.")",
                 busy: busy,
                 onSelectAll: { store.leftoverSelection.formUnion(allItems.map(\.path)) },
                 onSelectNone: { store.leftoverSelection.subtract(allItems.map(\.path)) },
@@ -181,10 +182,7 @@ private struct LeftoverGroupRow: View {
             .help(selected == paths.count ? "Deselect all \(paths.count) items" : "Select all \(paths.count) items")
             Button { nav.push(.apps(.orphanGroup(group.appID))) } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: group.trashedApp != nil ? "trash.circle.fill" : "app.dashed")
-                        .font(.system(size: 22))
-                        .foregroundStyle(group.trashedApp != nil ? Theme.accent : Theme.muted)
-                        .frame(width: 28)
+                    LeftoverIcon(group: group)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
                             Text(group.displayName).font(Type.text(13, weight: .semibold)).foregroundStyle(ignored ? Theme.muted : Theme.ink).lineLimit(1)
@@ -248,8 +246,10 @@ struct LeftoverResultCard: View {
                 AppsAdminPanel(paths: result.summary.failures.map(\.path))
             }
             HStack {
-                Button("Open Trash") { EngineActions.open(EngineActions.home.appendingPathComponent(".Trash").path) }
-                    .buttonStyle(EditorialButtonStyle(kind: .inline))
+                if !result.summary.trashMoves.isEmpty {
+                    Button("Open Trash") { EngineActions.open(EngineActions.home.appendingPathComponent(".Trash").path) }
+                        .buttonStyle(EditorialButtonStyle(kind: .inline))
+                }
                 Button("Cleanup history") { nav.push(.settings(.history)) }
                     .buttonStyle(EditorialButtonStyle(kind: .inline))
             }
@@ -260,6 +260,7 @@ struct LeftoverResultCard: View {
 // MARK: - One app's leftovers
 
 struct AppsOrphanGroupScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     let appID: String
     @ObservedObject private var store = AppsStore.shared
     @EnvironmentObject private var nav: Navigator
@@ -305,7 +306,7 @@ struct AppsOrphanGroupScreen: View {
             ForEach(group.reasons, id: \.self) { reason in
                 Label(reason, systemImage: "info.circle").font(Type.text(12)).foregroundStyle(Theme.ink)
             }
-            Label("No installed app, running app, system app or Launch Services entry owns \(group.appID) or its helper IDs.", systemImage: "checkmark.circle")
+            Label("No installed, running or system app owns \(group.appID).", systemImage: "checkmark.circle")
                 .font(Type.text(12)).foregroundStyle(Theme.muted)
             if let trashed = group.trashedApp {
                 HStack {
@@ -331,7 +332,7 @@ struct AppsOrphanGroupScreen: View {
             totalCount: group.items.count,
             selectedBytes: chosen.reduce(0) { $0 + $1.bytes },
             actionTitle: "Remove Leftovers",
-            confirmMessage: "\(Format.count(chosen.count)) items of \(group.displayName) move to the Trash. Each path is re-validated by the engine first.",
+            confirmMessage: "\(Format.count(chosen.count)) items of \(group.displayName) \(settings.removal.verbPlural).",
             busy: busy,
             onSelectAll: { store.leftoverSelection.formUnion(group.items.map(\.path)) },
             onSelectNone: { store.leftoverSelection.subtract(group.items.map(\.path)) },
@@ -366,6 +367,7 @@ struct AppsOrphanGroupScreen: View {
 // MARK: - One leftover item
 
 struct AppsOrphanDetailScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     let path: String
     @ObservedObject private var store = AppsStore.shared
     @EnvironmentObject private var nav: Navigator
@@ -394,7 +396,7 @@ struct AppsOrphanDetailScreen: View {
                 }
                 HStack {
                     Button("Reveal in Finder") { EngineActions.reveal(path) }.buttonStyle(EditorialButtonStyle(kind: .secondary))
-                    ConfirmButton(title: "Move to Trash", message: "\(Format.abbreviated(path)) (\(Format.bytes(item.bytes))) moves to the Trash after the engine re-checks it.", kind: .destructive) {
+                    ConfirmButton(title: settings.removal.actionTitle, message: "\(Format.abbreviated(path)) (\(Format.bytes(item.bytes))) \(settings.removal.verbSingular).", kind: .destructive) {
                         Task {
                             let summary = await store.cleanLeftovers([item], title: "Remove leftover \((path as NSString).lastPathComponent)")
                             if summary.failures.isEmpty { nav.pop() }
@@ -426,5 +428,43 @@ struct AppsOrphanDetailScreen: View {
             children = await engine { AppsScan.listChildren(path: target) }
             state = .loaded(Date())
         }
+    }
+}
+
+/// The picture for a leftover group. The app itself is gone, so: its icon
+/// when it is still in the Trash, badged; otherwise a tile showing what kind
+/// of data was left (web storage, helper, caches…), tinted by confidence.
+struct LeftoverIcon: View {
+    let group: LeftoverGroup
+    @ObservedObject private var apps = AppsStore.shared
+
+    var body: some View {
+        Group {
+            if let trashed = group.trashedApp, FileManager.default.fileExists(atPath: trashed) {
+                Image(nsImage: apps.icon(trashed))
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 30, height: 30)
+                    .overlay(alignment: .bottomTrailing) {
+                        Image(systemName: "trash.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.paper, Theme.accent)
+                            .offset(x: 3, y: 3)
+                    }
+            } else {
+                let tint = LeftoverText.tint(group.confidence)
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(tint.opacity(0.16))
+                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(tint.opacity(0.35), lineWidth: 1))
+                    .overlay(
+                        Image(systemName: LeftoverText.icon(group.locations.first ?? ""))
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(tint)
+                    )
+                    .frame(width: 28, height: 28)
+            }
+        }
+        .frame(width: 30, height: 30)
+        .accessibilityHidden(true)
     }
 }

@@ -217,8 +217,50 @@ pub fn validate_identity(
     Ok(())
 }
 
+
+/// The account's home folder from the user database.
+fn account_home(uid: libc::uid_t) -> Option<std::path::PathBuf> {
+    let mut record: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buffer = vec![0 as libc::c_char; 4096];
+    let mut found: *mut libc::passwd = std::ptr::null_mut();
+    let read = unsafe { libc::getpwuid_r(uid, &mut record, buffer.as_mut_ptr(), buffer.len(), &mut found) };
+    if read != 0 || found.is_null() || record.pw_dir.is_null() {
+        return None;
+    }
+    let text = unsafe { std::ffi::CStr::from_ptr(record.pw_dir) }.to_string_lossy().into_owned();
+    Some(std::path::PathBuf::from(text))
+}
+
+/// A usable home folder: absolute and a real folder.
+fn usable_home(path: &Path) -> bool {
+    path.is_absolute() && path != Path::new("/") && path.is_dir()
+}
+
+/// Checks HOME before anything reads it. An empty, relative or missing HOME
+/// would make the rule roots, the Trash and the logs relative to the current
+/// folder. Then the account's home from the user database is used instead and
+/// put back in HOME, so every later reader agrees. None when neither is a real
+/// folder: the caller must refuse to run.
+pub fn ensure_home() -> Option<std::path::PathBuf> {
+    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from).filter(|home| usable_home(home)) {
+        return Some(home);
+    }
+    let home = account_home(unsafe { libc::getuid() }).filter(|home| usable_home(home))?;
+    std::env::set_var("HOME", &home);
+    Some(home)
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_bad_home_is_replaced_by_the_account_home() {
+        assert!(!usable_home(Path::new("")));
+        assert!(!usable_home(Path::new("relative/home")));
+        assert!(!usable_home(Path::new("/")));
+        let account = account_home(unsafe { libc::getuid() }).unwrap();
+        assert!(usable_home(&account), "{:?}", account);
+    }
     use super::*;
 
     #[test]

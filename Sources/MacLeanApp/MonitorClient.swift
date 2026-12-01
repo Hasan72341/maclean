@@ -16,6 +16,7 @@ final class MonitorClient: ObservableObject {
     @Published var errorMessage: String?
 
     private var connection: xpc_connection_t?
+    private static let replies = DispatchQueue(label: "com.maclean.monitor-replies", qos: .utility)
 
     init() {
         agentInstalled = FileManager.default.fileExists(atPath: Self.agentPlistURL.path)
@@ -65,7 +66,7 @@ final class MonitorClient: ObservableObject {
         else { return }
         let message = xpc_dictionary_create(nil, nil, 0)
         xpc_dictionary_set_string(message, "request", text)
-        xpc_connection_send_message_with_reply(connection, message, DispatchQueue.main) { reply in
+        xpc_connection_send_message_with_reply(connection, message, Self.replies) { reply in
             completion(Self.answer(from: reply))
         }
     }
@@ -126,9 +127,10 @@ final class MonitorClient: ObservableObject {
 
     func refresh() {
         request(["command": "status"]) { [weak self] answer in
+            let status = answer.ok ? Self.decode(MonitorStatus.self, from: answer.data) : nil
             Task { @MainActor in
                 guard let self else { return }
-                if answer.ok, let status = Self.decode(MonitorStatus.self, from: answer.data) {
+                if let status {
                     self.set(\.status, status)
                     self.set(\.errorMessage, status.error)
                 } else {
@@ -137,12 +139,8 @@ final class MonitorClient: ObservableObject {
             }
         }
         request(["command": "alerts"]) { [weak self] answer in
-            Task { @MainActor in
-                guard let self else { return }
-                if answer.ok, let alerts = Self.decode([MonitorAlert].self, from: answer.data) {
-                    self.set(\.alerts, alerts)
-                }
-            }
+            guard answer.ok, let alerts = Self.decode([MonitorAlert].self, from: answer.data) else { return }
+            Task { @MainActor in self?.set(\.alerts, alerts) }
         }
     }
 

@@ -10,7 +10,8 @@ struct CleanupSettings: Codable, Equatable, Sendable {
     var largeThresholdMB: Int = 500
     var enabled: [String] = JunkCategory.allCases.map(\.rawValue)
     var includeCaution: Bool = true
-    var permanent: Bool = false
+    // Saved settings from before may still hold `permanent`; it is ignored.
+    // How items are removed is Settings → General (RemovalPreference).
 
     static let key = "cleanup.settings.v1"
 
@@ -252,9 +253,9 @@ final class CleanupStore: ObservableObject {
     func selectRecommended() { selection = Set(recommended.map(\.path)) }
 
     var confirmMessage: String {
-        settings.permanent
-            ? "Permanent delete is ON in Scan Options: items are deleted immediately and cannot be recovered. Every path is re-validated by the engine against its rule roots first."
-            : "Items are moved to the Trash (Trash contents are deleted). Every path is re-validated by the engine against its rule roots and file identity first."
+        RemovalPreference.permanent
+            ? "Items are deleted permanently and cannot be recovered."
+            : "Items move to the Trash. Items already in a Trash are deleted permanently."
     }
 
     // MARK: Scanning
@@ -282,9 +283,12 @@ final class CleanupStore: ObservableObject {
         let minBytes = Int64(max(0, settings.minSizeMB)) * 1_048_576
         let threshold = Int64(max(1, settings.largeThresholdMB)) * 1_048_576
         buffer = ScanEventBuffer()
-        let set = Set(categories)
-        trace.begin(rulesTotal: EngineRules.all.filter { set.contains($0.category) }.count, categories: categories, minBytes: minBytes, threshold: threshold)
-        scanTask = Task { await self.runScan(categories, minBytes: minBytes, threshold: threshold) }
+        scanTask = Task {
+            await EngineRules.load()
+            let set = Set(categories)
+            trace.begin(rulesTotal: EngineRules.all.filter { set.contains($0.category) }.count, categories: categories, minBytes: minBytes, threshold: threshold)
+            await runScan(categories, minBytes: minBytes, threshold: threshold)
+        }
     }
 
     func stopScan() {
@@ -372,6 +376,7 @@ final class CleanupStore: ObservableObject {
         let minBytes = Int64(max(0, settings.minSizeMB)) * 1_048_576
         let threshold = Int64(max(1, settings.largeThresholdMB)) * 1_048_576
         buffer = ScanEventBuffer()
+        await EngineRules.load()
         trace.begin(rulesTotal: EngineRules.all.filter { $0.category == category }.count, categories: [category], minBytes: minBytes, threshold: threshold)
         startSampler()
         let report = await scanCategory(category, minBytes: minBytes, threshold: threshold)
@@ -464,7 +469,7 @@ final class CleanupStore: ObservableObject {
         guard !targets.isEmpty, !cleaning else { return }
         cleaning = true
         defer { cleaning = false }
-        let permanent = settings.permanent
+        let permanent = RemovalPreference.permanent
         let summary = await EngineActions.cleanJunk(targets, permanent: permanent)
         let failurePaths = Set(summary.failures.map(\.path))
         let removed = targets.filter { !failurePaths.contains($0.path) }
@@ -599,6 +604,11 @@ final class CleanupStore: ObservableObject {
         rootState = .loading("Measuring protected locations (read-only)")
         // The engine names the folders each rule looks in and says what is
         // there; it then measures the ones it could read, in one call.
+        await EngineRules.load()
+        if let failure = EngineRules.failure {
+            rootState = .failed(failure)
+            return
+        }
         let rules = rootRules.map { ($0.id, $0.title) }
         let roots = (try? await EngineRules.roots(of: rules.map(\.0))) ?? [:]
         let estimates = await engine { () -> [CleanupRootEstimate] in
@@ -626,8 +636,8 @@ final class CleanupStore: ObservableObject {
     func rootCommand(cliPath: String, apply: Bool) -> String {
         var parts = [CleanupText.shellQuote(cliPath), "clean", "--category", rootCategories.map(\.rawValue).joined(separator: ","), "--include-caution"]
         if apply {
-            parts += ["--apply", "--yes"]
-            if settings.permanent { parts.append("--permanent") }
+            // Run as root, the environment does not carry the mode: say it.
+            parts += ["--apply", "--yes", RemovalPreference.flag]
         }
         return parts.joined(separator: " ")
     }
@@ -695,13 +705,13 @@ enum CleanupText {
 
     static func blurb(_ category: JunkCategory) -> String {
         switch category {
-        case .system: return "User caches, logs, saved application state, crash reports, Mail downloads, sandbox container caches and device backups. Caches are rebuilt by apps on demand."
-        case .dev: return "Xcode DerivedData, archives, device support files, simulator caches and package-manager caches (SwiftPM, Homebrew, npm, Gradle, Cargo and more). Build caches regenerate on the next build."
-        case .browser: return "On-disk caches of Chrome, Firefox, Brave, Edge, Safari and Arc. History, cookies and passwords are not touched — those live in Privacy."
-        case .ai: return "Model caches and app caches from local AI tools (Ollama, Hugging Face, PyTorch, Whisper, LM Studio, Cursor, Claude and ChatGPT desktop apps). Downloaded models must be re-downloaded if removed."
-        case .updates: return "Software Update and Sparkle downloads that were left behind after updates were installed."
-        case .trash: return "Items already in your Trash and in the Trash bins of mounted local volumes. Removing these deletes them permanently."
-        case .large: return "Large files in Downloads, Desktop, Documents and Movies. These are never recommended automatically: review each one."
+        case .system: return "Caches, logs, saved app state, crash reports and device backups. Apps rebuild their caches."
+        case .dev: return "Xcode build data, archives, device support and package-manager caches. Build caches come back on the next build."
+        case .browser: return "Caches of Chrome, Firefox, Brave, Edge, Safari and Arc. History, cookies and passwords are in Privacy."
+        case .ai: return "Model and app caches of local AI tools. Removed models have to be downloaded again."
+        case .updates: return "Update downloads left behind after installing."
+        case .trash: return "Your Trash and the Trash of mounted local volumes. Removing these deletes them permanently."
+        case .large: return "Large files in Downloads, Desktop, Documents and Movies. Never selected for you."
         }
     }
 
@@ -709,7 +719,7 @@ enum CleanupText {
         switch ruleID {
         case "xcode-archives": return "Archives hold the dSYMs needed to symbolicate crash reports of shipped builds."
         case "ios-device-support", "watchos-device-support", "tvos-device-support", "visionos-device-support":
-            return "Re-downloaded by Xcode the next time that device and OS version is connected, which can take a while."
+            return "Xcode downloads these again when that device is next connected."
         case "ios-backups": return "These may be the only backup of an iPhone or iPad. Remove only backups of devices you no longer own."
         case "sandbox-autosave": return "Autosaved, possibly unsaved documents of sandboxed apps."
         case "simulator-runtimes": return "Simulator runtimes must be re-downloaded from Xcode Settings › Platforms."
@@ -725,10 +735,12 @@ enum CleanupText {
     static func location(_ rule: JunkRule) -> String {
         switch rule.location {
         case .home(let relative): return "~/" + relative
+        case .homeEach(let relatives): return relatives.map { "~/" + $0 }.joined(separator: ", ")
         case .absolute(let path): return path
         case .volumeTrashes: return "/Volumes/*/.Trashes/<uid>"
         case .containerCaches: return "~/Library/Containers/*/Data/Library/Caches"
         case .containerSubpath(let relative): return "~/Library/Containers/*/" + relative
+        case .tool(let id): return "\(id)'s own cleanup"
         }
     }
 

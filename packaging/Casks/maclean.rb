@@ -7,6 +7,9 @@ cask "maclean" do
   desc "Safe macOS cleaner, app uninstaller and Homebrew manager"
   homepage "https://github.com/hasan72341/maclean"
 
+  depends_on arch: :arm64
+  depends_on macos: :ventura
+
   app "MacLean.app"
 
   uninstall launchctl: "xyz.nyora.maclean.monitor",

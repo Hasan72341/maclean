@@ -10,6 +10,9 @@ import XCTest
 final class EngineSystemTests: XCTestCase {
     private var home: URL!
     private var realHome: String?
+    /// These check what lands in the test home's Trash, so they run in
+    /// "Move to Trash" mode whatever the default is.
+    private var removalMode: RemovalModeOverride?
 
     override func setUpWithError() throws {
         try XCTSkipUnless(RustBackend.isAvailable(), "Rust backend is not built")
@@ -18,9 +21,12 @@ final class EngineSystemTests: XCTestCase {
         realHome = ProcessInfo.processInfo.environment["HOME"]
         // The engine takes the home folder from this.
         setenv("HOME", home.path, 1)
+        removalMode = RemovalModeOverride(RemovalPreference.trashValue)
     }
 
     override func tearDown() {
+        removalMode?.restore()
+        removalMode = nil
         if let realHome { setenv("HOME", realHome, 1) }
         if let home { try? FileManager.default.removeItem(at: home) }
     }
@@ -55,31 +61,18 @@ final class EngineSystemTests: XCTestCase {
 
     // MARK: Waiting for the engine
 
-    /// Screens read the rule book while they draw, on the main thread, from a
-    /// copy kept behind a lock. A wait that kept the main run loop turning let
-    /// a redraw start inside the wait and ask for the same copy: the thread
-    /// then waited for a lock it held itself, and the app stopped for good.
+    /// The blocking worker must not reenter the main run loop while waiting.
     func testWaitingForTheEngineDoesNotLetTheMainRunLoopTurn() throws {
         XCTAssertTrue(Thread.isMainThread)
-        var turned = 0
-        // Work waiting on the main run loop, as a redraw is.
-        func queue() { CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { turned += 1 } }
+        var turned = false
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { turned = true }
 
-        queue()
         let book = try RustBackend.blocking(["rules", "--json", "--detail"])
         XCTAssertFalse(book.isEmpty)
-        XCTAssertEqual(turned, 0, "the run loop turned while the engine was waited for")
+        XCTAssertFalse(turned, "the run loop turned while the engine was waited for")
 
-        // The same through the copy the screens read, twice over.
-        EngineRules.reload()
-        queue()
-        XCTAssertFalse(EngineRules.all.isEmpty)
-        XCTAssertFalse(EngineProtection.detectors().isEmpty)
-        XCTAssertEqual(turned, 0)
-
-        // What waited runs once the call is over.
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-        XCTAssertEqual(turned, 2)
+        XCTAssertTrue(turned)
     }
 
     private final class Count: @unchecked Sendable {
@@ -284,6 +277,17 @@ final class EngineSystemTests: XCTestCase {
     }
 
     // MARK: Startup items
+
+    func testInDeleteModeAPickedLaunchAgentIsDeletedNotTrashed() async throws {
+        removalMode?.restore()
+        removalMode = RemovalModeOverride(nil)
+        let agent = try write("Library/LaunchAgents/com.example.gone.plist", bytes: 400)
+
+        let summary = try await RustBackend.removeStartupItems([agent.path])
+        XCTAssertEqual(summary.removed, 1, "\(summary.failures)")
+        XCTAssertFalse(exists("Library/LaunchAgents/com.example.gone.plist"))
+        XCTAssertFalse(exists(".Trash/com.example.gone.plist"), "deleted, not moved to the Trash")
+    }
 
     func testAPickedLaunchAgentGoesToTheTrashAndAMissingOneIsReported() async throws {
         let agent = try write("Library/LaunchAgents/com.example.agent.plist", bytes: 400)

@@ -1,5 +1,5 @@
 //! `maclean pkg` — list, inspect and forget installer receipts.
-use super::{print_json, CliError, ParsedArgs};
+use super::{human_bytes, print_json, CliError, ParsedArgs};
 use maclean_core::pkg;
 use serde::Serialize;
 
@@ -24,6 +24,7 @@ struct PkgListPayload {
 struct PkgFilesPayload {
     id: String,
     files: Vec<String>,
+    bytes: u64,
 }
 
 pub fn run(args: &ParsedArgs) -> Result<i32, CliError> {
@@ -38,16 +39,17 @@ pub fn run(args: &ParsedArgs) -> Result<i32, CliError> {
     }
 
     if let Some(id) = args.last_value("--files") {
-        let files = pkg::files(id).map_err(|error| CliError::new(error, 1))?;
+        let result = pkg::files(id).map_err(|error| CliError::new(error, 1))?;
         if json {
             print_json(&PkgFilesPayload {
                 id: id.to_string(),
-                files,
+                files: result.files,
+                bytes: result.bytes,
             })?;
             return Ok(0);
         }
-        println!("{} file(s)", files.len());
-        for file in &files {
+        println!("{} · {}", crate::tui::amount(result.files.len(), "file"), human_bytes(result.bytes as i64));
+        for file in &result.files {
             println!("  {file}");
         }
         return Ok(0);
@@ -70,7 +72,7 @@ pub fn run(args: &ParsedArgs) -> Result<i32, CliError> {
         print_json(&PkgListPayload { receipts })?;
         return Ok(0);
     }
-    println!("{} package receipt(s)", receipts.len());
+    println!("{}", crate::tui::amount(receipts.len(), "package receipt"));
     for receipt in &receipts {
         println!(
             "  {:<60} {}",

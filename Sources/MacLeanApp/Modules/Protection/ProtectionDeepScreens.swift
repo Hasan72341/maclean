@@ -28,7 +28,7 @@ struct ProtectionDeepScanScreen: View {
             }
             Toggle("Include visually similar photos (slower)", isOn: $store.photosSimilar).font(Type.text(12))
             if store.deepState.isLoading {
-                LoadingPanel(text: "Deep scan in progress…", detail: "Hashing Photos originals, reading Mail mailboxes, document revisions and app binaries.")
+                LoadingPanel(text: "Deep scan in progress…")
             } else if store.deepState == .idle && store.mail == nil {
                 EmptyPanel(icon: "scope", title: "Run a deep scan", message: "Measures Mail Trash, Photos duplicates, document versions, deleted-user installers, system caches and universal binaries.",
                            actionTitle: "Start Deep Scan") { Task { await store.runDeepScan() } }
@@ -52,6 +52,8 @@ struct ProtectionDeepScanScreen: View {
                 NavRow(icon: "person.crop.circle.badge.xmark", title: "Deleted users", subtitle: "/Users/DeletedUsers disk images", value: Format.bytes(deletedBytes), route: .protection(.deletedUsers))
                 NavRow(icon: "internaldrive", title: "System caches & logs", subtitle: "/Library/Caches, /var/log, diagnostics", value: Format.bytes(cacheBytes), route: .protection(.systemCaches))
                 NavRow(icon: "cpu", title: "Universal binaries", subtitle: "Unused architecture slices in apps", value: Format.bytes(thinBytes), route: .protection(.universalBinaries))
+                NavRow(icon: "character.bubble", title: "Unused translations", subtitle: "Languages apps ship that you never read",
+                       value: store.translations.map { Format.bytes($0.bytes + $0.adminBytes) }, route: .protection(.translations))
             }
             if let errors = store.stores?.errors, !errors.isEmpty {
                 Card("Scanner notes", trailing: "\(errors.count)") {
@@ -66,6 +68,7 @@ struct ProtectionDeepScanScreen: View {
 // MARK: - Mail Trash
 
 struct ProtectionMailTrashScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     @ObservedObject private var store = ProtectionStore.shared
     @EnvironmentObject private var nav: Navigator
     @State private var selected: Set<String> = []
@@ -117,8 +120,8 @@ struct ProtectionMailTrashScreen: View {
                 SelectionBar(
                     selectedCount: selected.count, totalCount: all.count,
                     selectedBytes: all.filter { selected.contains($0.path) }.reduce(0) { $0 + $1.bytes },
-                    actionTitle: "Move Messages to Trash",
-                    confirmMessage: "Message files in the selected Trash mailboxes move to the Finder Trash. Mail may rebuild its index on next launch.",
+                    actionTitle: settings.permanentDelete ? "Delete Messages" : "Move Messages to Trash",
+                    confirmMessage: "Message files in the selected Trash mailboxes \(settings.permanentDelete ? "are deleted permanently" : "move to the Finder Trash"). Mail may rebuild its index on next launch.",
                     busy: store.busy,
                     onSelectAll: { selected = Set(all.map(\.path)) },
                     onSelectNone: { selected = [] }
@@ -136,6 +139,7 @@ struct ProtectionMailTrashScreen: View {
 }
 
 struct ProtectionMailboxScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     let path: String
     @ObservedObject private var store = ProtectionStore.shared
     @State private var failures: [(path: String, reason: String)] = []
@@ -157,8 +161,10 @@ struct ProtectionMailboxScreen: View {
                     KeyValueRow(key: "Path", value: box.path, mono: true)
                 }
                 FailureList(failures: failures)
-                ConfirmButton(title: "Move \(Format.count(box.messageCount)) Messages to Trash",
-                              message: "Move this mailbox's message files (\(Format.bytes(box.bytes))) to the Finder Trash? Quit Mail first.",
+                ConfirmButton(title: settings.permanentDelete ? "Delete \(Format.count(box.messageCount)) Messages" : "Move \(Format.count(box.messageCount)) Messages to Trash",
+                              message: settings.permanentDelete
+                                ? "Delete this mailbox's message files (\(Format.bytes(box.bytes))) permanently? Quit Mail first."
+                                : "Move this mailbox's message files (\(Format.bytes(box.bytes))) to the Finder Trash? Quit Mail first.",
                               kind: .destructive, disabled: store.busy) {
                     Task { failures = await store.cleanMail([box]).failures }
                 }
@@ -172,32 +178,50 @@ struct ProtectionMailboxScreen: View {
 // MARK: - Photos
 
 struct ProtectionPhotosScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     @ObservedObject private var store = ProtectionStore.shared
     @EnvironmentObject private var nav: Navigator
-    @State private var selected: Set<String> = []
     @State private var failures: [(path: String, reason: String)] = []
 
     var body: some View {
         let report = store.photos
-        let groups = (report?.exactGroups ?? []).sorted { $0.size * Int64($0.paths.count - 1) > $1.size * Int64($1.paths.count - 1) }
+        let groups = store.photoGroups
         let photosOpen = ProtectionUI.isRunning("com.apple.Photos")
-        ScreenScaffold("Photos Duplicates", subtitle: "Byte-identical originals inside your Photos libraries") {
+        let busy = store.busy || store.photosState.isLoading
+        ScreenScaffold("Photos Duplicates", subtitle: "Identical originals inside your Photos libraries") {
             RefreshLine(state: store.photosState) { Task { await store.scanPhotos() } }
+                .disabled(store.busy)
         } content: {
+            if !groups.isEmpty {
+                let chosen = store.selectedPhotoGroups
+                SelectionBar(
+                    selectedCount: chosen.count, totalCount: groups.count,
+                    selectedBytes: chosen.reduce(0) { $0 + $1.group.wastedBytes },
+                    actionTitle: settings.permanentDelete ? "Delete Duplicates" : "Move Duplicates to Trash",
+                    confirmMessage: "One copy in each selected group is kept. The extra copies \(settings.permanentDelete ? "are deleted permanently" : "move to the Finder Trash"). Removing originals outside Photos can break the library. Quit Photos first and keep a backup.",
+                    busy: busy,
+                    onSelectAll: store.selectAllPhotoGroups,
+                    onSelectNone: { store.photoSelection = [] }
+                ) {
+                    guard !store.busy, !store.photosState.isLoading else { return }
+                    let groupsToClean = store.selectedPhotoGroups.map(\.group)
+                    guard !groupsToClean.isEmpty else { return }
+                    Task { failures = await store.cleanPhotos(groupsToClean).failures }
+                }
+            }
+            FailureList(failures: failures)
             TileGrid {
                 StatTile(label: "Reclaimable", value: Format.bytes(report?.wastedBytes ?? 0), tint: Theme.accent, icon: "photo.on.rectangle")
                 StatTile(label: "Exact groups", value: Format.count(groups.count), icon: "square.on.square")
-                StatTile(label: "Duplicate files", value: Format.count(groups.reduce(0) { $0 + $1.paths.count - 1 }), icon: "doc.on.doc")
+                StatTile(label: "Duplicate files", value: Format.count(groups.reduce(0) { $0 + $1.group.paths.count - 1 }), icon: "doc.on.doc")
                 StatTile(label: "Libraries", value: Format.count(report?.libraries.count ?? 0),
                          detail: "\(Format.count(report?.libraries.reduce(0) { $0 + $1.originalFiles } ?? 0)) originals", icon: "photo.stack")
                 StatTile(label: "Similar groups", value: Format.count(report?.similarGroups.count ?? 0), detail: Format.bytes(report?.similarBytes ?? 0), icon: "eye")
                 StatTile(label: "Photos app", value: photosOpen ? "Running" : "Closed", tint: photosOpen ? Theme.warning : Theme.success, icon: "app")
             }
             Toggle("Also find visually similar photos (report only)", isOn: $store.photosSimilar).font(Type.text(12))
-            Card("Before removing") {
-                Text("Removing originals outside Photos leaves database entries pointing at missing files. Keep a backup; Photos may need a library repair (hold Option + Command while opening Photos). The first file of each group, sorted by path, is kept.")
-                    .font(Type.text(12)).foregroundStyle(Theme.warning).fixedSize(horizontal: false, vertical: true)
-            }
+            DangerNote(text: "Removing originals outside Photos can break the library",
+                       detail: "Keep a backup. The first file of each group is kept.")
             if let error = report?.error { ErrorPanel(message: error) }
             NavRow(icon: "photo.stack", title: "Libraries", value: Format.count(report?.libraries.count ?? 0), route: .protection(.photoLibraries))
             if store.photosState.isLoading && report == nil {
@@ -206,32 +230,20 @@ struct ProtectionPhotosScreen: View {
                 EmptyPanel(icon: "checkmark.circle", title: report == nil ? "Not scanned" : "No exact duplicates")
             } else {
                 Card("Duplicate groups", trailing: "\(groups.count)") {
-                    ForEach(groups, id: \.hash) { group in
-                        CheckRow(
-                            isOn: Binding(get: { selected.contains(group.hash) }, set: { on in if on { selected.insert(group.hash) } else { selected.remove(group.hash) } }),
-                            title: URL(fileURLWithPath: group.paths.sorted().first ?? "").lastPathComponent,
-                            subtitle: "\(group.paths.count) copies · \(Format.bytes(group.size)) each",
-                            value: Format.bytes(group.size * Int64(group.paths.count - 1)),
-                            onOpen: { nav.push(.protection(.photoGroup(group.hash))) },
-                            onReveal: { EngineActions.reveal(group.paths.sorted().first ?? "") }
-                        )
+                    LazyVStack(spacing: 8) {
+                        ForEach(groups) { entry in
+                            let group = entry.group
+                            CheckRow(
+                                isOn: selection(for: entry.id),
+                                title: (entry.id.keptPath as NSString).lastPathComponent,
+                                subtitle: "\(group.paths.count) copies · \(Format.bytes(group.size)) each",
+                                value: Format.bytes(group.wastedBytes),
+                                onOpen: { nav.push(.protection(.photoGroup(entry.id))) },
+                                onReveal: { EngineActions.reveal(entry.id.keptPath) }
+                            )
+                        }
                     }
-                }
-                FailureList(failures: failures)
-                SelectionBar(
-                    selectedCount: selected.count, totalCount: groups.count,
-                    selectedBytes: groups.filter { selected.contains($0.hash) }.reduce(0) { $0 + $1.size * Int64($1.paths.count - 1) },
-                    actionTitle: "Move Duplicates to Trash",
-                    confirmMessage: "Extra copies in the selected groups move to the Finder Trash. Quit Photos first and keep a backup of the library.",
-                    busy: store.busy,
-                    onSelectAll: { selected = Set(groups.map(\.hash)) },
-                    onSelectNone: { selected = [] }
-                ) {
-                    let chosen = groups.filter { selected.contains($0.hash) }
-                    Task {
-                        failures = await store.cleanPhotos(chosen).failures
-                        selected = []
-                    }
+                    .disabled(busy)
                 }
             }
             if let similar = report?.similarGroups, !similar.isEmpty {
@@ -249,16 +261,26 @@ struct ProtectionPhotosScreen: View {
         }
         .task { if report == nil && !store.photosState.isLoading { await store.scanPhotos() } }
     }
+
+    private func selection(for id: PhotoDuplicateGroup.ID) -> Binding<Bool> {
+        Binding(
+            get: { store.photoSelection.contains(id) },
+            set: { on in
+                if on { store.photoSelection.insert(id) } else { store.photoSelection.remove(id) }
+            }
+        )
+    }
 }
 
 struct ProtectionPhotoGroupScreen: View {
-    let hash: String
+    @ObservedObject private var settings = SettingsStore.shared
+    let id: PhotoDuplicateGroup.ID
     @ObservedObject private var store = ProtectionStore.shared
     @State private var failures: [(path: String, reason: String)] = []
 
     var body: some View {
-        if let group = store.photos?.exactGroups.first(where: { $0.hash == hash }) {
-            let ordered = group.paths.sorted()
+        if let group = store.photoGroups.first(where: { $0.id == id })?.group {
+            let ordered = group.paths.sorted(by: PhotoDuplicateGroup.pathPrecedes)
             ScreenScaffold("Duplicate Group", subtitle: "\(ordered.count) identical files") {
                 Button("Open First") { EngineActions.open(ordered.first ?? "") }.buttonStyle(EditorialButtonStyle(kind: .secondary))
             } content: {
@@ -279,7 +301,10 @@ struct ProtectionPhotoGroupScreen: View {
                     KeyValueRow(key: "SHA hash", value: group.hash, mono: true)
                 }
                 FailureList(failures: failures)
-                ConfirmButton(title: "Move \(ordered.count - 1) Copies to Trash", message: "Keep the first file and move the other copies to the Finder Trash? Quit Photos first.",
+                ConfirmButton(title: settings.permanentDelete ? "Delete \(ordered.count - 1) Copies" : "Move \(ordered.count - 1) Copies to Trash",
+                              message: settings.permanentDelete
+                                ? "Keep the first file and delete the other copies permanently? Quit Photos first."
+                                : "Keep the first file and move the other copies to the Finder Trash? Quit Photos first.",
                               kind: .destructive, disabled: store.busy) {
                     Task { failures = await store.cleanPhotos([group]).failures }
                 }
@@ -348,7 +373,7 @@ struct ProtectionDocumentsScreen: View {
                 StatTile(label: "Versions", value: Format.count(all.reduce(0) { $0 + $1.versions.count }), icon: "clock.arrow.circlepath")
                 StatTile(label: "Cleanable docs", value: Format.count(cleanable.count), icon: "checkmark.circle")
             }
-            Text("Versions saved within 4 hours of a neighbouring version are marked redundant; the oldest and newest are always kept. Removal is permanent.")
+            Text("Versions saved within 4 hours of another are redundant. The oldest and newest are kept. Removal is permanent.")
                 .font(Type.text(11)).foregroundStyle(Theme.muted)
             if let error = report?.error { ErrorPanel(message: error) }
             if store.documentsState.isLoading && report == nil {
@@ -383,7 +408,7 @@ struct ProtectionDocumentsScreen: View {
                     selectedCount: selected.count, totalCount: cleanable.count,
                     selectedBytes: all.filter { selected.contains($0.path) }.reduce(0) { $0 + redundant($1) },
                     actionTitle: "Remove Redundant Versions",
-                    confirmMessage: "Redundant versions are removed permanently through NSFileVersion. Current documents are not touched.",
+                    confirmMessage: "Redundant versions are removed permanently. Current documents are not touched.",
                     busy: store.busy,
                     onSelectAll: { selected = Set(cleanable.map(\.path)) },
                     onSelectNone: { selected = [] }
@@ -497,7 +522,7 @@ struct ProtectionStoreListScreen: View {
                     }
                 }
                 Card("Clean with administrator rights") {
-                    Text("These locations are owned by the system. MacLean runs its engine as root through the shared macOS administrator grant (asked once per session); items are deleted permanently after path and file-identity checks.")
+                    Text("Items here are deleted permanently. Needs your administrator password.")
                         .font(Type.text(12)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Text(command).font(Type.mono(11)).textSelection(.enabled).lineLimit(2)
@@ -555,7 +580,7 @@ struct ProtectionStoreItemScreen: View {
                     KeyValueRow(key: "Device", value: item.device.map { String($0) } ?? "—", mono: true)
                     KeyValueRow(key: "Inode", value: item.inode.map { String($0) } ?? "—", mono: true)
                 }
-                Text("Cleanup runs per store from the Deleted Users and System Caches screens, where the engine re-checks each item's device and inode before deleting.")
+                Text("Clean it from the Deleted Users or System Caches screen.")
                     .font(Type.text(11)).foregroundStyle(Theme.muted)
             }
         } else {
@@ -601,10 +626,8 @@ struct ProtectionUniversalScreen: View {
                 StatTile(label: "This Mac", value: arch, icon: "desktopcomputer")
                 StatTile(label: "Thinnable", value: Format.count(thinnable.count), detail: "contain \(arch)", icon: "scissors")
             }
-            Card("Read before thinning") {
-                Text("Thinning removes other architecture slices with lipo and ad-hoc re-signs the app. This breaks the developer signature: auto-updaters, notarization checks, iCloud, keychain access and App Store updates can stop working, and the app cannot run under Rosetta or on another Mac. Originals are backed up to ~/Library/Application Support/MacLean/UniversalBackups.")
-                    .font(Type.text(12)).foregroundStyle(Theme.danger).fixedSize(horizontal: false, vertical: true)
-            }
+            DangerNote(text: "Thinning replaces the developer's signature",
+                       detail: "Updates, iCloud and keychain can stop working, and the app runs only on Macs like this one. Originals are backed up.")
             if store.storesState.isLoading && store.stores == nil {
                 LoadingPanel(text: "Inspecting app binaries…")
             } else if all.isEmpty {
@@ -644,7 +667,7 @@ struct ProtectionUniversalScreen: View {
                     selectedCount: selected.count, totalCount: thinnable.count,
                     selectedBytes: all.filter { selected.contains($0.path) }.reduce(0) { $0 + $1.estimatedSavings },
                     actionTitle: "Thin to \(arch)",
-                    confirmMessage: "This rewrites app binaries and replaces their code signatures with an ad-hoc signature. Signed updates and some app features may break. Backups are kept.",
+                    confirmMessage: "Replaces the apps' developer signatures: updates and some features may break. Backups are kept.",
                     busy: store.busy,
                     onSelectAll: { selected = Set(thinnable.map(\.path)) },
                     onSelectNone: { selected = [] }
@@ -704,11 +727,11 @@ struct ProtectionUniversalDetailScreen: View {
                     KeyValueRow(key: "Backups", value: "~/Library/Application Support/MacLean/UniversalBackups", mono: true)
                 }
                 Card("Thin this app") {
-                    Text("Warning: the app's developer signature is replaced with an ad-hoc signature. Auto-updates, App Store updates, iCloud and keychain features may stop working, and Rosetta/other Macs can no longer run it. Reinstall the app to undo, or restore the backup.")
-                        .font(Type.text(12)).foregroundStyle(Theme.danger).fixedSize(horizontal: false, vertical: true)
+                    DangerNote(text: "Thinning replaces the developer's signature",
+                               detail: "Updates, iCloud and keychain can stop working. To undo, reinstall the app or restore the backup.")
                     HStack(spacing: 10) {
                         ConfirmButton(title: "Thin to \(arch)",
-                                      message: "Rewrite \(item.name) to \(arch) only and ad-hoc re-sign \(appPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "the app")? Quit the app first. Signed updates may break.",
+                                      message: "Thin \(item.name) to \(arch) and replace the signature of \(appPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "the app")? Quit the app first. Signed updates may break.",
                                       kind: .destructive, disabled: !canThin || store.busy) {
                             Task {
                                 let outcome = await store.thin([item])
@@ -743,6 +766,141 @@ struct ProtectionUniversalDetailScreen: View {
             }
         } else {
             ScreenScaffold("Universal Binary") { EmptyPanel(icon: "cpu", title: "Binary no longer listed") }
+        }
+    }
+}
+
+// MARK: - Unused translations
+
+struct ProtectionTranslationsScreen: View {
+    @ObservedObject private var store = ProtectionStore.shared
+    @EnvironmentObject private var nav: Navigator
+    @State private var query = ""
+    @State private var selected: Set<String> = []
+    @State private var failures: [(path: String, reason: String)] = []
+    @State private var expanded: Set<String> = []
+
+    var body: some View {
+        let report = store.translations
+        let all = report?.apps ?? []
+        let removable = all.filter(\.canRemove)
+        let list = query.isEmpty ? all : all.filter {
+            $0.name.localizedCaseInsensitiveContains(query) || $0.removable.contains { $0.language.localizedCaseInsensitiveContains(query) }
+        }
+        return ScreenScaffold("Unused Translations", subtitle: "Languages apps ship that you never read") {
+            RefreshLine(state: store.translationsState) { Task { await store.scanTranslations() } }
+        } content: {
+            TileGrid {
+                StatTile(label: "Can free", value: report.map { Format.bytes($0.bytes + $0.adminBytes) } ?? "—", tint: Theme.accent, icon: "character.bubble")
+                StatTile(label: "Apps", value: Format.count(removable.count), detail: "\(all.count - removable.count) left alone", icon: "app.badge")
+                StatTile(label: "Needs admin", value: report.map { Format.bytes($0.adminBytes) } ?? "—", detail: "Touch ID once", icon: "lock")
+                StatTile(label: "Keeping", value: report?.languages.joined(separator: ", ").uppercased() ?? "—", detail: "your languages, Base and each app's own", icon: "checkmark.circle")
+            }
+            DangerNote(text: "Removing translations replaces the developer's signature",
+                       detail: "An app's own updater may then refuse to update it. Undo puts the translations back.")
+            if let last = store.lastTranslationRemoval {
+                Card("Removed this session", trailing: last.bytes > 0 ? Format.bytes(last.bytes) : nil) {
+                    HStack(spacing: 10) {
+                        Text("\(last.moves.count) folder\(last.moves.count == 1 ? "" : "s") from \(last.resigned.count) app\(last.resigned.count == 1 ? "" : "s") \(last.moves.count == 1 ? "is" : "are") in the Trash. Undo puts all of them back.")
+                            .font(Type.text(12)).foregroundStyle(Theme.muted)
+                        Spacer()
+                        Button("Undo") {
+                            Task { failures = await store.undoTranslations().failures }
+                        }
+                        .buttonStyle(EditorialButtonStyle(kind: .secondary))
+                        .disabled(store.busy)
+                    }
+                }
+            }
+            if store.translationsState.isLoading && report == nil {
+                LoadingPanel(text: "Reading app translations…")
+            } else if case .failed(let message) = store.translationsState, report == nil {
+                let issue = HomebrewIssue.from(message, brew: false)
+                ErrorPanel(message: issue.message, solution: issue.solution, details: issue.details) {
+                    Task { await store.scanTranslations() }
+                }
+            } else if all.isEmpty {
+                EmptyPanel(icon: "checkmark.circle", title: report == nil ? "Not scanned" : "Nothing to remove",
+                           message: report == nil ? nil : "No app ships at least 256 KB of translations for languages you don't use.")
+            } else {
+                SearchField(text: $query, prompt: "Filter apps or languages")
+                Card("Apps", trailing: "\(list.count)") {
+                    ForEach(list) { app in
+                        CheckRow(
+                            isOn: Binding(
+                                get: { selected.contains(app.path) },
+                                set: { on in
+                                    guard app.canRemove else { return }
+                                    if on { selected.insert(app.path) } else { selected.remove(app.path) }
+                                }
+                            ),
+                            title: app.name,
+                            subtitle: subtitle(app),
+                            value: Format.bytes(app.bytes),
+                            badge: badge(app),
+                            badgeTint: app.needsAdmin ? Theme.info : Theme.muted,
+                            selectable: app.canRemove,
+                            onOpen: { toggle(app.path) },
+                            onReveal: { EngineActions.reveal(app.path) }
+                        )
+                        if expanded.contains(app.path) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                if let reason = app.reason {
+                                    Text(reason).font(Type.text(11)).foregroundStyle(Theme.warning)
+                                }
+                                Text("Keeps " + app.kept.map { $0.replacingOccurrences(of: ".lproj", with: "") }.joined(separator: ", "))
+                                    .font(Type.text(11)).foregroundStyle(Theme.muted)
+                                ForEach(app.removable, id: \.path) { folder in
+                                    HStack {
+                                        Text(Locale.current.localizedString(forIdentifier: folder.language) ?? folder.language)
+                                            .font(Type.text(11))
+                                        Text(folder.language).font(Type.mono(10)).foregroundStyle(Theme.muted)
+                                        Spacer()
+                                        Text(Format.bytes(folder.bytes)).font(Type.mono(10)).foregroundStyle(Theme.muted)
+                                    }
+                                }
+                            }
+                            .padding(.leading, 36).padding(.vertical, 4)
+                        }
+                    }
+                }
+                FailureList(failures: failures)
+                SelectionBar(
+                    selectedCount: selected.count, totalCount: removable.count,
+                    selectedBytes: all.filter { selected.contains($0.path) }.reduce(0) { $0 + $1.bytes },
+                    actionTitle: "Remove Translations",
+                    confirmMessage: "Unused translations go to the Trash and each app gets a new signature. Quit those apps first.",
+                    busy: store.busy,
+                    onSelectAll: { selected = Set(removable.map(\.path)) },
+                    onSelectNone: { selected = [] }
+                ) {
+                    let chosen = all.filter { selected.contains($0.path) }
+                    Task {
+                        failures = await store.removeTranslations(chosen).failures
+                        selected = []
+                    }
+                }
+            }
+        }
+        .task { if store.translations == nil && !store.translationsState.isLoading { await store.scanTranslations() } }
+    }
+
+    private func toggle(_ path: String) {
+        if expanded.contains(path) { expanded.remove(path) } else { expanded.insert(path) }
+    }
+
+    private func subtitle(_ app: TranslationApp) -> String {
+        let count = app.removable.count
+        return "\(count) language\(count == 1 ? "" : "s") · keeps \(app.kept.count)"
+    }
+
+    private func badge(_ app: TranslationApp) -> String? {
+        switch app.status {
+        case "needsAdmin": return "ADMIN"
+        case "appStore": return "APP STORE"
+        case "apple": return "APPLE"
+        case "restricted": return "SIGNED"
+        default: return nil
         }
     }
 }

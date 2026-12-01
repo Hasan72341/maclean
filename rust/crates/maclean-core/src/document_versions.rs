@@ -43,11 +43,11 @@ impl DocumentVersionsReport {
 #[link(name = "objc")]
 #[link(name = "Foundation", kind = "framework")]
 extern "C" {
-    fn objc_getClass(name: *const c_char) -> *mut c_void;
+    pub(crate) fn objc_getClass(name: *const c_char) -> *mut c_void;
     fn sel_registerName(name: *const c_char) -> *mut c_void;
-    fn objc_msgSend();
-    fn objc_autoreleasePoolPush() -> *mut c_void;
-    fn objc_autoreleasePoolPop(pool: *mut c_void);
+    pub(crate) fn objc_msgSend();
+    pub(crate) fn objc_autoreleasePoolPush() -> *mut c_void;
+    pub(crate) fn objc_autoreleasePoolPop(pool: *mut c_void);
 }
 
 type SendId = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
@@ -58,7 +58,7 @@ type SendF64 = unsafe extern "C" fn(*mut c_void, *mut c_void) -> f64;
 type SendBoolErr = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> i8;
 type SendCString = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *const c_char;
 
-fn selector(name: &str) -> *mut c_void {
+pub(crate) fn selector(name: &str) -> *mut c_void {
     let text = CString::new(name).unwrap();
     unsafe { sel_registerName(text.as_ptr()) }
 }

@@ -12,7 +12,7 @@ struct SettingsGeneralScreen: View {
         ScreenScaffold("General", subtitle: "Appearance and how MacLean removes files") {
             TileGrid {
                 StatTile(label: "Appearance", value: store.appearance.title, detail: "rendering \(scheme == .dark ? "dark" : "light")", icon: store.appearance.icon)
-                StatTile(label: "Removal", value: store.permanentDelete ? "Permanent" : "Trash", detail: store.permanentDelete ? "files skip the Trash" : "recoverable from Trash", tint: store.permanentDelete ? Theme.danger : Theme.success, icon: "trash")
+                StatTile(label: "Removal", value: store.permanentDelete ? "Delete" : "Trash", detail: store.permanentDelete ? "deleted permanently" : "recoverable from Trash", tint: store.permanentDelete ? Theme.danger : Theme.success, icon: "trash")
                 StatTile(label: "Trash now", value: store.trashBytes.map(Format.bytes) ?? "…", detail: "~/.Trash", icon: "trash.circle")
             }
 
@@ -38,13 +38,13 @@ struct SettingsGeneralScreen: View {
                 }
             }
 
-            Card("Default removal", trailing: "saved to maclean.permanentDelete") {
+            Card("Default removal", trailing: "every removal in MacLean") {
                 VStack(alignment: .leading, spacing: 12) {
-                    SettingsRadioRow(selected: !store.permanentDelete, title: "Move to Trash", detail: "Recommended. Removed items can be restored from the Trash until it is emptied.") {
-                        store.setPermanentDelete(false)
-                    }
-                    SettingsRadioRow(selected: store.permanentDelete, title: "Delete permanently", detail: "Frees space immediately. Removed items cannot be recovered.") {
+                    SettingsRadioRow(selected: store.permanentDelete, title: "Delete permanently", detail: "Frees space right away. Removed items cannot be recovered.") {
                         store.setPermanentDelete(true)
+                    }
+                    SettingsRadioRow(selected: !store.permanentDelete, title: "Move to Trash", detail: "Removed items can be put back from the Trash until it is emptied.") {
+                        store.setPermanentDelete(false)
                     }
                 }
             }
@@ -117,7 +117,7 @@ struct SettingsMonitoringScreen: View {
                 )
                 LiveStatTile(
                     label: "Memory", icon: "memorychip", tint: Theme.info,
-                    value: { Format.percent($0.s.memory.usedFraction) }, detail: { Format.bytes($0.s.memory.used) },
+                    value: { Format.percent($0.s.memory.usedFraction) }, detail: { Format.memory($0.s.memory.used) },
                     history: { $0.monitor.memoryHistory }
                 )
             }
@@ -130,7 +130,7 @@ struct SettingsMonitoringScreen: View {
                                 .buttonStyle(EditorialButtonStyle(kind: abs(shape.intervalSeconds - value) < 0.01 ? .primary : .secondary))
                         }
                     }
-                    Text("Shorter intervals make graphs smoother but use more CPU. The choice is remembered across launches.")
+                    Text("Shorter intervals use more CPU.")
                         .font(Type.text(11)).foregroundStyle(Theme.muted)
                 }
             }
@@ -227,6 +227,7 @@ struct SettingsShortcutsScreen: View {
 // MARK: - About
 
 struct SettingsAboutScreen: View {
+    @ObservedObject private var rules = RuleLab.shared
     @ObservedObject private var store = SettingsStore.shared
     @ObservedObject private var log = ActivityLog.shared
 
@@ -251,7 +252,7 @@ struct SettingsAboutScreen: View {
             }
             Card("About") {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("MacLean finds and removes junk, leftovers, caches, large and duplicate files, privacy traces and malware on macOS. Every removal is re-validated by the engine and goes to the Trash by default.")
+                    Text("MacLean finds and removes junk, leftovers, large and duplicate files, privacy traces and malware.")
                         .font(Type.text(13)).foregroundStyle(Theme.ink)
                 }
             }
@@ -345,11 +346,11 @@ struct SettingsPermissionsGuideScreen: View {
     }
 
     private let items: [Item] = [
-        Item(id: "fda", icon: "lock.shield", title: "Full Disk Access", unlocks: "Mail attachments and downloads, Safari history and caches, Messages attachments, TCC privacy records, protected app containers.", pane: "Privacy_AllFiles"),
+        Item(id: "fda", icon: "lock.shield", title: "Full Disk Access", unlocks: "Mail, Safari and Messages data, app permissions and other apps' containers.", pane: "Privacy_AllFiles"),
         Item(id: "automation", icon: "applescript", title: "Automation", unlocks: "Quitting running apps before uninstall and asking Finder to empty the Trash.", pane: "Privacy_Automation"),
         Item(id: "files", icon: "folder", title: "Files and Folders", unlocks: "Scanning Desktop, Documents, Downloads and removable volumes for large and duplicate files.", pane: "Privacy_FilesAndFolders"),
         Item(id: "photos", icon: "photo", title: "Photos", unlocks: "Measuring the Photos library and its caches.", pane: "Privacy_Photos"),
-        Item(id: "admin", icon: "key", title: "Administrator password", unlocks: "System-wide caches and logs, installing the command-line link, flushing DNS and other maintenance tasks. Asked once per app session, then reused; Touch ID can replace it. Never stored.", pane: ""),
+        Item(id: "admin", icon: "key", title: "Administrator password", unlocks: "System caches and logs, the command-line link and maintenance tasks. Asked once per session and never stored.", pane: ""),
     ]
 
     var body: some View {
@@ -387,7 +388,7 @@ struct SettingsPermissionsGuideScreen: View {
                         .background(RoundedRectangle(cornerRadius: 8).fill(Theme.accent.opacity(0.12)))
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Touch ID for administrator actions").font(Type.text(14, weight: .semibold)).foregroundStyle(Theme.ink)
-                        Text("Use the fingerprint sensor instead of typing the administrator password. Turning it on asks for the password once; after that macOS asks for Touch ID, and the fingerprint replaces the password.")
+                        Text("Use your fingerprint instead of the administrator password. Turning it on asks for the password once.")
                             .font(Type.text(12)).foregroundStyle(Theme.muted)
                         if let touchIDMessage {
                             Text(touchIDMessage).font(Type.text(11)).foregroundStyle(Theme.muted)
@@ -451,7 +452,7 @@ struct InterfaceSizeCard: View {
                     HStack(spacing: 6) { buttons }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 64), spacing: 6)], alignment: .leading, spacing: 6) { buttons }
                 }
-                Text("Makes text and controls larger or smaller across MacLean, for small screens, high display scaling, or easier reading. The window keeps fitting your screen.")
+                Text("Scales text and controls across MacLean.")
                     .font(Type.text(11)).foregroundStyle(Theme.muted)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack {

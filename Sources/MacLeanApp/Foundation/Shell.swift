@@ -1,11 +1,10 @@
 import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// Window chrome: sidebar + routed detail + live status strip.
 struct RootShell: View {
     var smoke = false
-    @StateObject private var nav = Navigator.shared
+    private let nav = Navigator.shared
     // Handed to the views below, deliberately not observed here: a sample
     // must not make the whole window re-evaluate once a second.
     private let monitor = SystemMonitor.shared
@@ -16,28 +15,7 @@ struct RootShell: View {
     @ObservedObject private var scale = InterfaceScale.shared
     @ObservedObject private var sidebar = SidebarState.shared
     @State private var dropActive = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openWindow) private var openWindow
-
-    /// Screens enter with a short rise and fade rather than a full-width
-    /// slide: moving the whole screen dragged its Metal surfaces along and
-    /// made navigation feel heavy. Only opacity and translation animate, so
-    /// the transition stays on the GPU and the layout is left alone.
-    private var routeTransition: AnyTransition {
-        guard !reduceMotion else { return .opacity }
-        return .asymmetric(
-            insertion: .opacity.combined(with: .offset(y: 6)),
-            removal: .opacity
-        )
-    }
-
-    private var routeAnimation: Animation {
-        reduceMotion ? .easeOut(duration: 0.1) : .spring(response: 0.24, dampingFraction: 0.92)
-    }
-
-    private var sectionAnimation: Animation {
-        reduceMotion ? .easeOut(duration: 0.12) : .easeOut(duration: 0.16)
-    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -62,24 +40,18 @@ struct RootShell: View {
             ShellSidebar(collapsed: collapsed)
             Rectangle().fill(Theme.line).frame(width: 1)
             VStack(spacing: 0) {
-                ZStack {
-                    if let top = nav.path.last {
-                        // A view of its own for every place: two screens at
-                        // the same depth (two pages picked in the sidebar)
-                        // must not share one's state.
-                        RouteView(route: top)
-                            .id(nav.path)
-                            .transition(routeTransition)
-                    } else {
-                        SectionRootView(section: nav.section)
-                            .id(nav.section)
-                            .transition(.opacity)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(alignment: .bottom) { SelectionDockView() }
-                .animation(routeAnimation, value: nav.path)
-                .animation(sectionAnimation, value: nav.section)
+                RoutedContent()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .coordinateSpace(name: SelectionDock.space)
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear
+                                .onAppear { SelectionDock.shared.contentHeight = geo.size.height }
+                                .onChange(of: geo.size.height) { SelectionDock.shared.contentHeight = $0 }
+                        }
+                    )
+                    .overlay(alignment: .bottom) { SelectionDockView() }
+                    .overlay { SwipeIndicator() }
                 LiveStatusStrip()
             }
             .sheet(isPresented: $rescue.isPresented) { RemovalRescueSheet() }
@@ -110,36 +82,148 @@ struct RootShell: View {
             monitor.start()
             if !smoke { SmokeTest.runIfRequested() }
         }
-        .onDrop(of: [UTType.fileURL], isTargeted: $dropActive, perform: handleDrop)
-        .overlay { if dropActive { DropOverlay() } }
-    }
-
-    /// A dropped app bundle opens the same review screen as the Finder
-    /// service and the maclean:// link. Nothing is removed here.
-    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        guard let provider = providers.first(where: {
-            $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
-        }) else { return false }
-        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-            var url: URL?
-            if let data = item as? Data, let text = String(data: data, encoding: .utf8) {
-                url = URL(string: text)
-            } else if let nsurl = item as? NSURL {
-                url = nsurl as URL
-            } else if let text = item as? String {
-                url = URL(string: text)
-            }
-            guard let url else { return }
-            Task { @MainActor in
-                let appURL = url.standardizedFileURL
-                guard MacLeanAppDelegate.isApplication(appURL) else {
-                    ToastCenter.shared.show("Drop an application bundle to uninstall.", error: true)
-                    return
-                }
-                Navigator.shared.go(.apps, .apps(.uninstallPlan(appURL.path)))
+        .background {
+            // A dropped app opens the same review screen as the Finder
+            // service and the maclean:// link. Nothing is removed here.
+            AppDropTarget(targeted: $dropActive) { app in
+                Navigator.shared.go(.apps, .apps(.uninstallPlan(app.path)))
                 MenuBarPanel.showMainWindow()
             }
         }
+        .overlay { if dropActive { DropOverlay() } }
+    }
+}
+
+private struct RoutedContent: View {
+    @EnvironmentObject private var nav: Navigator
+
+    var body: some View {
+        let location = nav.location
+        Group {
+            if location.section == .protection {
+                screen(at: location)
+                    .environment(\.animateScreenHeader, true)
+            } else {
+                screen(at: location)
+                    .modifier(ScreenEntrance(rises: !location.path.isEmpty))
+            }
+        }
+        .id(location)
+        .transition(.identity)
+        .animation(nil, value: location)
+        .clipped()
+    }
+
+    @ViewBuilder
+    private func screen(at location: Navigator.Location) -> some View {
+        if let route = location.path.last {
+            RouteView(route: route)
+        } else {
+            SectionRootView(section: location.section)
+        }
+    }
+}
+
+private struct AnimateScreenHeaderKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var animateScreenHeader: Bool {
+        get { self[AnimateScreenHeaderKey.self] }
+        set { self[AnimateScreenHeaderKey.self] = newValue }
+    }
+}
+
+struct ScreenEntrance: ViewModifier {
+    let rises: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var arrived = false
+
+    func body(content: Content) -> some View {
+        content
+            .offset(y: arrived || reduceMotion || !rises ? 0 : 5)
+            .opacity(arrived ? 1 : 0.86)
+            .task {
+                guard !arrived else { return }
+                // Let the replacement lay out before animating its layer.
+                // SwiftUI cancels this task if another destination replaces it.
+                do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: reduceMotion ? 0.10 : 0.16)) {
+                    arrived = true
+                }
+            }
+    }
+}
+
+/// Takes an app dragged onto the window, wherever on it.
+///
+/// An AppKit view rather than `onDrop`: it reads what is dragged while the
+/// drag is still under way, so it can refuse anything that is not an app
+/// before it is let go, and it reads the file the way Finder names it (by
+/// its id on the volume, not by its path).
+struct AppDropTarget: NSViewRepresentable {
+    @Binding var targeted: Bool
+    let onDrop: (URL) -> Void
+
+    func makeNSView(context: Context) -> AppDropView { AppDropView() }
+
+    func updateNSView(_ view: AppDropView, context: Context) {
+        view.onTarget = { targeted = $0 }
+        view.onDrop = onDrop
+    }
+}
+
+final class AppDropView: NSView {
+    var onTarget: ((Bool) -> Void)?
+    var onDrop: ((URL) -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not built from a nib") }
+
+    /// Clicks and scrolls belong to the screen in front. A drag finds this
+    /// view by the types it registered for, not by a click's hit test.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// The first application among the dragged files.
+    nonisolated static func app(in pasteboard: NSPasteboard) -> URL? {
+        let files = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        return files.lazy
+            // Finder's file reference becomes a path here.
+            .map { ($0 as NSURL).filePathURL ?? $0 }
+            .map(\.standardizedFileURL)
+            .first(where: MacLeanAppDelegate.isApplication)
+    }
+
+    /// What the drag under way is offered, decided once as it comes in.
+    private var offered: NSDragOperation = []
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard Self.app(in: sender.draggingPasteboard) != nil else {
+            offered = []
+            return []
+        }
+        // No "+" on the pointer: nothing is copied anywhere.
+        offered = sender.draggingSourceOperationMask.contains(.generic) ? .generic : .copy
+        onTarget?(true)
+        return offered
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { offered }
+    override func draggingExited(_ sender: NSDraggingInfo?) { onTarget?(false) }
+    override func draggingEnded(_ sender: NSDraggingInfo) { onTarget?(false) }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { !offered.isEmpty }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        onTarget?(false)
+        guard let app = Self.app(in: sender.draggingPasteboard) else { return false }
+        onDrop?(app)
         return true
     }
 }
@@ -158,7 +242,7 @@ private struct DropOverlay: View {
                 Text("Drop an app to uninstall")
                     .font(Type.display(24, weight: .semibold))
                     .foregroundStyle(Theme.ink)
-                Text("Review every file and size before anything moves to the Trash.")
+                Text("Nothing is removed until you confirm.")
                     .font(Type.text(12))
                     .foregroundStyle(Theme.muted)
             }
@@ -337,7 +421,7 @@ private struct ShellSidebar: View {
                     }
                 }
                 .padding(.vertical, 6)
-                .animation(.spring(response: 0.32, dampingFraction: 0.86), value: nav.section)
+                .animation(nav.section == .protection ? nil : .spring(response: 0.32, dampingFraction: 0.86), value: nav.section)
             }
             .scrollIndicators(.hidden)
 
@@ -429,12 +513,79 @@ private struct ShellSidebarPage: View {
     }
 }
 
-/// Back and forward from a mouse's side buttons. Trackpad swipes are not
-/// intercepted: the system gesture fought the app's own transition and felt
-/// laggy. The buttons, ⌘[ / ⌘], and the trail remain.
+/// Follows one two-finger scroll and says when it has become a swipe back or
+/// forward. A scroll is the page's own until it has clearly gone sideways;
+/// from then on it is a swipe, and the page stays still.
+struct SwipeTracker {
+    enum Verdict: Equatable {
+        case undecided
+        /// Up, down, or sideways where something scrolls sideways: not a swipe.
+        case scrolling
+        /// -1 back, 1 forward.
+        case swiping(Int)
+    }
+
+    /// How far the fingers travel before the scroll is taken for a swipe or not.
+    static let slop: CGFloat = 14
+    /// How far they travel for the swipe to count when let go.
+    static let full: CGFloat = 120
+
+    private(set) var verdict: Verdict = .undecided
+    private var dx: CGFloat = 0
+    private var verticalTravel: CGFloat = 0
+
+    /// Which way a sideways scroll goes, as in Safari: the page is pulled
+    /// right to uncover the one before it.
+    static func direction(deltaX: CGFloat) -> Int { deltaX > 0 ? -1 : 1 }
+
+    /// Adds a step of the scroll. `allowed` is asked once, when the scroll
+    /// first shows itself to be sideways: is there somewhere to go that way,
+    /// and nothing under the pointer that scrolls that way itself.
+    mutating func add(dx stepX: CGFloat, dy stepY: CGFloat, allowed: (Int) -> Bool) {
+        guard verdict != .scrolling else { return }
+        dx += stepX
+        guard verdict == .undecided else { return }
+        verticalTravel += abs(stepY)
+        guard max(abs(dx), verticalTravel) >= Self.slop else { return }
+        let way = Self.direction(deltaX: dx)
+        verdict = abs(dx) > verticalTravel * 2 && allowed(way) ? .swiping(way) : .scrolling
+    }
+
+    /// How much of the swipe is done, 0 to 1. Going back the other way undoes it.
+    var progress: Double {
+        guard case .swiping(let way) = verdict else { return 0 }
+        let travelled = way < 0 ? dx : -dx
+        return Double(min(1, max(0, (travelled - Self.slop) / (Self.full - Self.slop))))
+    }
+
+    /// Letting go now goes back or forward.
+    var armed: Bool { progress >= 1 }
+}
+
+/// The swipe under way, for the mark at the edge of the page.
+@MainActor
+final class SwipeNavigation: ObservableObject {
+    static let shared = SwipeNavigation()
+
+    /// -1 back, 1 forward, 0 no swipe.
+    @Published fileprivate(set) var direction = 0
+    @Published fileprivate(set) var progress: Double = 0
+}
+
+/// Back and forward from a mouse's side buttons, and from a sideways swipe
+/// with two fingers on a trackpad (or three, where the system is set so).
+///
+/// The swipe is followed here rather than with AppKit's swipe tracking, whose
+/// own page animation ran against the app's screen transition. Nothing moves
+/// but a mark at the edge until the fingers lift; then the screen changes
+/// the way it does for ⌘[ and ⌘].
 @MainActor
 enum NavigationGestures {
     private static var monitor: Any?
+    private static var tracker = SwipeTracker()
+    /// The scroll being followed was taken as a swipe, so what is left of it
+    /// (the glide after the fingers lift) is not the page's either.
+    private static var swallowing = false
 
     /// Which way a mouse button goes: -1 back, 1 forward, 0 neither.
     nonisolated static func direction(button: Int) -> Int {
@@ -443,15 +594,133 @@ enum NavigationGestures {
 
     static func install() {
         guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.otherMouseDown]) { event in
-            let inMain = event.window?.identifier?.rawValue.hasPrefix("main") == true
-            let way = direction(button: event.buttonNumber)
-            guard inMain, way != 0 else { return event }
-            MainActor.assumeIsolated {
-                if way < 0 { Navigator.shared.back() } else { Navigator.shared.forward() }
-            }
-            return nil
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.otherMouseDown, .scrollWheel, .swipe]) { event in
+            let taken = MainActor.assumeIsolated { event.window.map { handle(event, in: $0) } ?? false }
+            return taken ? nil : event
         }
+    }
+
+    /// Whether the event, on its way to this window, was a navigation
+    /// gesture, and so is nobody else's.
+    static func handle(_ event: NSEvent, in window: NSWindow) -> Bool {
+        guard window.identifier?.rawValue.hasPrefix("main") == true,
+              window.attachedSheet == nil, !QuickOpen.shared.isOpen else {
+            return false
+        }
+        switch event.type {
+        case .otherMouseDown:
+            return go(direction(button: event.buttonNumber))
+        case .swipe:
+            // Three fingers, where System Settings says so. As in Safari.
+            return event.deltaX == 0 ? false : go(event.deltaX > 0 ? -1 : 1)
+        case .scrollWheel:
+            return scrolled(event, in: window)
+        default:
+            return false
+        }
+    }
+
+    @discardableResult
+    private static func go(_ way: Int) -> Bool {
+        if way < 0 { Navigator.shared.back() } else if way > 0 { Navigator.shared.forward() }
+        return way != 0
+    }
+
+    private static func scrolled(_ event: NSEvent, in window: NSWindow) -> Bool {
+        // The glide after a swipe: swallowed with it.
+        let phase = event.phase
+        if phase.isEmpty {
+            let momentum = event.momentumPhase
+            if momentum.isEmpty { swallowing = false }
+            return swallowing && !momentum.isEmpty
+        }
+        if phase.contains(.began) || phase.contains(.mayBegin) {
+            tracker = SwipeTracker()
+            swallowing = false
+        }
+        // Once the gesture belongs to the scroll view, let AppKit handle
+        // every remaining event, including its native momentum.
+        guard tracker.verdict != .scrolling else { return false }
+        if phase.contains(.changed) || phase.contains(.began) {
+            tracker.add(dx: event.scrollingDeltaX, dy: event.scrollingDeltaY) { way in
+                NSEvent.isSwipeTrackingFromScrollEventsEnabled
+                    && (way < 0 ? Navigator.shared.canGoBack : Navigator.shared.canGoForward)
+                    && !scrollsSideways(at: event.locationInWindow, in: window, way: way)
+            }
+        }
+        guard case .swiping(let way) = tracker.verdict else { return false }
+        let swipe = SwipeNavigation.shared
+        swallowing = true
+        if phase.contains(.ended) {
+            let armed = tracker.armed
+            tracker = SwipeTracker()
+            swipe.direction = 0
+            swipe.progress = 0
+            if armed { go(way) }
+        } else if phase.contains(.cancelled) {
+            tracker = SwipeTracker()
+            swipe.direction = 0
+            swipe.progress = 0
+        } else {
+            if swipe.direction != way { swipe.direction = way }
+            // The mark moves in steps: a published value per event would
+            // redraw it more often than it can be seen to move.
+            let shown = (tracker.progress * 50).rounded() / 50
+            if swipe.progress != shown { swipe.progress = shown }
+        }
+        return true
+    }
+
+    /// Whether something under the pointer still scrolls the way the fingers
+    /// go: a wide table or chart is scrolled to its edge before a swipe on it
+    /// leaves the screen.
+    private static func scrollsSideways(at point: NSPoint, in window: NSWindow, way: Int) -> Bool {
+        guard let content = window.contentView else { return false }
+        var view = content.hitTest(content.superview?.convert(point, from: nil) ?? point)
+        while let current = view {
+            if let scroll = current as? NSScrollView, let document = scroll.documentView {
+                let visible = scroll.contentView.bounds
+                let room = document.frame.width - visible.width
+                if room > 1 {
+                    let left = visible.minX - document.frame.minX
+                    if way < 0 ? left > 0.5 : left < room - 0.5 { return true }
+                }
+            }
+            view = current.superview
+        }
+        return false
+    }
+}
+
+/// The mark that comes in from the edge of the page while a swipe is under
+/// way: an arrow that fills once letting go will go back or forward.
+struct SwipeIndicator: View {
+    @ObservedObject private var swipe = SwipeNavigation.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let back = swipe.direction < 0
+        let armed = swipe.progress >= 1
+        ZStack(alignment: back ? .leading : .trailing) {
+            Color.clear
+            if swipe.direction != 0 {
+                Image(systemName: back ? "chevron.left" : "chevron.right")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(armed ? Theme.paper : Theme.ink)
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(armed ? Theme.accent : Theme.canvas))
+                    .overlay(Circle().stroke(armed ? Theme.accent : Theme.line))
+                    .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
+                    .scaleEffect(armed ? 1.08 : 1)
+                    .opacity(min(1, swipe.progress * 2.5))
+                    .offset(x: (back ? 1 : -1) * (reduceMotion ? 16 : -42 + 58 * swipe.progress))
+                    .animation(.easeOut(duration: 0.12), value: armed)
+                    .accessibilityHidden(true)
+            }
+        }
+        // It comes in from the edge of the page, not from over the sidebar.
+        .clipped()
+        .allowsHitTesting(false)
     }
 }
 

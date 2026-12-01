@@ -10,6 +10,9 @@ import XCTest
 final class EngineBridgeTests: XCTestCase {
     private var home: URL!
     private var realHome: String?
+    /// These check what lands in the test home's Trash, so they run in
+    /// "Move to Trash" mode whatever the default is.
+    private var removalMode: RemovalModeOverride?
 
     override func setUpWithError() throws {
         try XCTSkipUnless(RustBackend.isAvailable(), "Rust backend is not built")
@@ -18,11 +21,14 @@ final class EngineBridgeTests: XCTestCase {
         realHome = ProcessInfo.processInfo.environment["HOME"]
         // The engine takes the home folder and the rule book from these.
         setenv("HOME", home.path, 1)
+        removalMode = RemovalModeOverride(RemovalPreference.trashValue)
         setenv("MACLEAN_RULES_FILE", home.appendingPathComponent("rules.json").path, 1)
         EngineRules.reload()
     }
 
     override func tearDown() {
+        removalMode?.restore()
+        removalMode = nil
         if let realHome { setenv("HOME", realHome, 1) }
         unsetenv("MACLEAN_RULES_FILE")
         EngineRules.reload()
@@ -126,7 +132,8 @@ final class EngineBridgeTests: XCTestCase {
 
     // MARK: Rule book
 
-    func testTheRuleBookIsReadAndChangedThroughTheEngine() throws {
+    func testTheRuleBookIsReadAndChangedThroughTheEngine() async throws {
+        await EngineRules.load()
         let book = home.appendingPathComponent("rules.json")
         XCTAssertEqual(EngineRules.bookURL.path, book.path)
         let shipped = EngineRules.resolved
@@ -154,14 +161,14 @@ final class EngineBridgeTests: XCTestCase {
         XCTAssertEqual(EngineRules.rule(id: first.id)?.title, first.title)
 
         let custom = draft("Library/Caches/com.example.mine", title: "Mine")
-        guard case .success("Library/Caches/com.example.mine") = EngineRules.validation(of: custom) else { return XCTFail("a good rule was refused") }
+        guard case .success("Library/Caches/com.example.mine") = await EngineRules.validation(of: custom) else { return XCTFail("a good rule was refused") }
         try EngineRules.upsert(custom)
         XCTAssertTrue(EngineRules.isCustom(custom.id))
         XCTAssertEqual(EngineRules.rule(id: custom.id)?.origin, .custom)
         XCTAssertEqual(EngineRules.customRules.map(\.title), ["Mine"])
         if case .home(let path)? = EngineRules.rule(id: custom.id)?.location { XCTAssertEqual(path, "Library/Caches/com.example.mine") } else { XCTFail("location") }
 
-        guard case .failure(let refusal) = EngineRules.validation(of: draft("/etc")) else { return XCTFail("a rule outside the home folder was accepted") }
+        guard case .failure(let refusal) = await EngineRules.validation(of: draft("/etc")) else { return XCTFail("a rule outside the home folder was accepted") }
         XCTAssertTrue(refusal.localizedDescription.contains("outside your home folder"), refusal.localizedDescription)
         XCTAssertThrowsError(try EngineRules.upsert(draft("Library", title: "Whole library")))
         XCTAssertThrowsError(try EngineRules.setEnabled(false, for: "no-such-rule"))
@@ -174,6 +181,69 @@ final class EngineBridgeTests: XCTestCase {
         try EngineRules.resetAll()
         XCTAssertTrue(EngineRules.customRules.isEmpty)
         XCTAssertEqual(EngineRules.all.count, shipped.count)
+    }
+
+    func testARuleInAShapeThisAppDoesNotKnowIsLeftOutOfTheBook() throws {
+        func rule(_ id: String, location: String, category: String = "dev") -> String {
+            #"{"id":"\#(id)","title":"\#(id)","category":"\#(category)","location":\#(location),"mode":{"kind":"contents"},"excludes":[],"risk":"safe","autoselect":true,"requiresRoot":false,"scanOnly":false,"origin":"bundled","enabled":true}"#
+        }
+        let rules = [
+            rule("plain", location: #"{"kind":"home","path":"Library/Caches/x"}"#),
+            rule("tool-uv", location: #"{"kind":"tool","path":"uv"}"#),
+            rule("from-later", location: #"{"kind":"somethingNew","path":"x"}"#),
+            rule("new-kind", location: #"{"kind":"home","path":"y"}"#, category: "notYetInvented"),
+        ].joined(separator: ",")
+        let book = try EngineRules.decode(Data(#"{"bookPath":"/b","rules":[\#(rules)],"bundled":[\#(rules)],"overrides":{},"custom":[]}"#.utf8))
+        XCTAssertEqual(book.rules.map(\.id), ["plain", "tool-uv"])
+        XCTAssertEqual(book.bundled.map(\.id), ["plain", "tool-uv"])
+        XCTAssertEqual(book.enabled, ["plain", "tool-uv"])
+        if case .tool("uv")? = book.rule(id: "tool-uv")?.location {} else { XCTFail("a tool's cleanup is a place a rule can name") }
+        XCTAssertEqual(book.unread.count, 2)
+        XCTAssertTrue(book.unread.contains { $0.contains("from-later") }, "\(book.unread)")
+        XCTAssertTrue(book.unread.contains { $0.contains("new-kind") && $0.contains("category") }, "\(book.unread)")
+        XCTAssertNil(book.failure)
+    }
+
+    func testEveryRuleTheEngineShipsIsOneThisAppCanShow() async {
+        await EngineRules.load()
+        XCTAssertNil(EngineRules.catalog.failure)
+        XCTAssertEqual(EngineRules.catalog.unread, [])
+        XCTAssertTrue(EngineRules.resolved.contains { if case .tool = $0.location { return true } else { return false } })
+    }
+
+    func testABookThatCouldNotBeReadIsNotAskedForAgainByEveryReader() async throws {
+        // An engine that only counts how often it is started, and fails.
+        let count = home.appendingPathComponent("starts")
+        let engine = home.appendingPathComponent("failing-engine")
+        try "#!/bin/sh\necho x >> '\(count.path)'\n/bin/sleep 0.25\necho 'no book today' >&2\nexit 3\n".write(to: engine, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: engine.path)
+        setenv("MACLEAN_RUST_BIN", engine.path, 1)
+        defer { unsetenv("MACLEAN_RUST_BIN"); EngineRules.reload() }
+        EngineRules.reload()
+        XCTAssertNil(EngineRules.catalog.failure, "the cache read returns before the slow engine answers")
+        await EngineRules.load()
+
+        for _ in 0 ..< 40 {
+            XCTAssertEqual(EngineRules.failure, "no book today")
+            XCTAssertTrue(EngineRules.all.isEmpty)
+            XCTAssertNil(EngineRules.rule(id: "user-caches"))
+        }
+        let starts = try String(contentsOf: count, encoding: .utf8).split(separator: "\n").count
+        XCTAssertEqual(starts, 1, "a screen that draws forty times must not start forty engines")
+
+        // Asked for by hand, the engine is started again, and a book it then gives is kept.
+        unsetenv("MACLEAN_RUST_BIN")
+        EngineRules.reload()
+        await EngineRules.load()
+        XCTAssertNil(EngineRules.failure)
+        XCTAssertGreaterThan(EngineRules.all.count, 20)
+    }
+
+    func testAScanReportKeepsTheItemsItCanRead() {
+        let good = #"{"path":"/p/a","bytes":5,"files":1,"ruleID":"r","ruleTitle":"R","category":"dev","risk":"safe","autoselect":true,"requiresRoot":false,"isDirectory":false}"#
+        let odd = #"{"path":"/p/b","bytes":5,"files":1,"ruleID":"r","ruleTitle":"R","category":"notYetInvented","risk":"safe","autoselect":true,"requiresRoot":false,"isDirectory":false}"#
+        guard case .report(let items)? = RustBackend.scanLine(Data(#"{"event":"report","items":[\#(good),\#(odd)]}"#.utf8)) else { return XCTFail("report") }
+        XCTAssertEqual(items.map(\.path), ["/p/a"])
     }
 
     func testWhereARuleLooksComesFromTheEngine() async throws {

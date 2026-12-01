@@ -9,7 +9,7 @@ struct PrivacyFullDiskAccessCard: View {
 
     var body: some View {
         Card("Full Disk Access required") {
-            Text("macOS keeps app permissions in the TCC database, which only apps with Full Disk Access can read. Add MacLean (and the bundled maclean CLI) under System Settings › Privacy & Security › Full Disk Access, then rescan.")
+            Text("App permissions can be read only with Full Disk Access. Add MacLean under System Settings › Privacy & Security, then rescan.")
                 .font(Type.text(12)).foregroundStyle(Theme.muted)
             if let error = report.error {
                 Text(error).font(Type.mono(10)).foregroundStyle(Theme.danger).textSelection(.enabled)
@@ -43,7 +43,7 @@ struct PrivacyPermissionsScreen: View {
             .sorted { $0.grants.filter(\.allowed).count > $1.grants.filter(\.allowed).count }
         let allowed = grants.filter(\.allowed).count
         let peak = Double(services.first?.grants.count ?? 1)
-        ScreenScaffold("App Permissions", subtitle: "Camera, microphone, screen recording, files and other privacy grants (TCC).") {
+        ScreenScaffold("App Permissions", subtitle: "Camera, microphone, screen recording, files and other grants") {
             SearchField(text: $query, prompt: "Service or app")
         } content: {
             RefreshLine(state: store.permissionState) { Task { await store.loadPermissions() } }
@@ -140,7 +140,7 @@ struct PrivacyPermissionServiceScreen: View {
                             Button { nav.push(.apps(.appDetail(url.path))) } label: { Label("App", systemImage: "app") }
                                 .buttonStyle(EditorialButtonStyle(kind: .inline))
                         }
-                        ConfirmButton(title: "Reset", message: "Runs tccutil reset \(PrivacyTCC.toolName(service)) \(grant.client). The app will ask for \(PrivacyTCC.name(service)) again next time it needs it.", kind: .ghost) {
+                        ConfirmButton(title: "Reset", message: "The app will ask for \(PrivacyTCC.name(service)) again the next time it needs it.", kind: .ghost) {
                             Task { await store.resetPermission(service: service, client: grant.client) }
                         }
                         Button { nav.push(.privacy(.permissionClient(grant.client))) } label: {

@@ -41,7 +41,7 @@ struct CleanupResultsScreen: View {
                 }
                 Card("Largest items", trailing: "top 10") {
                     ForEach(all.sorted { $0.bytes > $1.bytes }.prefix(10), id: \.path) { item in
-                        NavRow(icon: item.isDirectory ? "folder" : "doc", title: CleanupText.name(item.path), subtitle: "\(item.ruleTitle) · \(Format.abbreviated(item.path))", value: Format.bytes(item.bytes), tint: CleanupText.tint(item.category), route: .cleanup(.itemDetail(item.path)))
+                        NavRow(icon: item.isDirectory ? "folder" : "doc", title: CleanupText.name(item.path), subtitle: "\(item.ruleTitle) · \(Format.abbreviated(item.path))", value: item.sizeText, tint: CleanupText.tint(item.category), route: .cleanup(.itemDetail(item.path)))
                     }
                 }
                 SectionHeader(title: "All items", detail: Format.bytes(store.totalBytes))
@@ -61,6 +61,7 @@ struct CleanupResultsScreen: View {
 struct CleanupCategoryScreen: View {
     let category: JunkCategory
     @ObservedObject private var store = CleanupStore.shared
+    @ObservedObject private var settings = SettingsStore.shared
     @EnvironmentObject private var nav: Navigator
     @State private var rescanning = false
 
@@ -105,7 +106,7 @@ struct CleanupCategoryScreen: View {
                 if category == .large || category == .ai {
                     ageCard(list)
                 }
-                CleanupItemList(items: list, actionTitle: category == .large ? "Move to Trash" : "Clean Selected", activityTitle: "Clean \(category.title.lowercased())")
+                CleanupItemList(items: list, actionTitle: category == .large ? settings.removal.actionTitle : "Clean Selected", activityTitle: "Clean \(category.title.lowercased())")
             }
         }
     }
@@ -182,7 +183,7 @@ struct CleanupRuleGroupScreen: View {
                 if !list.isEmpty {
                     Card("Share of rule", trailing: "top 8") {
                         StackedBar(segments: list.sorted { $0.bytes > $1.bytes }.prefix(8).enumerated().map { index, item in
-                            StackedBar.Segment(label: CleanupText.name(item.path), value: Double(item.bytes), color: [Theme.accent, Theme.info, Theme.success, Theme.warning, Theme.danger, Theme.muted, Theme.faint, Theme.lineStrong][index], text: Format.bytes(item.bytes))
+                            StackedBar.Segment(label: CleanupText.name(item.path), value: Double(item.bytes), color: [Theme.accent, Theme.info, Theme.success, Theme.warning, Theme.danger, Theme.muted, Theme.faint, Theme.lineStrong][index], text: item.sizeText)
                         }, total: Double(max(store.bytes(list), 1)))
                     }
                 }
@@ -198,6 +199,7 @@ struct CleanupRuleGroupScreen: View {
 
 struct CleanupReviewScreen: View {
     @ObservedObject private var store = CleanupStore.shared
+    @ObservedObject private var settings = SettingsStore.shared
     @EnvironmentObject private var nav: Navigator
 
     var body: some View {
@@ -216,7 +218,7 @@ struct CleanupReviewScreen: View {
                     StatTile(label: "Items", value: Format.count(selected.count), detail: "of \(Format.count(store.visibleItems.count))")
                     StatTile(label: "Files", value: Format.count(store.files(selected)))
                     StatTile(label: "Caution", value: Format.count(selected.filter { $0.risk == .caution }.count), tint: Theme.warning)
-                    StatTile(label: "Mode", value: store.settings.permanent ? "Delete" : "Trash", tint: store.settings.permanent ? Theme.danger : Theme.success)
+                    StatTile(label: "Mode", value: settings.removal.modeLabel, tint: settings.permanentDelete ? Theme.danger : Theme.success)
                 }
                 let tallies = store.tallies(selected)
                 if !tallies.isEmpty {
@@ -234,7 +236,7 @@ struct CleanupReviewScreen: View {
                     ForEach(tallies) { tally in
                         SectionHeader(title: tally.category.title, detail: "\(Format.count(tally.count)) · \(Format.bytes(tally.bytes))")
                         ForEach(selected.filter { $0.category == tally.category }.prefix(100), id: \.path) { item in
-                            CheckRow(isOn: store.binding(item.path), title: CleanupText.name(item.path), subtitle: "\(item.ruleTitle) · \(Format.abbreviated(item.path))", value: Format.bytes(item.bytes), badge: item.risk == .caution ? "Review" : nil, onOpen: { nav.push(.cleanup(.itemDetail(item.path))) }, onReveal: { EngineActions.reveal(item.path) })
+                            CheckRow(isOn: store.binding(item.path), title: CleanupText.name(item.path), subtitle: "\(item.ruleTitle) · \(Format.abbreviated(item.path))", value: item.sizeText, badge: item.risk == .caution ? "Review" : nil, onOpen: { nav.push(.cleanup(.itemDetail(item.path))) }, onReveal: { EngineActions.reveal(item.path) })
                         }
                     }
                     SelectionBar(
@@ -266,7 +268,7 @@ struct CleanupCautionScreen: View {
 
     var body: some View {
         let list = store.cautionItems
-        ScreenScaffold("Needs Review", subtitle: "Items the engine never auto-selects, with the reason") {
+        ScreenScaffold("Needs Review", subtitle: "Never selected for you, with the reason") {
             RefreshLine(state: store.scanState) { store.scan() }
         } content: {
             if !store.hasResults {

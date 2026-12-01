@@ -77,9 +77,11 @@ pub fn startup_items(home: &Path, include_system_paths: bool) -> Vec<StartupItem
             let program = plist_reader::string("Program", &plist)
                 .or_else(|| plist_reader::strings("ProgramArguments", &plist).into_iter().next())
                 .unwrap_or_default();
+            // Broken only when the program is missing: one MacLean may not
+            // read (a folder it has no access to) is not proof of anything.
             let broken = program.starts_with('/')
                 && !program.contains('$')
-                && !Path::new(&program).exists();
+                && matches!(std::fs::metadata(&program), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
             items.push(StartupItem {
                 label,
                 path: path.to_string_lossy().into_owned(),
@@ -101,11 +103,60 @@ pub fn startup_items(home: &Path, include_system_paths: bool) -> Vec<StartupItem
     items
 }
 
+/// What `diskutil verifyVolume /` found.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase", tag = "result")]
+pub enum DiskVerify {
+    Ok,
+    /// Errors were reported: `sudo diskutil repairVolume /` fixes them.
+    Issues,
+    TimedOut,
+    Failed { status: i32 },
+    Unrecognized,
+}
+
+/// Mole's opt-in disk check (`MOLE_ENABLE_DISK_VERIFY=1`). It is off by
+/// default because a volume with APFS damage can keep the check in the
+/// kernel, where it cannot be stopped, so it is bounded by
+/// MOLE_TIMEOUT_DISK_VERIFY_SEC and only runs when asked for.
+pub fn disk_verify_enabled() -> bool {
+    std::env::var("MOLE_ENABLE_DISK_VERIFY").as_deref() == Ok("1")
+}
+
+pub fn verify_startup_volume() -> DiskVerify {
+    run_disk_verify(
+        "/usr/sbin/diskutil",
+        &["verifyVolume".to_string(), "/".to_string()],
+        crate::timeouts::disk_verify(Duration::from_secs(30)),
+    )
+}
+
+fn run_disk_verify(program: &str, arguments: &[String], limit: Duration) -> DiskVerify {
+    disk_verify_outcome(&process_runner::run(program, arguments, limit))
+}
+
+pub fn disk_verify_outcome(result: &process_runner::ProcessResult) -> DiskVerify {
+    if result.timed_out {
+        return DiskVerify::TimedOut;
+    }
+    if result.status != 0 {
+        return DiskVerify::Failed { status: result.status };
+    }
+    let text = format!("{}\n{}", result.stdout, result.stderr).to_lowercase();
+    if text.contains("appears to be ok") {
+        DiskVerify::Ok
+    } else if ["error", "corrupt", "invalid"].iter().any(|word| text.contains(word)) {
+        DiskVerify::Issues
+    } else {
+        DiskVerify::Unrecognized
+    }
+}
+
 pub fn local_snapshots() -> Vec<String> {
     let result = process_runner::run(
         "/usr/bin/tmutil",
         &["listlocalsnapshots".to_string(), "/".to_string()],
-        Duration::from_secs(20),
+        crate::timeouts::short_query(Duration::from_secs(20)),
     );
     result
         .stdout
@@ -172,7 +223,22 @@ pub fn memory() -> Option<MemoryStats> {
     })
 }
 
+/// What `flush_dns` says when it leaves DNS alone because of a VPN.
+pub const DNS_SKIPPED_FOR_VPN: &str =
+    "Skipped: a VPN is connected, or MacLean could not tell, and flushing DNS can break the VPN's name lookups. Disconnect it and run again.";
+
+/// mDNSResponder's pid, found by its program path rather than its name, so
+/// no other process called that is ever signalled.
+pub fn mdns_responder_pid() -> Option<i32> {
+    crate::swap::all_pids()
+        .into_iter()
+        .find(|pid| crate::swap::process_path(*pid).as_deref() == Some("/usr/sbin/mDNSResponder"))
+}
+
 pub fn flush_dns() -> String {
+    if crate::readings::vpn_active() != Some(false) {
+        return DNS_SKIPPED_FOR_VPN.to_string();
+    }
     let mut lines: Vec<String> = Vec::new();
     let flush = process_runner::run(
         "/usr/bin/dscacheutil",
@@ -184,18 +250,56 @@ pub fn flush_dns() -> String {
         lines.push(flush.stderr.trim().to_string());
     }
 
-    let restart = process_runner::run(
-        "/usr/bin/killall",
-        &["-HUP".to_string(), "mDNSResponder".to_string()],
-        Duration::from_secs(20),
-    );
-    lines.push(format!("mDNSResponder restart exit {}", restart.status));
-    if restart.status != 0 {
-        lines.push(restart.stderr.trim().to_string());
+    match mdns_responder_pid() {
+        Some(pid) => {
+            let signalled = unsafe { libc::kill(pid, libc::SIGHUP) } == 0;
+            lines.push(format!("mDNSResponder restart exit {}", if signalled { 0 } else { 1 }));
+            if !signalled {
+                lines.push(std::io::Error::last_os_error().to_string());
+            }
+        }
+        None => lines.push("mDNSResponder restart exit 1\nmDNSResponder is not running".to_string()),
     }
     lines
         .into_iter()
         .filter(|line| !line.is_empty())
         .collect::<Vec<String>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod disk_verify_tests {
+
+    /// mDNSResponder is found by its program path, and the VPN check can read the interfaces.
+    #[test]
+    fn the_dns_service_is_found_by_path_and_vpn_state_is_known() {
+        assert!(mdns_responder_pid().is_some());
+        assert!(crate::readings::vpn_active().is_some());
+    }
+    use super::*;
+
+    fn result(status: i32, stdout: &str, timed_out: bool) -> process_runner::ProcessResult {
+        process_runner::ProcessResult { status, stdout: stdout.to_string(), stderr: String::new(), timed_out }
+    }
+
+    #[test]
+    fn diskutil_output_is_read_as_mole_reads_it() {
+        assert_eq!(disk_verify_outcome(&result(0, "The volume /dev/disk3s1 appears to be OK", false)), DiskVerify::Ok);
+        assert_eq!(disk_verify_outcome(&result(0, "error: invalid object map", false)), DiskVerify::Issues);
+        assert_eq!(disk_verify_outcome(&result(0, "", true)), DiskVerify::TimedOut);
+        assert_eq!(disk_verify_outcome(&result(1, "", false)), DiskVerify::Failed { status: 1 });
+        assert_eq!(disk_verify_outcome(&result(0, "Started file system verification", false)), DiskVerify::Unrecognized);
+    }
+
+    /// The run itself, with stand-ins for diskutil: a check that hangs is
+    /// stopped at the limit, and one that passes reads as OK.
+    #[test]
+    fn a_hanging_check_stops_at_the_limit() {
+        let started = std::time::Instant::now();
+        let hung = run_disk_verify("/bin/sleep", &["30".to_string()], Duration::from_millis(300));
+        assert_eq!(hung, DiskVerify::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        let passed = run_disk_verify("/bin/echo", &["The volume /dev/disk3s1 appears to be OK".to_string()], Duration::from_secs(5));
+        assert_eq!(passed, DiskVerify::Ok);
+    }
 }

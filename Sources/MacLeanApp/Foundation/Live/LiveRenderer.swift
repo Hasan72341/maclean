@@ -118,7 +118,7 @@ final class LiveRenderer {
         guard !instances.isEmpty else { return }
         if values.isEmpty { values = [0] }
         var uniforms = Uniforms(size: SIMD2(Float(size.width), Float(size.height)), scale: Float(scale))
-        guard let (instanceBuffer, valueBuffer) = frameBuffers(instances: instances, values: values) else { return }
+        guard let (instanceBuffer, valueBuffer) = frameBuffers(instances: instances, values: values, commands: commands) else { return }
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBuffer(instanceBuffer, offset: 0, index: 0)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 1)
@@ -140,17 +140,22 @@ final class LiveRenderer {
         var instanceCapacity = 0
         var values: MTLBuffer?
         var valueCapacity = 0
+        weak var commands: MTLCommandBuffer?
+
+        var available: Bool {
+            guard let commands else { return true }
+            return commands.status == .completed || commands.status == .error
+        }
     }
 
     /// More slots than surfaces that can draw in one turn of the run loop,
     /// with room for a couple of frames still being read by the GPU.
     private var buffers = [FrameBuffers](repeating: FrameBuffers(), count: 6)
-    private var bufferCursor = 0
-
-    private func frameBuffers(instances: [Instance], values: [Float]) -> (MTLBuffer, MTLBuffer)? {
-        let index = bufferCursor % buffers.count
-        bufferCursor &+= 1
-        var slot = buffers[index]
+    private func frameBuffers(instances: [Instance], values: [Float], commands: MTLCommandBuffer) -> (MTLBuffer, MTLBuffer)? {
+        // Under load the GPU can still own all reusable buffers. A transient
+        // allocation avoids both a main-thread wait and overwriting a frame.
+        let index = buffers.firstIndex(where: \.available)
+        var slot = index.map { buffers[$0] } ?? FrameBuffers()
 
         let instanceBytes = max(1, MemoryLayout<Instance>.stride * instances.count)
         if slot.instances == nil || slot.instanceCapacity < instanceBytes {
@@ -166,7 +171,10 @@ final class LiveRenderer {
             slot.values = buffer
             slot.valueCapacity = capacity
         }
-        buffers[index] = slot
+        if let index {
+            slot.commands = commands
+            buffers[index] = slot
+        }
 
         guard let instanceBuffer = slot.instances, let valueBuffer = slot.values else { return nil }
         instances.withUnsafeBytes { source in

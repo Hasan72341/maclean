@@ -12,13 +12,19 @@ enum RustBackendError: LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .binaryNotFound:
-            return "The maclean backend binary could not be found. Set MACLEAN_RUST_BIN or bundle it at Contents/Resources/bin/maclean."
+            return "The maclean engine is missing from the app. Reinstall MacLean."
         case .launch(let message):
             return "Could not start the maclean backend: \(message)"
         case .failed(let code, let message):
             // The binary names itself before what went wrong; here that is noise.
             var detail = message.trimmingCharacters(in: .whitespacesAndNewlines)
             if detail.hasPrefix("maclean: ") { detail.removeFirst("maclean: ".count) }
+            // With --json the binary reports failures as {"code":…,"error":"…"}.
+            if detail.hasPrefix("{"), let data = detail.data(using: .utf8),
+               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let error = object["error"] as? String, !error.isEmpty {
+                detail = error
+            }
             return detail.isEmpty ? "The maclean backend exited with status \(code)." : detail
         case .decode(let message):
             return "Could not read the maclean backend output: \(message)"
@@ -26,6 +32,23 @@ enum RustBackendError: LocalizedError, Sendable {
             return "The maclean backend did not finish within \(Int(seconds)) seconds."
         case .cancelled:
             return "Cancelled."
+        }
+    }
+
+    /// What was wrong with a piece of the engine's output, in a few words:
+    /// which field, and what it held. Foundation's own text for a decoding
+    /// error names neither.
+    static func describe(_ error: Error) -> String {
+        guard let error = error as? DecodingError else { return error.localizedDescription }
+        func place(_ context: DecodingError.Context) -> String {
+            let path = context.codingPath.map { $0.intValue.map(String.init) ?? $0.stringValue }.joined(separator: ".")
+            return path.isEmpty ? "" : path + ": "
+        }
+        switch error {
+        case .keyNotFound(let key, let context): return "\(place(context))no \(key.stringValue)"
+        case .valueNotFound(_, let context): return "\(place(context))empty"
+        case .typeMismatch(_, let context), .dataCorrupted(let context): return place(context) + context.debugDescription
+        @unknown default: return error.localizedDescription
         }
     }
 }
@@ -193,7 +216,8 @@ enum RustBackend {
         _ arguments: [String],
         stdin: Data? = nil,
         timeout: TimeInterval = defaultTimeout,
-        binary override: URL? = nil
+        binary override: URL? = nil,
+        acceptedStatuses: Set<Int32> = [0]
     ) async throws -> Data {
         let binary = try override ?? binaryPath()
         let handle = ProcessHandle()
@@ -207,7 +231,8 @@ enum RustBackend {
                     stdin: stdin,
                     timeout: timeout,
                     handle: handle,
-                    flags: flags
+                    flags: flags,
+                    acceptedStatuses: acceptedStatuses
                 )
             }
         } onCancel: {
@@ -303,8 +328,7 @@ enum RustBackend {
         posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
         posix_spawnattr_set_qos_class_np(&attributes, QOS_CLASS_USER_INITIATED)
 
-        var environment = ProcessInfo.processInfo.environment
-        environment["NO_COLOR"] = "1"
+        let environment = spawnEnvironment()
         let argv: [UnsafeMutablePointer<CChar>?] = ([binary.path] + arguments).map { strdup($0) } + [nil]
         let envp: [UnsafeMutablePointer<CChar>?] = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
         defer {
@@ -316,6 +340,19 @@ enum RustBackend {
         let code = posix_spawn(&pid, binary.path, &actions, &attributes, argv, envp)
         guard code == 0 else { throw RustBackendError.launch(String(cString: strerror(code))) }
         return pid
+    }
+
+    /// The environment every engine run gets: this app's, without colour, and
+    /// with the removal mode from Settings → General, so the engine never
+    /// reads a stale choice from the preferences file.
+    static func spawnEnvironment(
+        base: [String: String] = ProcessInfo.processInfo.environment,
+        removal: String = RemovalPreference.engineValue
+    ) -> [String: String] {
+        var environment = base
+        environment["NO_COLOR"] = "1"
+        environment[RemovalPreference.environmentKey] = removal
+        return environment
     }
 
     /// Everything that can be read from `descriptor`, which is then closed.
@@ -371,7 +408,8 @@ enum RustBackend {
         timeout: TimeInterval,
         handle: ProcessHandle,
         flags: RunFlags,
-        onLine: (@Sendable (Data) -> Void)? = nil
+        onLine: (@Sendable (Data) -> Void)? = nil,
+        acceptedStatuses: Set<Int32> = [0]
     ) throws -> Data {
         if flags.isCancelled { throw RustBackendError.cancelled }
 
@@ -478,7 +516,7 @@ enum RustBackend {
         if flags.isCancelled, status != 0 { throw RustBackendError.cancelled }
         if flags.didTimeOut, status != 0 { throw RustBackendError.timedOut(timeout) }
 
-        guard status == 0 else {
+        guard acceptedStatuses.contains(status) else {
             let message = String(data: errorOutput.value, encoding: .utf8) ?? ""
             throw RustBackendError.failed(code: status, message: message)
         }
@@ -492,9 +530,10 @@ enum RustBackend {
         _ arguments: [String],
         stdin: Data? = nil,
         timeout: TimeInterval = defaultTimeout,
-        binary: URL? = nil
+        binary: URL? = nil,
+        acceptedStatuses: Set<Int32> = [0]
     ) async throws -> T {
-        let raw = try await data(arguments, stdin: stdin, timeout: timeout, binary: binary)
+        let raw = try await data(arguments, stdin: stdin, timeout: timeout, binary: binary, acceptedStatuses: acceptedStatuses)
         do {
             return try makeDecoder().decode(T.self, from: raw)
         } catch {
@@ -602,6 +641,7 @@ struct RustRemoveJunkRequest: Encodable, Sendable {
 struct RustRemoveStartupRequest: Encodable, Sendable {
     let kind = "startup"
     let paths: [String]
+    var permanent = RemovalPreference.permanent
 }
 
 struct RustRemoveArtifactRequest: Encodable, Sendable {
@@ -614,6 +654,14 @@ struct RustRemoveFilesRequest: Encodable, Sendable {
     let kind = "files"
     let paths: [String]
     let bytes: [String: Int64]
+    var permanent = RemovalPreference.permanent
+}
+
+struct RustRemoveDuplicatesRequest: Encodable, Sendable {
+    let kind = "duplicates"
+    let paths: [String]
+    let groups: [DuplicateGroup]
+    var permanent = RemovalPreference.permanent
 }
 
 struct RustEmptyTrashRequest: Encodable, Sendable {
@@ -790,6 +838,10 @@ extension RustBackend {
     /// from; `bytes` gives the sizes already known.
     static func removeFiles(_ paths: [String], bytes: [String: Int64] = [:], binary: URL? = nil) async throws -> RemovalSummary {
         try await remove(try makeEncoder().encode(RustRemoveFilesRequest(paths: paths, bytes: bytes)), binary: binary)
+    }
+
+    static func removeDuplicates(_ paths: [String], groups: [DuplicateGroup], binary: URL? = nil) async throws -> RemovalSummary {
+        try await remove(try makeEncoder().encode(RustRemoveDuplicatesRequest(paths: paths, groups: groups)), binary: binary)
     }
 
     /// Deletes what is in the user's Trash.

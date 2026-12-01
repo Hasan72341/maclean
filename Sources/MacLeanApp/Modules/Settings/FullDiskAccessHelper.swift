@@ -23,13 +23,13 @@ struct FullDiskAccessHelper: View {
             if granted {
                 HStack(spacing: 10) {
                     Image(systemName: "checkmark.seal.fill").font(.system(size: 22)).foregroundStyle(Theme.success)
-                    Text("MacLean can read protected locations. Scans cover Mail, Safari, Messages data and other apps' containers.")
+                    Text("Granted. Scans cover Mail, Safari, Messages and other apps' data.")
                         .font(Type.text(12)).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true)
                 }
                 agentNote
             } else {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("MacLean isn't in the list yet: macOS only shows apps it already knows, and apps can't add themselves. Drag MacLean in:")
+                    Text("MacLean isn't in the list yet, and apps can't add themselves. Drag MacLean in:")
                         .font(Type.text(12)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                     AdaptiveStack(threshold: 700, spacing: 18) {
                         steps
@@ -51,7 +51,7 @@ struct FullDiskAccessHelper: View {
                             .buttonStyle(EditorialButtonStyle(kind: .inline))
                         if watching { ProgressView().controlSize(.small) }
                     }
-                    Text("Already in the list but not working? MacLean is signed on this Mac, so after an update macOS may treat it as a new app: select MacLean, press −, then drag it in again.")
+                    Text("In the list but not working? Select MacLean, press −, then drag it in again.")
                         .font(Type.text(11)).foregroundStyle(Theme.faint).fixedSize(horizontal: false, vertical: true)
                 }
             }

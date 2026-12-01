@@ -92,12 +92,13 @@ final class SettingsStore: ObservableObject {
     static let shared = SettingsStore()
 
     static let appearanceKey = "maclean.appearance"
-    static let permanentKey = "maclean.permanentDelete"
+    static let permanentKey = RemovalPreference.key
     static let intervalKey = SystemMonitor.intervalKey
     static let linkPath = "/usr/local/bin/maclean"
 
     @Published var appearance: SettingsAppearance = .system
-    @Published var permanentDelete: Bool = false
+    /// Settings → General "Default removal": the one switch for every removal.
+    @Published var permanentDelete: Bool = RemovalPreference.permanent
     @Published var monitorPaused = false
     @Published private(set) var trashBytes: Int64?
 
@@ -120,6 +121,12 @@ final class SettingsStore: ObservableObject {
     @Published private(set) var cliLink = SettingsCLILink()
     @Published var cliInstallOutput: String = ""
     @Published var cliInstallBusy = false
+    /// What a new Terminal window gets: `maclean shell --json`.
+    @Published private(set) var shellStatus: ShellStatus?
+    /// Why `maclean shell --json` last failed; nil once it answers.
+    @Published private(set) var shellStatusError: String?
+    @Published private(set) var cliHistory: CLIHistory?
+    @Published private(set) var cliHistoryState: LoadState = .idle
 
     @Published var lastFailures: [(path: String, reason: String)] = []
     @Published var removalBusy = false
@@ -127,7 +134,7 @@ final class SettingsStore: ObservableObject {
     init() {
         let defaults = UserDefaults.standard
         appearance = SettingsAppearance(rawValue: defaults.string(forKey: Self.appearanceKey) ?? "") ?? .system
-        permanentDelete = defaults.bool(forKey: Self.permanentKey)
+        permanentDelete = RemovalPreference.permanent(in: defaults)
         // The monitor reads its own interval when it is created.
     }
 
@@ -164,9 +171,14 @@ final class SettingsStore: ObservableObject {
     }
 
     func setPermanentDelete(_ value: Bool) {
+        // Saved before the change is published, so anything that reads the
+        // preference while redrawing already sees the new mode.
+        RemovalPreference.set(permanent: value)
         permanentDelete = value
-        UserDefaults.standard.set(value, forKey: Self.permanentKey)
     }
+
+    /// What removal screens say for the mode chosen here.
+    var removal: RemovalWording { RemovalWording(permanent: permanentDelete) }
 
     func loadTrashSize() async {
         let trash = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
@@ -209,7 +221,9 @@ final class SettingsStore: ObservableObject {
     }
 
     func loadEngine() async {
+        guard !engineState.isLoading else { return }
         engineState = .loading("Inspecting engine…")
+        await EngineRules.load()
         var info = await engine { () -> SettingsEngineInfo in
             var info = SettingsEngineInfo()
             info.cliPath = CLI.locate()?.path
@@ -270,7 +284,83 @@ final class SettingsStore: ObservableObject {
 
     func installCommand() -> String? {
         guard let cli = engineInfo.cliPath else { return nil }
-        return "sudo mkdir -p /usr/local/bin && sudo ln -sf \(Self.shellQuote(cli)) \(Self.linkPath)"
+        let dir = (Self.linkPath as NSString).deletingLastPathComponent
+        return "sudo " + ([cli] + RustBackend.linkArguments(dir: dir).dropLast()).map(Self.shellQuote).joined(separator: " ")
+    }
+
+    func loadShellStatus() async {
+        do {
+            shellStatus = try await RustBackend.shellStatus()
+            shellStatusError = nil
+        } catch {
+            shellStatusError = HomebrewIssue.from(error, brew: false).message
+        }
+    }
+
+    func loadCLIHistory() async {
+        cliHistoryState = .loading("Reading the engine's history…")
+        do {
+            cliHistory = try await RustBackend.cliHistory()
+            cliHistoryState = .loaded(Date())
+        } catch {
+            cliHistoryState = .failed(error.localizedDescription)
+        }
+    }
+
+    /// Turns tab completion on or off in the user's shell startup file.
+    func setCompletion(_ on: Bool) async {
+        guard !cliInstallBusy else { return }
+        guard let shell = shellStatus?.shell else {
+            let message = shellStatusError ?? "MacLean has not read your shell's setup yet. Try again in a moment."
+            cliInstallOutput = message
+            ToastCenter.shared.show(message, error: true)
+            return
+        }
+        cliInstallBusy = true
+        defer { cliInstallBusy = false }
+        do {
+            let change = try await RustBackend.completion(on: on, shell: shell)
+            cliInstallOutput = change.message
+            ToastCenter.shared.show(change.message)
+        } catch {
+            cliInstallOutput = error.localizedDescription
+            ToastCenter.shared.show(error.localizedDescription, error: true)
+        }
+        await loadShellStatus()
+    }
+
+    /// Runs a `maclean shell` change, with Touch ID or the password only when
+    /// a folder it touches isn't writable.
+    private func runShellChange(_ arguments: [String], needsAdmin: Bool, title: String) async {
+        guard let cli = engineInfo.cliPath ?? CLI.locate()?.path else { return }
+        if needsAdmin {
+            await runPrivileged(([cli] + arguments).map(Self.shellQuote).joined(separator: " "), title: title)
+        } else {
+            cliInstallBusy = true
+            do {
+                let change = try await RustBackend.json(ShellChange.self, arguments, timeout: 30)
+                cliInstallOutput = change.message
+                ToastCenter.shared.show(change.message)
+            } catch {
+                cliInstallOutput = error.localizedDescription
+                ToastCenter.shared.show("\(title) failed", error: true)
+            }
+            cliInstallBusy = false
+            refreshCLILink()
+        }
+        await loadShellStatus()
+    }
+
+    /// Writable, or creatable inside the nearest folder that exists.
+    static func canWrite(_ directory: String) -> Bool {
+        var probe = directory
+        let fm = FileManager.default
+        while !fm.fileExists(atPath: probe) {
+            let parent = (probe as NSString).deletingLastPathComponent
+            if parent == probe || parent.isEmpty { return false }
+            probe = parent
+        }
+        return fm.isWritableFile(atPath: probe)
     }
 
     func runPrivileged(_ shell: String, title: String) async {
@@ -283,6 +373,13 @@ final class SettingsStore: ObservableObject {
             ToastCenter.shared.show("\(title) cancelled", error: false)
             return
         }
+        if let data = result.stdout.data(using: .utf8),
+           let change = try? JSONDecoder().decode(ShellChange.self, from: data) {
+            cliInstallOutput = change.message
+            refreshCLILink()
+            ToastCenter.shared.show(change.message)
+            return
+        }
         var lines = ["$ \(shell)", "exit status \(result.status)\(result.timedOut ? " (timed out)" : "")"]
         if !result.stdout.isEmpty { lines.append(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) }
         if !result.stderr.isEmpty { lines.append(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)) }
@@ -292,13 +389,15 @@ final class SettingsStore: ObservableObject {
     }
 
     func installCLI() async {
-        guard let cli = engineInfo.cliPath else { return }
-        await runPrivileged("mkdir -p /usr/local/bin && ln -sf \(Self.shellQuote(cli)) \(Self.linkPath)", title: "Install CLI link")
+        let dir = (Self.linkPath as NSString).deletingLastPathComponent
+        await runShellChange(RustBackend.linkArguments(dir: dir), needsAdmin: !Self.canWrite(dir), title: "Install CLI link")
     }
 
+    /// Removes every `maclean` link that points into MacLean, and nothing else.
     func uninstallCLI() async {
-        guard cliLink.isSymlink else { return }
-        await runPrivileged("rm \(Self.linkPath)", title: "Remove CLI link")
+        let folders = (shellStatus?.links.filter(\.ours).map(\.path) ?? []) + (cliLink.isSymlink ? [Self.linkPath] : [])
+        let needsAdmin = folders.contains { !Self.canWrite(($0 as NSString).deletingLastPathComponent) }
+        await runShellChange(RustBackend.unlinkArguments, needsAdmin: needsAdmin, title: "Remove CLI link")
     }
 
     // MARK: Full Disk Access
@@ -558,7 +657,7 @@ final class SettingsStore: ObservableObject {
         lines.append("Executable: \(Bundle.main.executablePath ?? "—")")
         lines.append("PID: \(process.processIdentifier)")
         lines.append("Appearance: \(appearance.title)")
-        lines.append("Removal mode: \(permanentDelete ? "Delete permanently" : "Move to Trash")")
+        lines.append("Removal mode: \(permanentDelete ? "Delete permanently" : "Move to Trash") (\(RemovalPreference.key) = \(RemovalPreference.engineValue(permanent: permanentDelete)))")
         lines.append("Monitor interval: \(SystemMonitor.shared.intervalSeconds)s\(monitorPaused ? " (paused)" : "")")
         lines.append("")
         lines.append("[System]")
@@ -566,12 +665,12 @@ final class SettingsStore: ObservableObject {
         lines.append("Model: \(Self.sysctlString("hw.model") ?? "—")")
         lines.append("CPU: \(Self.sysctlString("machdep.cpu.brand_string") ?? "—")")
         lines.append("Cores: \(process.processorCount) (\(process.activeProcessorCount) active)")
-        lines.append("Memory: \(Format.bytes(Int64(process.physicalMemory)))")
+        lines.append("Memory: \(Format.memory(Int64(process.physicalMemory)))")
         lines.append("Uptime: \(Format.duration(process.systemUptime))")
         lines.append("Thermal: \(snapshot.thermalTitle)")
         lines.append("CPU load: \(Format.percent(snapshot.cpu.total, digits: 1))")
-        lines.append("Memory used: \(Format.bytes(snapshot.memory.used)) of \(Format.bytes(snapshot.memory.total)) (\(snapshot.memory.pressureTitle))")
-        lines.append("Swap: \(Format.bytes(snapshot.memory.swapUsed)) of \(Format.bytes(snapshot.memory.swapTotal))")
+        lines.append("Memory used: \(Format.memory(snapshot.memory.used)) of \(Format.memory(snapshot.memory.total)) (\(snapshot.memory.pressureTitle))")
+        lines.append("Swap: \(Format.memory(snapshot.memory.swapUsed)) of \(Format.memory(snapshot.memory.swapTotal))")
         lines.append("Disk: \(Format.bytes(snapshot.disk.used)) used, \(Format.bytes(snapshot.disk.available)) free of \(Format.bytes(snapshot.disk.total))")
         lines.append("Load average: \(snapshot.loadAverage.map { String(format: "%.2f", $0) }.joined(separator: " "))")
         lines.append("Processes: \(snapshot.processCount)")

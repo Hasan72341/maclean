@@ -58,6 +58,7 @@ enum AppsSort: String, CaseIterable, Identifiable {
 }
 
 struct AppsListScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     let kind: AppsListKind
     @ObservedObject private var store = AppsStore.shared
     @EnvironmentObject private var nav: Navigator
@@ -151,7 +152,7 @@ struct AppsListScreen: View {
                     totalCount: list.count,
                     selectedBytes: selectedApps.reduce(0) { $0 + $1.bytes },
                     actionTitle: "Uninstall Selected",
-                    confirmMessage: "Each app and its automatically selected leftovers (caches, preferences, containers, user launch agents) are moved to the Trash. Running apps are skipped.",
+                    confirmMessage: "Each app and its safe leftovers are \(settings.removal.done). Running apps are skipped.",
                     busy: busy,
                     onSelectAll: { selected = Set(list.map(\.path)) },
                     onSelectNone: { selected = [] },
@@ -215,6 +216,7 @@ struct AppsMonthBars: View {
 // MARK: - Unused
 
 struct AppsUnusedScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     @ObservedObject private var store = AppsStore.shared
     @State private var days = 90
     @State private var selected: Set<String> = []
@@ -226,7 +228,7 @@ struct AppsUnusedScreen: View {
         let never = store.neverOpened
         let bytes = list.reduce(Int64(0)) { $0 + $1.bytes }
         let selectedApps = (list + never).filter { selected.contains($0.path) }
-        ScreenScaffold("Unused Apps", subtitle: "Based on Spotlight's last-used date (kMDItemLastUsedDate)") {
+        ScreenScaffold("Unused Apps", subtitle: "By the date each app was last opened") {
             RefreshLine(state: store.appsState) { store.loadApps(force: true) }
         } content: {
             Picker("Not opened in", selection: $days) {
@@ -289,7 +291,7 @@ struct AppsUnusedScreen: View {
                 totalCount: list.count + never.count,
                 selectedBytes: selectedApps.reduce(0) { $0 + $1.bytes },
                 actionTitle: "Uninstall Selected",
-                confirmMessage: "Selected apps and their automatically selected leftovers move to the Trash.",
+                confirmMessage: "Selected apps and their automatically selected leftovers \(settings.removal.verbPlural).",
                 busy: busy,
                 onSelectAll: { selected = Set(list.map(\.path)) },
                 onSelectNone: { selected = [] },
@@ -325,7 +327,7 @@ struct AppsVendorsScreen: View {
             .sorted { $0.bytes > $1.bytes }
         let filtered = query.isEmpty ? groups : groups.filter { $0.vendor.localizedCaseInsensitiveContains(query) || $0.apps.contains { $0.name.localizedCaseInsensitiveContains(query) } }
         let peak = Double(groups.first?.bytes ?? 1)
-        ScreenScaffold("Vendors", subtitle: "Apps grouped by the first two parts of their bundle identifier") {
+        ScreenScaffold("Vendors", subtitle: "Apps grouped by who made them") {
             RefreshLine(state: store.appsState) { store.loadApps(force: true) }
         } content: {
             TileGrid {
@@ -365,7 +367,7 @@ struct AppsArchitecturesScreen: View {
             (name, store.apps.filter { store.archMap[$0.path] != nil && store.architectureClass($0.path) == name })
         }
         let isAppleSilicon = AppsArchitecturesScreen.hostIsARM
-        ScreenScaffold("Architectures", subtitle: "Executable slices reported by lipo -archs") {
+        ScreenScaffold("Architectures", subtitle: "Which chips each app is built for") {
             RefreshLine(state: store.archState) { store.loadArchitectures(force: true) }
         } content: {
             TileGrid {
@@ -382,7 +384,7 @@ struct AppsArchitecturesScreen: View {
             }
             if isAppleSilicon, let intel = counted.first(where: { $0.0 == "Intel" }), !intel.1.isEmpty {
                 Card("Rosetta 2") {
-                    Text("\(intel.1.count) Intel-only app\(intel.1.count == 1 ? "" : "s") run translated on this Mac. Check the vendors for Apple silicon builds — native apps launch faster and use less energy.")
+                    Text("\(intel.1.count) Intel-only app\(intel.1.count == 1 ? "" : "s") run translated on this Mac. Their vendors may have Apple silicon builds.")
                         .font(Type.text(12)).foregroundStyle(Theme.muted)
                 }
             }

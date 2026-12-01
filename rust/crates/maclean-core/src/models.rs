@@ -89,16 +89,22 @@ pub struct JunkItem {
     pub device: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inode: Option<u64>,
+    /// Some folders inside could not be read: `bytes` is at least this much.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct ScanReport {
     pub items: Vec<JunkItem>,
+    /// Titles of the rules that ran out of time, so their remaining items
+    /// were left for the next scan (Mole: "time limit reached").
+    pub timed_out: Vec<String>,
 }
 
 impl ScanReport {
     pub fn new(items: Vec<JunkItem>) -> ScanReport {
-        ScanReport { items }
+        ScanReport { items, timed_out: Vec::new() }
     }
 
     pub fn total_bytes(&self) -> i64 {

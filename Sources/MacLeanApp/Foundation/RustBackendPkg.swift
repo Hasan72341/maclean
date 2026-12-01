@@ -19,6 +19,7 @@ struct PkgListPayload: Decodable, Sendable {
 struct PkgFilesPayload: Decodable, Sendable {
     let id: String
     let files: [String]
+    let bytes: Int64?
 }
 
 struct PkgAction: Decodable, Sendable {
@@ -33,8 +34,8 @@ extension RustBackend {
         try await json(PkgListPayload.self, ["pkg", "--list", "--json"], timeout: 240).receipts
     }
 
-    static func pkgFiles(_ id: String) async throws -> [String] {
-        try await json(PkgFilesPayload.self, ["pkg", "--files", id, "--json"], timeout: 120).files
+    static func pkgFiles(_ id: String) async throws -> PkgFilesPayload {
+        try await json(PkgFilesPayload.self, ["pkg", "--files", id, "--json"], timeout: 120)
     }
 
     static func pkgForget(_ id: String) async throws -> PkgAction {

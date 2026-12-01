@@ -8,7 +8,7 @@
 use std::path::Path;
 
 /// Command names a `mo` or `mole` binary accepts, with their one-line summary.
-pub const MOLE_COMMANDS: [(&str, &str); 14] = [
+pub const MOLE_COMMANDS: [(&str, &str); 17] = [
     ("clean", "Free up disk space"),
     ("uninstall", "Remove apps completely"),
     ("optimize", "Refresh caches and services"),
@@ -18,7 +18,10 @@ pub const MOLE_COMMANDS: [(&str, &str); 14] = [
     ("purge", "Remove old project artifacts"),
     ("installer", "Find and remove installer files"),
     ("slim", "Remove Intel code from universal apps"),
-    ("completion", "Print shell completion"),
+    ("touchid", "Use Touch ID for sudo"),
+    ("completion", "Set up shell completion"),
+    ("update", "Update MacLean"),
+    ("remove", "Remove MacLean from this Mac"),
     ("help", "Show help"),
     ("version", "Show version"),
     ("scan", "List junk without changing anything"),
@@ -47,6 +50,19 @@ pub fn resolve_alias(command: &str) -> Option<&'static str> {
         "lens" => Some("lens"),
         _ => None,
     }
+}
+
+static ENTERED_AS_MOLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Records that this run was started as `mo` or `mole`, so settings that
+/// differ between Mole and MacLean (defaults, log folder) follow Mole.
+pub fn set_entered_as_mole(value: bool) {
+    ENTERED_AS_MOLE.store(value, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// True for a run started as `mo` or `mole`.
+pub fn entered_as_mole() -> bool {
+    ENTERED_AS_MOLE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// True when the program was invoked as `mo` or `mole`.
@@ -98,16 +114,21 @@ pub fn help(program: &str, version: &str) -> String {
     lines.push("OPTIONS".to_string());
     lines.push("  --dry-run, -n     Preview without changing anything".to_string());
     lines.push("  --debug           Verbose logs (same as --trace)".to_string());
-    lines.push("  --whitelist       On clean/optimize: print the active whitelist".to_string());
+    lines.push("  --whitelist       On clean/optimize: choose what is protected".to_string());
     lines.push("  -h, --help        Show this help message".to_string());
-    lines.push("  --version         Show the version".to_string());
+    lines.push("  -V, --version     Show the version".to_string());
     lines.push(String::new());
     lines.push("SAFETY".to_string());
-    lines.push("  Nothing is removed without --apply --yes; --dry-run always wins.".to_string());
-    lines.push("  Items go to the Trash unless --permanent is passed.".to_string());
+    lines.push("  Commands act when run, as in Mole; --dry-run (or MOLE_DRY_RUN=1)".to_string());
+    lines.push("  previews and always wins. Uninstalled apps go to the Trash; other".to_string());
+    lines.push("  items are deleted unless MOLE_DELETE_MODE=trash or --to-trash.".to_string());
     lines.push(String::new());
-    lines.push("  ~/.config/mole/whitelist, whitelist_optimize and purge_paths are read".to_string());
-    lines.push("  in Mole's format; matching paths are never listed for removal.".to_string());
+    lines.push("SETTINGS".to_string());
+    lines.push("  ~/.config/mole (or $MOLE_CONFIG_DIR): whitelist, whitelist_optimize,".to_string());
+    lines.push("  purge_paths and status_prefs, shared with Mole. Logs go to".to_string());
+    lines.push("  ~/Library/Logs/mole unless MO_NO_OPLOG=1.".to_string());
+    lines.push(String::new());
+    lines.push("  `maclean` is the same program, previewing unless --apply --yes.".to_string());
     lines.join("\n")
 }
 
@@ -121,9 +142,11 @@ pub fn command_help(program: &str, command: &str) -> Option<String> {
             "",
             "Options:",
             "  --dry-run, -n     Preview cleanup without making changes",
-            "  --whitelist       Print the active whitelist and its file path",
+            "  --whitelist       Choose protected caches (a list off a terminal)",
+            "  --external <vol>  Clean Finder metadata on a mounted external disk",
             "  --include-caution Include items that need review",
             "  --permanent       Delete instead of moving to the Trash",
+            "  --to-trash        Move to the Trash instead of deleting",
             "  --apply --yes     Actually remove the selected items",
             "  --debug           Show detailed operation logs",
             "  -h, --help        Show this help message",
@@ -136,7 +159,8 @@ pub fn command_help(program: &str, command: &str) -> Option<String> {
             "",
             "Options:",
             "  --list            List installed apps with the name uninstall accepts",
-            "  --with-data       Start with personal data selected",
+            "  --with-data       Also remove settings and app data found by name",
+            "  --keep-data       Keep settings, containers and saved state",
             "  --dry-run, -n     Preview without making changes",
             "  --permanent       Delete instead of moving to the Trash",
             "  --apply --yes     Actually remove the selected files",
@@ -150,7 +174,7 @@ pub fn command_help(program: &str, command: &str) -> Option<String> {
             "",
             "Options:",
             "  --dry-run, -n     Preview without making changes",
-            "  --whitelist       Print the active optimize whitelist",
+            "  --whitelist       Choose the checks to skip (a list off a terminal)",
             "  --flush-dns --yes Flush the DNS cache now",
             "  -h, --help        Show this help message",
         ],
@@ -201,6 +225,11 @@ pub fn command_help(program: &str, command: &str) -> Option<String> {
             "",
             "Options:",
             "  --json            Machine-readable output",
+            "  --watch           Keep collecting; JSON lines under mo",
+            "  --interval <d>    With --watch: 1s, 500ms, or seconds",
+            "  --proc-cpu-threshold <n>  Process alert CPU percent (default 100)",
+            "  --proc-cpu-window <d>     How long it must stay above (default 5m)",
+            "  --proc-cpu-alerts=false   Turn process alerts off",
             "  -h, --help        Show this help message",
         ],
         "history" => vec![
@@ -262,18 +291,46 @@ pub fn command_help(program: &str, command: &str) -> Option<String> {
             "  -h, --help        Show this help message",
         ],
         "completion" => vec![
-            "Usage: %P% completion <bash|zsh|fish>",
+            "Usage: %P% completion [bash|zsh|fish] [--dry-run]",
             "",
-            "Print a shell completion script on stdout.",
+            "With a shell named, print its completion script on stdout. Under mo",
+            "with no shell, turn completion on in your shell's startup file.",
             "",
             "  eval \"$(%P% completion bash)\"     # current bash session",
         ],
+        "update" => vec![
+            "Usage: %P% update [--force|-f] [--nightly] [--dry-run] [--json]",
+            "",
+            "Install the newest MacLean release when it is newer than this one.",
+            "",
+            "Options:",
+            "  --force, -f       Reinstall even when up to date",
+            "  --nightly         Build the newest release on this Mac",
+            "  --dry-run         Say what would be installed",
+            "  --json            Report versions; never installs",
+            "  -h, --help        Show this help message",
+        ],
+        "remove" => vec![
+            "Usage: %P% remove [--dry-run] [--keep-data] [--json]",
+            "",
+            "Remove MacLean from this Mac: the app, its menu bar agent, links,",
+            "caches and settings. ~/.config/mole is left for Mole.",
+            "",
+            "Options:",
+            "  --dry-run         List what would be removed",
+            "  --keep-data       Keep settings and history",
+            "  --json            List what would be removed; never removes",
+            "  -h, --help        Show this help message",
+        ],
         _ => return None,
     };
-    Some(
-        body.join("\n")
-            .replace("%P%", program),
-    )
+    // Under mo, commands act when run, so --apply --yes is not offered.
+    let mole = entered_as_mole() || is_mole_entry(std::path::Path::new(program));
+    let mut body: Vec<&str> = body;
+    if mole {
+        body.retain(|line| !line.contains("--apply --yes"));
+    }
+    Some(body.join("\n").replace("%P%", program))
 }
 
 #[cfg(test)]

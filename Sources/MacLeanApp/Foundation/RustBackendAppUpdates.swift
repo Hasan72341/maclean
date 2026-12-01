@@ -9,6 +9,7 @@ struct AppUpdate: Decodable, Identifiable, Hashable, Sendable {
     let source: String
     let actionUrl: String?
     let notes: String?
+    let bytes: Int64?
 
     var id: String { "\(source):\(bundleId ?? name)" }
 

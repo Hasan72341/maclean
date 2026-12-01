@@ -312,11 +312,15 @@ final class LiveDrawingTests: XCTestCase {
         func slot(_ y: CGFloat, height: CGFloat = 20) -> LivePlaced {
             LivePlaced(rect: CGRect(x: 10, y: y, width: 100, height: height), content: .draw { _, _, _ in })
         }
-        let bands = LiveBand.split([slot(10), slot(470, height: 30), slot(480), slot(5_000), slot(40, height: 0)])
+        let bands = LiveBand.split([slot(10), slot(470, height: 30), slot(480), slot(5_000), slot(40, height: 0), slot(.infinity), slot(.greatestFiniteMagnitude)])
         XCTAssertEqual(bands.map(\.id), [0, 1, 10])
         XCTAssertEqual(bands.map(\.items.count), [2, 1, 1], "an empty slot is left out")
         XCTAssertEqual(bands[0].frame, CGRect(x: 10, y: 10, width: 100, height: 490), "a band is as tall as its slots")
         XCTAssertTrue(LiveBand.split([]).isEmpty)
+        let viewport = CGRect(x: 0, y: 450, width: 200, height: 60)
+        let visibleBands = LiveBand.split([slot(10), slot(470), slot(480), slot(5_000)], visible: viewport)
+        XCTAssertEqual(visibleBands.map(\.id), [0, 1])
+        XCTAssertEqual(visibleBands.map(\.items.count), [1, 1])
     }
 
     // MARK: Painters

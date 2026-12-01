@@ -6,7 +6,7 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
     case dashboard
     case cleanup
     case apps
-    case homebrew
+    case developer
     case privacy
     case performance
     case space
@@ -20,7 +20,7 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
         case .dashboard: return "Dashboard"
         case .cleanup: return "Cleanup"
         case .apps: return "Applications"
-        case .homebrew: return "Homebrew"
+        case .developer: return "Developer"
         case .privacy: return "Privacy"
         case .performance: return "Performance"
         case .space: return "Space & Files"
@@ -34,7 +34,7 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
         case .dashboard: return "gauge.with.dots.needle.67percent"
         case .cleanup: return "archivebox"
         case .apps: return "square.stack.3d.up"
-        case .homebrew: return "shippingbox"
+        case .developer: return "chevron.left.forwardslash.chevron.right"
         case .privacy: return "hand.raised"
         case .performance: return "speedometer"
         case .space: return "internaldrive"
@@ -46,7 +46,7 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
     var group: String {
         switch self {
         case .dashboard: return "Overview"
-        case .cleanup, .apps, .homebrew, .privacy: return "Clean"
+        case .cleanup, .apps, .developer, .privacy: return "Clean"
         case .performance, .space: return "Speed & Space"
         case .protection: return "Security"
         case .settings: return "App"
@@ -61,6 +61,7 @@ enum Route: Hashable {
     case cleanup(CleanupRoute)
     case apps(AppsRoute)
     case homebrew(HomebrewRoute)
+    case developer(DeveloperRoute)
     case privacy(PrivacyRoute)
     case performance(PerformanceRoute)
     case space(SpaceRoute)
@@ -73,6 +74,7 @@ enum Route: Hashable {
         case .cleanup(let route): return CleanupModule.title(route)
         case .apps(let route): return AppsModule.title(route)
         case .homebrew(let route): return HomebrewModule.title(route)
+        case .developer(let route): return DeveloperModule.title(route)
         case .privacy(let route): return PrivacyModule.title(route)
         case .performance(let route): return PerformanceModule.title(route)
         case .space(let route): return SpaceModule.title(route)
@@ -101,20 +103,19 @@ final class Navigator: ObservableObject {
         var title: String { path.last?.title ?? section.title }
     }
 
-    @Published var section: AppSection = .dashboard {
-        didSet { if section != oldValue { record() } }
-    }
-    @Published private(set) var stacks: [AppSection: [Route]] = [:]
+    @Published private(set) var location = Location(section: .dashboard)
+    private var stacks: [AppSection: [Route]] = [:]
 
     /// The places visited, oldest first, and which of them is showing.
     private(set) var history: [Location] = [Location(section: .dashboard)]
     private(set) var cursor = 0
     static let historyLimit = 100
-    /// Set while several changes make one move, or while travelling in the history.
-    private var recordingHeld = false
 
-    var path: [Route] { stacks[section] ?? [] }
-    var location: Location { Location(section: section, path: path) }
+    var section: AppSection {
+        get { location.section }
+        set { go(newValue) }
+    }
+    var path: [Route] { location.path }
     /// There is a screen this one was opened from.
     var canGoUp: Bool { !path.isEmpty }
     var canGoBack: Bool { cursor > 0 }
@@ -124,48 +125,34 @@ final class Navigator: ObservableObject {
     var forwardTarget: Location? { canGoForward ? history[cursor + 1] : nil }
 
     func push(_ route: Route) {
-        move { stacks[section, default: []].append(route) }
+        move(to: Location(section: section, path: path + [route]))
     }
 
     /// Up one screen.
     func pop() {
-        move(up: true) {
-            guard var stack = stacks[section], !stack.isEmpty else { return }
-            stack.removeLast()
-            stacks[section] = stack
-        }
+        move(to: Location(section: section, path: Array(path.dropLast())), up: true)
     }
 
     func popToRoot() {
-        move(up: true) { stacks[section] = [] }
+        move(to: Location(section: section), up: true)
     }
 
     /// Pops so that `index` (0-based position in `path`) is the top screen.
     /// `-1` means the section root.
     func pop(toIndex index: Int) {
-        move(up: true) {
-            guard var stack = stacks[section] else { return }
-            let keep = max(0, min(stack.count, index + 1))
-            stack.removeLast(stack.count - keep)
-            stacks[section] = stack
-        }
+        let keep = max(0, min(path.count - 1, index) + 1)
+        move(to: Location(section: section, path: Array(path.prefix(keep))), up: true)
     }
 
     /// Jump to another section, optionally pushing one screen onto its root.
     /// Without a screen the section is shown where it was left.
     func go(_ section: AppSection, _ route: Route? = nil) {
-        move {
-            self.section = section
-            if let route { stacks[section] = [route] }
-        }
+        move(to: Location(section: section, path: route.map { [$0] } ?? stacks[section] ?? []))
     }
 
     /// Opens a screen from the catalog: the section's first screen, or one page on it.
     func open(_ destination: NavDestination) {
-        move {
-            section = destination.section
-            stacks[destination.section] = destination.route.map { [$0] } ?? []
-        }
+        move(to: Location(section: destination.section, path: destination.route.map { [$0] } ?? []))
     }
 
     /// To the place the window was at before this one.
@@ -186,42 +173,30 @@ final class Navigator: ObservableObject {
         return result
     }
 
-    private func move(up: Bool = false, _ change: () -> Void) {
-        let held = recordingHeld
-        recordingHeld = true
-        change()
-        recordingHeld = held
-        record(up: up)
-    }
-
-    /// Notes where the window is now, if that is somewhere new. What lay
-    /// ahead in the history is dropped, as in a browser.
-    ///
-    /// Going up to the very screen this one was opened from is a step back
-    /// instead: a screen that closes itself once its work is done (an app
-    /// removed, a rule saved) must not leave a Back that leads into it again.
-    private func record(up: Bool = false) {
-        guard !recordingHeld else { return }
-        let now = location
-        guard history[cursor] != now else { return }
-        if up, cursor > 0, history[cursor - 1] == now {
+    /// Going up to the page we came from is a step back. Other moves
+    /// replace forward history and publish the section and path together.
+    private func move(to target: Location, up: Bool = false) {
+        guard target != location else { return }
+        if up, cursor > 0, history[cursor - 1] == target {
             cursor -= 1
-            return
+        } else {
+            history.removeSubrange((cursor + 1)...)
+            history.append(target)
+            if history.count > Self.historyLimit { history.removeFirst(history.count - Self.historyLimit) }
+            cursor = history.count - 1
         }
-        history.removeSubrange((cursor + 1)...)
-        history.append(now)
-        if history.count > Self.historyLimit { history.removeFirst(history.count - Self.historyLimit) }
-        cursor = history.count - 1
+        show(target)
     }
 
     private func travel(to index: Int) {
-        guard history.indices.contains(index) else { return }
-        let target = history[index]
+        guard history.indices.contains(index), index != cursor else { return }
         cursor = index
-        recordingHeld = true
+        show(history[index])
+    }
+
+    private func show(_ target: Location) {
         stacks[target.section] = target.path
-        section = target.section
-        recordingHeld = false
+        location = target
     }
 }
 
@@ -234,7 +209,7 @@ struct SectionRootView: View {
         case .dashboard: MonitorModule.root()
         case .cleanup: CleanupModule.root()
         case .apps: AppsModule.root()
-        case .homebrew: HomebrewModule.root()
+        case .developer: DeveloperHubScreen()
         case .privacy: PrivacyModule.root()
         case .performance: PerformanceModule.root()
         case .space: SpaceModule.root()
@@ -254,6 +229,7 @@ struct RouteView: View {
         case .cleanup(let route): CleanupModule.destination(route)
         case .apps(let route): AppsModule.destination(route)
         case .homebrew(let route): HomebrewModule.destination(route)
+        case .developer(let route): DeveloperModule.destination(route)
         case .privacy(let route): PrivacyModule.destination(route)
         case .performance(let route): PerformanceModule.destination(route)
         case .space(let route): SpaceModule.destination(route)

@@ -7,6 +7,9 @@ import MacLeanCore
 /// against the user's edits and custom rules, and it alone changes the book.
 /// The app holds a copy to draw from, read when first needed and after every
 /// change it asks for. Reading it takes the binary a few milliseconds.
+///
+/// Screens draw a cached snapshot while one background request reads the book.
+/// Failed reads are retried on demand with increasing delays.
 enum EngineRules {
     struct Catalog: Sendable {
         var bookPath = ""
@@ -17,9 +20,19 @@ enum EngineRules {
         var enabled: Set<String> = []
         var overrides: [String: RuleOverride] = [:]
         var custom: [CustomRule] = []
+        /// Rules the engine has that this app cannot show, and why. The
+        /// engine still scans with them.
+        var unread: [String] = []
         /// Why the engine could not be asked, if it could not.
         var failure: String?
+        /// Where each rule is in `rules`, by id.
+        fileprivate var positions: [String: Int] = [:]
+
+        func rule(id: String) -> JunkRule? { positions[id].map { rules[$0] } }
     }
+
+    /// Posted on the main thread when a background read completes.
+    static let didLoad = Notification.Name("EngineRules.didLoad")
 
     /// One folder a rule looks in, and what is there now.
     struct Root: Decodable, Sendable, Hashable {
@@ -31,28 +44,59 @@ enum EngineRules {
 
     private final class Store: @unchecked Sendable {
         private let lock = NSLock()
-        private var catalog: Catalog?
-        private var validated: (rule: CustomRule, result: Result<String, RustBackendError>)?
+        private var cached = Catalog()
+        private var loaded = false
+        private var failures = 0
+        private var retryAfter = Date.distantPast
+        private var pending: (id: UUID, task: Task<Void, Never>)?
 
-        func current(load: () -> Catalog) -> Catalog {
-            lock.lock(); defer { lock.unlock() }
-            if let catalog { return catalog }
-            let loaded = load()
-            // A failure is not kept: the next reader asks again.
-            if loaded.failure == nil { catalog = loaded }
-            return loaded
+        func snapshot() -> (Catalog, Task<Void, Never>?) {
+            lock.withLock {
+                if pending == nil, !loaded, Date() >= retryAfter {
+                    let id = UUID()
+                    let task = Task.detached(priority: .utility) { [self] in
+                        let result: Catalog
+                        do {
+                            let data = try await RustBackend.data(["rules", "--json", "--detail"], timeout: 5)
+                            result = try EngineRules.decode(data)
+                        } catch {
+                            result = Catalog(failure: error.localizedDescription)
+                        }
+                        if finish(result, id: id) {
+                            await MainActor.run { NotificationCenter.default.post(name: EngineRules.didLoad, object: nil) }
+                        }
+                    }
+                    pending = (id, task)
+                }
+                return (cached, pending?.task)
+            }
+        }
+
+        private func finish(_ result: Catalog, id: UUID) -> Bool {
+            lock.withLock {
+                guard pending?.id == id else { return false }
+                pending = nil
+                cached = result
+                loaded = result.failure == nil
+                if !loaded {
+                    failures = min(failures + 1, 6)
+                    retryAfter = Date().addingTimeInterval(min(60, pow(2, Double(failures))))
+                }
+                return true
+            }
         }
 
         func set(_ value: Catalog?) {
-            lock.lock(); catalog = value; validated = nil; lock.unlock()
-        }
-
-        func validation(of rule: CustomRule, check: () -> Result<String, RustBackendError>) -> Result<String, RustBackendError> {
-            lock.lock(); defer { lock.unlock() }
-            if let validated, validated.rule == rule { return validated.result }
-            let result = check()
-            validated = (rule, result)
-            return result
+            let task = lock.withLock {
+                let task = pending?.task
+                pending = nil
+                cached = value ?? Catalog()
+                loaded = value != nil
+                failures = 0
+                retryAfter = .distantPast
+                return task
+            }
+            task?.cancel()
         }
     }
 
@@ -60,15 +104,23 @@ enum EngineRules {
 
     // MARK: Reading
 
-    static var catalog: Catalog {
-        store.current {
-            do {
-                return try decode(RustBackend.blocking(["rules", "--json", "--detail"]))
-            } catch {
-                return Catalog(failure: error.localizedDescription)
-            }
+    /// A UI read starts a refresh if needed and immediately returns the snapshot.
+    static var catalog: Catalog { store.snapshot().0 }
+
+    /// For operations that need the rules before continuing.
+    @discardableResult
+    static func load() async -> Catalog {
+        while true {
+            let (snapshot, task) = store.snapshot()
+            guard let task else { return snapshot }
+            await task.value
         }
     }
+
+    static func warm() { _ = catalog }
+
+    /// Why the book could not be read, when it could not.
+    static var failure: String? { catalog.failure }
 
     /// The rules a scan uses: every rule that is switched on.
     static var all: [JunkRule] {
@@ -77,7 +129,7 @@ enum EngineRules {
     }
 
     static var resolved: [JunkRule] { catalog.rules }
-    static func rule(id: String) -> JunkRule? { catalog.rules.first { $0.id == id } }
+    static func rule(id: String) -> JunkRule? { catalog.rule(id: id) }
     static func bundled(id: String) -> JunkRule? { catalog.bundled.first { $0.id == id } }
     static func isEnabled(_ id: String) -> Bool { catalog.enabled.contains(id) }
     static func isCustom(_ id: String) -> Bool { catalog.custom.contains { $0.id == id } }
@@ -115,20 +167,17 @@ enum EngineRules {
     static func importData(_ data: Data) throws { try change(["rules", "--rule-import"], stdin: data) }
     static func exportData() throws -> Data { try RustBackend.blocking(["rules", "--rule-export"]) }
 
-    /// The folder a custom rule would clean, relative to the home folder, or
-    /// why the engine will not take the rule. Asked once per draft: a view
-    /// that reads it on every redraw starts no process for the same draft.
-    static func validation(of rule: CustomRule) -> Result<String, RustBackendError> {
-        store.validation(of: rule) {
-            struct Answer: Decodable { let relativePath: String }
-            do {
-                let data = try RustBackend.blocking(["rules", "--rule-validate"], stdin: try RustBackend.makeEncoder().encode(rule))
-                return .success(try JSONDecoder().decode(Answer.self, from: data).relativePath)
-            } catch let error as RustBackendError {
-                return .failure(error)
-            } catch {
-                return .failure(.decode(error.localizedDescription))
-            }
+    /// The folder a custom rule would clean, or why the engine refuses it.
+    static func validation(of rule: CustomRule) async -> Result<String, RustBackendError> {
+        struct Answer: Decodable { let relativePath: String }
+        do {
+            let data = try RustBackend.makeEncoder().encode(rule)
+            let answer = try await RustBackend.json(Answer.self, ["rules", "--rule-validate"], stdin: data, timeout: 5)
+            return .success(answer.relativePath)
+        } catch let error as RustBackendError {
+            return .failure(error)
+        } catch {
+            return .failure(.decode(error.localizedDescription))
         }
     }
 
@@ -140,7 +189,7 @@ enum EngineRules {
     // MARK: Wire
 
     private struct Wire: Decodable {
-        struct Place: Decodable { let kind: String; let path: String? }
+        struct Place: Decodable { let kind: String; let path: String?; let paths: [String]? }
         struct Mode: Decodable { let kind: String; let olderThanDays: Int? }
         struct Rule: Decodable {
             let id: String
@@ -157,9 +206,26 @@ enum EngineRules {
             let enabled: Bool
         }
 
+        /// A rule, or the reason it could not be read: one rule in a shape
+        /// this app does not know must not cost the whole book.
+        enum Entry: Decodable {
+            case rule(Rule)
+            case unread(String)
+
+            init(from decoder: Decoder) throws {
+                do {
+                    self = .rule(try Rule(from: decoder))
+                } catch {
+                    struct Name: Decodable { let id: String? }
+                    let id = (try? Name(from: decoder))?.id ?? "a rule"
+                    self = .unread("\(id): \(RustBackendError.describe(error))")
+                }
+            }
+        }
+
         let bookPath: String
-        let rules: [Rule]
-        let bundled: [Rule]
+        let rules: [Entry]
+        let bundled: [Entry]
         let overrides: [String: RuleOverride]
         let custom: [CustomRule]
     }
@@ -168,10 +234,12 @@ enum EngineRules {
         let location: Location
         switch (rule.location.kind, rule.location.path) {
         case ("home", let path?): location = .home(path)
+        case ("homeEach", _) where rule.location.paths != nil: location = .homeEach(rule.location.paths ?? [])
         case ("absolute", let path?): location = .absolute(path)
         case ("volumeTrashes", _): location = .volumeTrashes
         case ("containerCaches", _): location = .containerCaches
         case ("containerSubpath", let path?): location = .containerSubpath(path)
+        case ("tool", let id?): location = .tool(id)
         default: throw RustBackendError.decode("rule \(rule.id) has an unknown location \(rule.location.kind)")
         }
         let mode: RuleMode
@@ -194,9 +262,23 @@ enum EngineRules {
             throw RustBackendError.decode(error.localizedDescription)
         }
         var catalog = Catalog(bookPath: wire.bookPath, overrides: wire.overrides, custom: wire.custom)
-        catalog.rules = try wire.rules.map(rule)
-        catalog.bundled = try wire.bundled.map(rule)
-        catalog.enabled = Set(wire.rules.filter(\.enabled).map(\.id))
+        for entry in wire.rules {
+            switch entry {
+            case .unread(let why): catalog.unread.append(why)
+            case .rule(let wired):
+                do {
+                    let read = try rule(wired)
+                    catalog.positions[read.id] = catalog.rules.count
+                    catalog.rules.append(read)
+                    if wired.enabled { catalog.enabled.insert(read.id) }
+                } catch {
+                    catalog.unread.append(error.localizedDescription)
+                }
+            }
+        }
+        for case .rule(let wired) in wire.bundled {
+            if let read = try? rule(wired) { catalog.bundled.append(read) }
+        }
         return catalog
     }
 }

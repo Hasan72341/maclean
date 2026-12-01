@@ -36,6 +36,12 @@ impl PermissionReport {
     }
 }
 
+/// Whether this process has Full Disk Access, proven rather than assumed:
+/// the person's privacy database opens only with that grant.
+pub fn has_full_disk_access(home: &Path) -> bool {
+    std::fs::File::open(database_url(home)).is_ok()
+}
+
 pub fn database_url(home: &Path) -> PathBuf {
     home.join("Library/Application Support/com.apple.TCC/TCC.db")
 }

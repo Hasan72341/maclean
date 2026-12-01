@@ -49,6 +49,7 @@ pub fn clean_protected_stores(
     require_root: bool,
     options: &ProtectedStoreCleanOptions,
 ) -> DeepCleanResult {
+    let _removing = apply.then(crate::interrupt::Removing::start);
     let mut result = DeepCleanResult::default();
     if require_root && unsafe { libc::geteuid() } != 0 {
         result.failed.push(DeepCleanFailure {
@@ -117,6 +118,10 @@ pub fn clean_protected_stores(
             if !apply {
                 continue;
             }
+            if crate::interrupt::stop_requested() {
+                result.failed.push(DeepCleanFailure { path: canonical, reason: crate::interrupt::NOT_REACHED.to_string() });
+                continue;
+            }
             if let Err(error) = safety::validate_identity(&canonical, item.device, item.inode) {
                 result.failed.push(DeepCleanFailure {
                     path: canonical,
@@ -155,6 +160,7 @@ pub fn clean_mail_trash(
     permanent: bool,
     home: &Path,
 ) -> DeepCleanResult {
+    let _removing = apply.then(crate::interrupt::Removing::start);
     let mut result = DeepCleanResult::default();
     for mailbox in &report.mailboxes {
         let mailbox_path = safety::resolve(&mailbox.path);
@@ -171,6 +177,10 @@ pub fn clean_mail_trash(
             }
             result.planned.push(path.clone());
             if !apply {
+                continue;
+            }
+            if crate::interrupt::stop_requested() {
+                result.failed.push(DeepCleanFailure { path, reason: crate::interrupt::NOT_REACHED.to_string() });
                 continue;
             }
             match removal::remove(Path::new(&path), permanent, home) {
@@ -212,6 +222,7 @@ pub fn clean_photos_duplicates(
     permanent: bool,
     home: &Path,
 ) -> DeepCleanResult {
+    let _removing = apply.then(crate::interrupt::Removing::start);
     let mut result = DeepCleanResult::default();
     let mut seen: HashSet<String> = HashSet::new();
     for group in &report.exact_groups {
@@ -241,6 +252,10 @@ pub fn clean_photos_duplicates(
             }
             result.planned.push(canonical.clone());
             if !apply {
+                continue;
+            }
+            if crate::interrupt::stop_requested() {
+                result.failed.push(DeepCleanFailure { path: canonical, reason: crate::interrupt::NOT_REACHED.to_string() });
                 continue;
             }
             match removal::remove(Path::new(&canonical), permanent, home) {

@@ -3,6 +3,7 @@
 //! deletes the installed files; it only removes the package database entry.
 use crate::process_runner::run;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -27,6 +28,13 @@ pub struct PkgAction {
     pub output: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PkgFiles {
+    pub files: Vec<String>,
+    pub bytes: u64,
+}
+
 pub fn list() -> Result<Vec<PkgReceipt>, String> {
     let output = run_pkgutil(&["--pkgs"])?;
     let mut receipts = Vec::new();
@@ -38,13 +46,39 @@ pub fn list() -> Result<Vec<PkgReceipt>, String> {
     Ok(receipts)
 }
 
-pub fn files(id: &str) -> Result<Vec<String>, String> {
+pub fn files(id: &str) -> Result<PkgFiles, String> {
+    let info = run_pkgutil(&["--pkg-info", id])?;
+    let receipt = parse_info(id, &info);
+    let base = Path::new(receipt.volume.as_deref().unwrap_or("/"))
+        .join(receipt.location.as_deref().unwrap_or("/").trim_start_matches('/'));
     let output = run_pkgutil(&["--files", id])?;
-    Ok(output
+    let files: Vec<String> = output
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .map(str::to_string)
+        .collect();
+    let bytes = files
+        .iter()
+        .filter_map(|file| std::fs::symlink_metadata(base.join(file)).ok())
+        .map(|metadata| metadata.len())
+        .sum();
+    Ok(PkgFiles { files, bytes })
+}
+
+/// Where a receipt's files are on disk: its volume and install location
+/// joined to each path `pkgutil --files` lists.
+pub fn payload(id: &str) -> Result<Vec<std::path::PathBuf>, String> {
+    let info = run_pkgutil(&["--pkg-info", id])?;
+    let receipt = parse_info(id, &info);
+    let base = Path::new(receipt.volume.as_deref().unwrap_or("/"))
+        .join(receipt.location.as_deref().unwrap_or("/").trim_start_matches('/'));
+    let output = run_pkgutil(&["--files", id])?;
+    Ok(output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.split('/').any(|part| part == ".."))
+        .map(|line| base.join(line))
         .collect())
 }
 

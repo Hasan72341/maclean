@@ -13,8 +13,10 @@ enum SpaceSort: String, CaseIterable, Identifiable {
 struct SpaceFileList: View {
     let files: [SpaceFile]
     var title: String = "Files"
-    var actionTitle: String = "Move to Trash"
-    var activityTitle: String = "Moved files to Trash"
+    /// Nil: "Delete" or "Move to Trash", as Settings → General says.
+    var actionTitle: String? = nil
+    /// Nil: "Files deleted" or "Files moved to Trash".
+    var activityTitle: String? = nil
     var confirmMessage: String? = nil
     var preselect: ((SpaceFile) -> Bool)? = nil
     var badge: ((SpaceFile) -> (String, Color)?)? = nil
@@ -26,6 +28,7 @@ struct SpaceFileList: View {
     var secondary: (([SpaceFile]) async -> RemovalSummary)? = nil
 
     @ObservedObject private var store = SpaceStore.shared
+    @ObservedObject private var settings = SettingsStore.shared
     @EnvironmentObject private var nav: Navigator
     @State private var selection = Set<String>()
     @State private var search = ""
@@ -70,12 +73,12 @@ struct SpaceFileList: View {
                     selectedCount: selection.count,
                     totalCount: files.count,
                     selectedBytes: selectedFiles.reduce(0) { $0 + $1.bytes },
-                    actionTitle: actionTitle,
+                    actionTitle: actionTitle ?? settings.removal.actionTitle,
                     confirmMessage: confirmMessage,
                     busy: busy,
                     onSelectAll: { selection = Set(shown.filter { SpaceSafety.canRemove($0.path) }.map(\.path)) },
                     onSelectNone: { selection = [] },
-                    action: { run(remove ?? { await store.trash($0, title: activityTitle) }) }
+                    action: { run(remove ?? { await store.trash($0, title: activityTitle ?? "Files \(RemovalPreference.wording.doneShort)") }) }
                 )
                 if let secondaryTitle, let secondary {
                     HStack {

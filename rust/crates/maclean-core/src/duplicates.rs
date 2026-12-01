@@ -2,7 +2,7 @@ use crate::fastwalk;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::fs::File;
 use std::io::Read;
@@ -102,12 +102,15 @@ fn collect_files_sequential(dir: &Path, min_bytes: i64, out: &mut Vec<(PathBuf, 
 
 pub fn scan(directories: &[PathBuf], min_bytes: i64) -> Vec<DuplicateGroup> {
     let mut by_size: HashMap<i64, Vec<PathBuf>> = HashMap::new();
+    let mut seen = HashSet::new();
     for directory in directories {
         let directory = PathBuf::from(crate::safety::resolve(&directory.to_string_lossy()));
         let mut files = Vec::new();
         collect_files(&directory, min_bytes, &mut files);
         for (path, size) in files {
-            by_size.entry(size).or_default().push(path);
+            if seen.insert(path.clone()) {
+                by_size.entry(size).or_default().push(path);
+            }
         }
     }
 
@@ -172,6 +175,42 @@ pub fn sha256_file(path: &Path) -> Option<String> {
     Some(hex)
 }
 
+/// Check a scanned duplicate again without following a substituted symlink.
+/// Return its identity only when its contents and metadata stayed stable while
+/// hashing, so callers can check the same file immediately before removal.
+pub fn verified_copy(path: &Path, expected_hash: &str, expected_size: i64) -> Option<std::fs::Metadata> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new().read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()?;
+    let before = file.metadata().ok()?;
+    if !before.is_file() || before.len() != u64::try_from(expected_size).ok()? {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer).ok()?;
+        if count == 0 { break; }
+        hasher.update(&buffer[..count]);
+    }
+    let hash = format!("{:x}", hasher.finalize());
+    let after = file.metadata().ok()?;
+    let current = std::fs::symlink_metadata(path).ok()?;
+    (hash == expected_hash && same_metadata(&before, &after) && same_metadata(&before, &current)).then_some(before)
+}
+
+fn same_metadata(before: &std::fs::Metadata, current: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    current.is_file() && current.dev() == before.dev() && current.ino() == before.ino()
+        && current.len() == before.len() && current.mtime() == before.mtime()
+        && current.mtime_nsec() == before.mtime_nsec() && current.ctime() == before.ctime()
+        && current.ctime_nsec() == before.ctime_nsec()
+}
+
+pub fn copy_unchanged(path: &Path, verified: &std::fs::Metadata) -> bool {
+    std::fs::symlink_metadata(path).map(|current| same_metadata(verified, &current)).unwrap_or(false)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SimilarImageGroup {
     pub paths: Vec<String>,
@@ -196,6 +235,7 @@ pub fn scan_similar_images(
     max_images: usize,
 ) -> Vec<SimilarImageGroup> {
     let mut candidates: Vec<(PathBuf, i64)> = Vec::new();
+    let mut seen = HashSet::new();
     for directory in directories {
         if candidates.len() >= max_images {
             break;
@@ -204,7 +244,7 @@ pub fn scan_similar_images(
         let mut found = Vec::new();
         collect_files_sequential(&directory, min_bytes, &mut found);
         for (path, size) in found {
-            if is_image(&path.to_string_lossy()) {
+            if is_image(&path.to_string_lossy()) && seen.insert(path.clone()) {
                 candidates.push((path, size));
                 if candidates.len() >= max_images {
                     break;
@@ -478,5 +518,14 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].paths.len(), 2);
         assert_eq!(groups[0].wasted_bytes(), 2048);
+    }
+
+    #[test]
+    fn overlapping_roots_do_not_make_a_file_its_own_duplicate() {
+        let dir = tempfile::tempdir().unwrap();
+        let child = dir.path().join("nested");
+        std::fs::create_dir(&child).unwrap();
+        std::fs::write(child.join("only.bin"), b"only copy").unwrap();
+        assert!(scan(&[dir.path().to_path_buf(), child], 1).is_empty());
     }
 }

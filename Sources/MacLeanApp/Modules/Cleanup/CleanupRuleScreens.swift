@@ -26,18 +26,16 @@ enum RuleText {
 /// Catalog row: on/off switch plus a navigating row.
 private struct CatalogRuleRow: View {
     let rule: JunkRule
-    @ObservedObject private var lab = RuleLab.shared
-    @ObservedObject private var store = CleanupStore.shared
+    let enabled: Bool
+    let findings: String
     @ObservedObject private var trace = ScanTrace.shared
     @EnvironmentObject private var nav: Navigator
     @State private var hovering = false
 
     var body: some View {
-        let enabled = lab.isEnabled(rule.id)
-        let found = store.items(rule: rule.id)
         let stat = trace.ruleStats[rule.id]
         HStack(spacing: 10) {
-            Toggle("", isOn: lab.enabledBinding(rule.id))
+            Toggle("", isOn: RuleLab.shared.enabledBinding(rule.id))
                 .toggleStyle(.switch)
                 .controlSize(.mini)
                 .labelsHidden()
@@ -63,7 +61,7 @@ private struct CatalogRuleRow: View {
                     if let stat, stat.status == .done {
                         Text(String(format: "%.2fs", stat.seconds)).font(Type.mono(10)).foregroundStyle(Theme.faint)
                     }
-                    Text(store.hasResults ? (found.isEmpty ? "0" : "\(Format.count(found.count)) · \(Format.bytes(store.bytes(found)))") : "—")
+                    Text(findings)
                         .font(Type.mono(12, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
                     Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.faint)
                 }
@@ -100,7 +98,7 @@ struct ExcludesEditor: View {
                     .buttonStyle(EditorialButtonStyle(kind: .secondary))
                     .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
             }
-            Text("Matched against each entry's name. A trailing * matches any name starting with the text before it.")
+            Text("Matches an entry's name. End with * to match by prefix.")
                 .font(Type.text(10)).foregroundStyle(Theme.faint)
         }
     }
@@ -173,7 +171,7 @@ struct RuleTestCard: View {
                     HStack {
                         Text(Format.abbreviated(item.path)).font(Type.mono(10)).lineLimit(1).truncationMode(.middle)
                         Spacer()
-                        Text(Format.bytes(item.bytes)).font(Type.mono(10, weight: .semibold)).monospacedDigit()
+                        Text(item.sizeText).font(Type.mono(10, weight: .semibold)).monospacedDigit()
                         Button("Reveal") { EngineActions.reveal(item.path) }.buttonStyle(EditorialButtonStyle(kind: .inline))
                     }
                 }
@@ -215,20 +213,22 @@ struct CleanupRulesCatalogScreen: View {
     }
 
     var body: some View {
-        let all = lab.rules
+        let catalog = EngineRules.catalog
+        let all = catalog.rules
+        let findings = Dictionary(uniqueKeysWithValues: store.ruleTallies(store.items).map { ($0.id, $0) })
         let rules = all.filter { rule in
             let text = query.isEmpty || rule.title.localizedCaseInsensitiveContains(query) || rule.id.localizedCaseInsensitiveContains(query) || CleanupText.location(rule).localizedCaseInsensitiveContains(query)
             guard text else { return false }
             switch filter {
             case .all: return true
-            case .matched: return !store.items(rule: rule.id).isEmpty
+            case .matched: return findings[rule.id] != nil
             case .custom: return rule.origin == .custom
             case .edited: return rule.origin == .edited
-            case .off: return !lab.isEnabled(rule.id)
+            case .off: return !catalog.enabled.contains(rule.id)
             }
         }
-        let active = all.filter { lab.isEnabled($0.id) }
-        ScreenScaffold("Rules", subtitle: "Every location the engine scans. Switch rules off, edit them or add your own.") {
+        let active = all.filter { catalog.enabled.contains($0.id) }
+        ScreenScaffold("Rules", subtitle: "Every location a scan covers") {
             HStack(spacing: 8) {
                 Button("New Rule") { nav.push(.cleanup(.newRule)) }.buttonStyle(EditorialButtonStyle(kind: .primary))
                 Menu("More") {
@@ -247,10 +247,10 @@ struct CleanupRulesCatalogScreen: View {
         } content: {
             TileGrid(minWidth: 130) {
                 StatTile(label: "Active", value: Format.count(active.count), detail: "of \(Format.count(all.count))", tint: Theme.success, icon: "books.vertical")
-                StatTile(label: "Off", value: Format.count(lab.disabledCount), tint: Theme.muted)
+                StatTile(label: "Off", value: Format.count(all.count - active.count), tint: Theme.muted)
                 StatTile(label: "Custom", value: Format.count(lab.customCount), tint: Theme.accent)
                 StatTile(label: "Edited", value: Format.count(lab.editedCount), tint: Theme.info)
-                StatTile(label: "Matched last scan", value: Format.count(all.filter { !store.items(rule: $0.id).isEmpty }.count))
+                StatTile(label: "Matched last scan", value: Format.count(all.filter { findings[$0.id] != nil }.count))
                 StatTile(label: "Caution", value: Format.count(active.filter { $0.risk == .caution }.count), tint: Theme.warning)
                 StatTile(label: "Admin", value: Format.count(active.filter(\.requiresRoot).count), tint: Theme.danger)
             }
@@ -265,18 +265,32 @@ struct CleanupRulesCatalogScreen: View {
                 Spacer()
                 Text("\(Format.count(rules.count)) shown").font(Type.text(11)).foregroundStyle(Theme.muted)
             }
-            Text("Changes are saved to \(Format.abbreviated(lab.bookURL.path)) and apply to the next scan, in the app and in the maclean CLI.")
+            Text("Saved to \(Format.abbreviated(lab.bookURL.path)). Applies from the next scan.")
                 .font(Type.text(11)).foregroundStyle(Theme.faint)
             let custom = rules.filter { $0.origin == .custom }
-            if !custom.isEmpty {
-                SectionHeader(title: "Custom rules", detail: "\(custom.count) rules")
-                ForEach(custom) { CatalogRuleRow(rule: $0) }
-            }
-            ForEach(JunkCategory.allCases, id: \.self) { category in
-                let group = rules.filter { $0.category == category && $0.origin != .custom }
-                if !group.isEmpty {
-                    SectionHeader(title: category.title, detail: "\(group.filter { lab.isEnabled($0.id) }.count)/\(group.count) on · \(Format.bytes(store.bytes(group.flatMap { store.items(rule: $0.id) })))")
-                    ForEach(group) { CatalogRuleRow(rule: $0) }
+            let byCategory = Dictionary(grouping: rules.filter { $0.origin != .custom }, by: \.category)
+            LazyVStack(alignment: .leading, spacing: 8) {
+                if !custom.isEmpty {
+                    Section {
+                        ForEach(custom) { rule in
+                            row(rule, enabled: catalog.enabled.contains(rule.id), tally: findings[rule.id])
+                        }
+                    } header: {
+                        SectionHeader(title: "Custom rules", detail: "\(custom.count) rules")
+                    }
+                }
+                ForEach(JunkCategory.allCases, id: \.self) { category in
+                    if let group = byCategory[category] {
+                        Section {
+                            ForEach(group) { rule in
+                                row(rule, enabled: catalog.enabled.contains(rule.id), tally: findings[rule.id])
+                            }
+                        } header: {
+                            let enabledCount = group.count { catalog.enabled.contains($0.id) }
+                            let bytes = group.reduce(Int64(0)) { $0 + (findings[$1.id]?.bytes ?? 0) }
+                            SectionHeader(title: category.title, detail: "\(enabledCount)/\(group.count) on · \(Format.bytes(bytes))")
+                        }
+                    }
                 }
             }
             if rules.isEmpty {
@@ -285,6 +299,11 @@ struct CleanupRulesCatalogScreen: View {
                 }
             }
         }
+    }
+
+    private func row(_ rule: JunkRule, enabled: Bool, tally: CleanupStore.RuleTally?) -> some View {
+        let findings = tally.map { "\(Format.count($0.count)) · \(Format.bytes($0.bytes))" }
+        return CatalogRuleRow(rule: rule, enabled: enabled, findings: findings ?? (store.hasResults ? "0" : "—"))
     }
 }
 
@@ -484,7 +503,7 @@ private struct BundledRuleEditor: View {
                     }
                 }
                 if base.requiresRoot {
-                    Text("Needs administrator rights. Scanned and cleaned only from Administrator Items or `sudo maclean`.")
+                    Text("Needs administrator rights: runs only from Administrator Items.")
                         .font(Type.text(11)).foregroundStyle(Theme.warning)
                 }
             }
@@ -499,7 +518,7 @@ private struct BundledRuleEditor: View {
                 KeyValueRow(key: "Category", value: base.category.title)
                 KeyValueRow(key: "Location", value: CleanupText.location(base), mono: true)
                 KeyValueRow(key: "Mode", value: CleanupText.mode(base))
-                Text("Locations of built-in rules cannot be changed. To clean a different folder, create a custom rule.")
+                Text("To clean a different folder, add a custom rule.")
                     .font(Type.text(11)).foregroundStyle(Theme.muted)
             }
             RuleTestCard(ruleID: base.id, draft: .edited(base.id, override))
@@ -528,13 +547,12 @@ struct CustomRuleEditorScreen: View {
     @State private var loaded = false
     @State private var preview: (exists: Bool, entries: Int, isDirectory: Bool)?
 
-    /// The engine's verdict on the draft: where it would clean, or why not.
-    private var validation: Result<String, Error> {
-        EngineRules.validation(of: draft).mapError { $0 as Error }
-    }
+    @State private var checkedDraft: CustomRule?
+    @State private var verdict: Result<String, RustBackendError>?
 
     var body: some View {
-        let valid: Bool = { if case .success = validation { return true }; return false }()
+        let validation = checkedDraft == draft ? verdict : nil
+        let valid: Bool = { if case .success? = validation { return true }; return false }()
         ScreenScaffold(existing == nil ? "New Rule" : "Edit \(existing?.title ?? "")", subtitle: existing == nil ? "Clean a folder the built-in rules do not cover" : "Custom rule · \(draft.id)") {
             HStack(spacing: 8) {
                 if let existing {
@@ -576,13 +594,13 @@ struct CustomRuleEditorScreen: View {
                     }
                 }
                 switch validation {
-                case .success(let relative):
+                case .success(let relative)?:
                     HStack(spacing: 6) {
                         Image(systemName: preview?.exists == true ? "checkmark.circle.fill" : "circle.dashed")
                             .foregroundStyle(preview?.exists == true ? Theme.success : Theme.warning)
                         Text("~/" + relative).font(Type.mono(11)).foregroundStyle(Theme.ink)
                         if let preview {
-                            Text(preview.exists ? (preview.isDirectory ? "· \(Format.count(preview.entries)) entries" : "· is a file, not a folder") : "· does not exist yet (the rule will simply find nothing)")
+                            Text(preview.exists ? (preview.isDirectory ? "· \(Format.count(preview.entries)) entries" : "· is a file, not a folder") : "· does not exist yet (the rule finds nothing)")
                                 .font(Type.text(11)).foregroundStyle(preview.exists && preview.isDirectory ? Theme.muted : Theme.warning)
                         }
                         Spacer()
@@ -591,13 +609,17 @@ struct CustomRuleEditorScreen: View {
                                 .buttonStyle(EditorialButtonStyle(kind: .inline))
                         }
                     }
-                case .failure(let error):
+                case .failure(let error)?:
                     if !draft.relativePath.isEmpty || !draft.title.isEmpty {
                         Label(error.localizedDescription, systemImage: "exclamationmark.octagon")
                             .font(Type.text(11)).foregroundStyle(Theme.danger)
                     }
+                case nil:
+                    if !draft.relativePath.isEmpty {
+                        Text("Checking rule…").font(Type.text(11)).foregroundStyle(Theme.muted)
+                    }
                 }
-                Text("Custom rules can only target folders inside your home folder. Keychains, Mail, Messages, Photos, iCloud Drive, SSH keys and top-level folders such as Documents are refused.")
+                Text("Only folders inside your home folder. Keychains, Mail, Messages, Photos, iCloud Drive, SSH keys and top-level folders are refused.")
                     .font(Type.text(10)).foregroundStyle(Theme.faint)
             }
             Card("What to clean") {
@@ -625,7 +647,7 @@ struct CustomRuleEditorScreen: View {
                 Toggle("Pre-select items found by this rule", isOn: $draft.autoselect)
                     .toggleStyle(EditorialToggleStyle())
                     .disabled(draft.mode == .largeFiles)
-                Text(draft.mode == .largeFiles ? "Large-file rules are report only and never pre-selected." : "Leave this off until a test shows only what you expect. Items still go to the Trash unless permanent delete is on.")
+                Text(draft.mode == .largeFiles ? "Large-file rules are report only and never pre-selected." : "Leave this off until a test shows only what you expect.")
                     .font(Type.text(11)).foregroundStyle(Theme.muted)
             }
             Card("Excluded names", trailing: "\(draft.excludes.count)") {
@@ -641,22 +663,31 @@ struct CustomRuleEditorScreen: View {
                 draft.relativePath = "~/" + existing.relativePath
             }
         }
-        .task(id: draft.relativePath) {
-            guard case .success(let relative) = validation else { preview = nil; return }
+        .task(id: draft) {
+            let candidate = draft
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+            let result = await EngineRules.validation(of: candidate)
+            guard !Task.isCancelled, draft == candidate else { return }
+            preview = nil
+            verdict = result
+            checkedDraft = candidate
+            guard case .success(let relative) = result else { return }
             let url = EngineActions.home.appendingPathComponent(relative)
-            preview = await engine {
+            let measured = await engine {
                 var isDir: ObjCBool = false
                 let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
                 let entries = (try? FileManager.default.contentsOfDirectory(atPath: url.path))?.count ?? 0
                 return (exists, entries, isDir.boolValue)
             }
+            guard !Task.isCancelled, draft == candidate else { return }
+            preview = measured
         }
     }
 
     private var modeHelp: String {
         switch draft.mode {
-        case .contents: return "Each file and folder directly inside the folder becomes one item. The folder itself is kept. Best for caches."
-        case .whole: return "The folder is one item and is removed as a whole. Best for a single cache folder an app recreates."
+        case .contents: return "Each entry inside the folder is one item. The folder is kept."
+        case .whole: return "The folder is one item and is removed whole."
         case .largeFiles: return "Lists files above the large-file threshold anywhere inside. Never pre-selected."
         }
     }
@@ -808,7 +839,7 @@ struct CleanupScanConsoleScreen: View {
                         ForEach(ScanVerbosity.allCases) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.segmented).labelsHidden().flexibleWidth(240)
-                    .help("What the console shows. Trace also shows every measured path; new lines follow the same detail.")
+                    .help("How much the console shows")
                     Toggle("Follow", isOn: $follow).toggleStyle(EditorialToggleStyle())
                     Spacer()
                     Button("Rule timings") { nav.push(.cleanup(.ruleTimings)) }.buttonStyle(EditorialButtonStyle(kind: .inline))

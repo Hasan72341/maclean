@@ -22,7 +22,7 @@ impl Shell {
     }
 }
 
-pub const COMMANDS: [(&str, &str); 21] = [
+pub const COMMANDS: [(&str, &str); 25] = [
     ("clean", "Free up disk space"),
     ("uninstall", "Remove apps completely"),
     ("optimize", "Refresh caches and services"),
@@ -42,6 +42,10 @@ pub const COMMANDS: [(&str, &str); 21] = [
     ("brew", "Manage Homebrew packages and services"),
     ("pkg", "Manage installer receipts (pkgutil)"),
     ("app-updates", "Check third-party app updates"),
+    ("dev", "Xcode, Android, package and editor caches"),
+    ("swap", "Show swap and quit the apps holding it"),
+    ("shell", "Put maclean on your PATH and set up completion"),
+    ("mcp", "Serve MacLean's tools to AI assistants (MCP)"),
     ("restore-items", "Restore items that were moved to the Trash"),
     ("version", "Show version"),
 ];
@@ -64,6 +68,23 @@ const BREW_OPTIONS: &str = "--installed --outdated --search --info --services --
 const PKG_OPTIONS: &str = "--list --files --forget --apply --yes --json --help -h";
 const APP_UPDATE_OPTIONS: &str = "--json --help -h";
 const RESTORE_OPTIONS: &str = "--apply --yes --json --help -h";
+
+/// Text for inside a single-quoted shell word: each `'` closes the word,
+/// adds an escaped quote and opens it again.
+fn quoted(text: &str) -> String {
+    text.replace('\'', "'\\''")
+}
+
+/// The program and Mole's names, each once: `maclean mo mole`, or `mo mole`.
+fn names_for(program: &str) -> Vec<&str> {
+    let mut names = vec![program];
+    for alias in ["mo", "mole"] {
+        if !names.contains(&alias) {
+            names.push(alias);
+        }
+    }
+    names
+}
 
 pub fn for_shell(shell: Shell, program: &str) -> String {
     match shell {
@@ -135,11 +156,13 @@ _{program}_complete() {{
     return 0
 }}
 
-complete -F _{program}_complete {program}
-complete -F _{program}_complete mo
-complete -F _{program}_complete mole
+{bash_aliases}# mc is MacLean's short alias; another program called mc keeps its own.
+case "$(readlink "$(command -v mc 2>/dev/null)" 2>/dev/null)" in
+    */maclean) complete -F _{program}_complete mc ;;
+esac
 "#,
         program = program,
+        bash_aliases = names_for(program).iter().map(|name| format!("complete -F _{}_complete {}\n", program, name)).collect::<String>(),
         names = names,
         clean = CLEAN_OPTIONS,
         uninstall = UNINSTALL_OPTIONS,
@@ -161,11 +184,11 @@ complete -F _{program}_complete mole
 fn zsh(program: &str) -> String {
     let mut commands = String::new();
     for (name, description) in COMMANDS.iter() {
-        commands.push_str(&format!("        '{}:{}'\n", name, description));
+        commands.push_str(&format!("        '{}:{}'\n", name, quoted(description)));
     }
 
     format!(
-        r#"#compdef {program} mo mole
+        r#"#compdef {aliases}
 # {program} zsh completion
 #
 # Install for the current shell:
@@ -237,9 +260,18 @@ _{program}() {{
     esac
 }}
 
-_{program} "$@"
+# Autoloaded from $fpath this file is the completion function itself; eval'd
+# from ~/.zshrc it registers that function instead.
+if [[ "${{funcstack[1]}}" == "_{program}" ]]; then
+    _{program} "$@"
+elif (( $+functions[compdef] )); then
+    compdef _{program} {aliases}
+    # mc is MacLean's short alias; another program called mc keeps its own.
+    [[ ${{commands[mc]:A}} == */maclean ]] && compdef _{program} mc
+fi
 "#,
         program = program,
+        aliases = names_for(program).join(" "),
         commands = commands,
         clean = CLEAN_OPTIONS,
         uninstall = UNINSTALL_OPTIONS,
@@ -272,7 +304,7 @@ fn fish(program: &str) -> String {
             "complete -c {program} -n __fish_use_subcommand -a {name} -d '{description}'\n",
             program = program,
             name = name,
-            description = description
+            description = quoted(description)
         ));
     }
 
@@ -318,6 +350,11 @@ fn fish(program: &str) -> String {
         "complete -c {p} -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish'\n",
         p = program
     ));
+    // mc is MacLean's short alias; another program called mc keeps its own.
+    output.push_str(&format!(
+        "if string match -q '*/maclean' -- (realpath (command -v mc) 2>/dev/null)\n    complete -c mc -w {p}\nend\n",
+        p = program
+    ));
     output
 }
 
@@ -344,11 +381,30 @@ mod tests {
         assert!(script.contains("complete -F _maclean_complete mole"));
     }
 
+    /// A quote in a description once broke the whole zsh script.
+    #[test]
+    fn every_script_parses_in_its_shell() {
+        for (shell, kind) in [("bash", Shell::Bash), ("zsh", Shell::Zsh), ("fish", Shell::Fish)] {
+            let binary = format!("/bin/{}", shell);
+            let found = [binary.clone(), format!("/opt/homebrew/bin/{}", shell), format!("/usr/local/bin/{}", shell)]
+                .into_iter()
+                .find(|path| std::path::Path::new(path).exists());
+            let Some(found) = found else { continue };
+            let script = for_shell(kind, "maclean");
+            let file = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(file.path(), &script).unwrap();
+            let output = std::process::Command::new(&found).arg("-n").arg(file.path()).output().unwrap();
+            assert!(output.status.success(), "{} rejects its script: {}", shell, String::from_utf8_lossy(&output.stderr));
+        }
+        assert!(for_shell(Shell::Zsh, "maclean").contains("compdef _maclean mc"), "mc is completed when it is MacLean");
+    }
+
     #[test]
     fn zsh_declares_the_aliases() {
         let script = for_shell(Shell::Zsh, "maclean");
         assert!(script.starts_with("#compdef maclean mo mole"));
         assert!(script.contains("'clean:Free up disk space'"));
+        assert!(script.contains("compdef _maclean maclean mo mole"), "works when eval'd");
     }
 
     #[test]

@@ -438,7 +438,7 @@ enum LiveContent {
     static func stripStats(_ s: MetricsSnapshot, level: Int) -> [StripStat] {
         var stats = [
             StripStat(label: "CPU", value: String(format: "%.0f%%", s.cpu.total * 100)),
-            StripStat(label: "MEM", value: level >= 2 ? "\(Format.bytes(s.memory.used)) / \(Format.bytes(s.memory.total))" : Format.bytes(s.memory.used)),
+            StripStat(label: "MEM", value: level >= 2 ? "\(Format.memory(s.memory.used)) / \(Format.memory(s.memory.total))" : Format.memory(s.memory.used)),
             StripStat(label: "FREE", value: Format.bytes(s.disk.available)),
         ]
         if level >= 1 {

@@ -13,11 +13,13 @@ struct ScreenScaffold<Actions: View, Content: View>: View {
     /// `actions` wherever that is written as a trailing closure.
     private var liveSubtitle: LiveValue<String>? = nil
     var scrolls: Bool = true
+    var liveContent: Bool = true
     var systemPane: SystemPane? = nil
     @ViewBuilder var actions: () -> Actions
     @ViewBuilder var content: () -> Content
     @EnvironmentObject private var nav: Navigator
     @Environment(\.isCompactWidth) private var compact
+    @Environment(\.animateScreenHeader) private var animateHeader
 
     private var hPad: CGFloat { compact ? 16 : 28 }
 
@@ -25,6 +27,7 @@ struct ScreenScaffold<Actions: View, Content: View>: View {
         _ title: String,
         subtitle: String? = nil,
         scrolls: Bool = true,
+        liveContent: Bool = true,
         systemPane: SystemPane? = nil,
         @ViewBuilder actions: @escaping () -> Actions = { EmptyView() },
         @ViewBuilder content: @escaping () -> Content
@@ -32,6 +35,7 @@ struct ScreenScaffold<Actions: View, Content: View>: View {
         self.title = title
         self.subtitle = subtitle
         self.scrolls = scrolls
+        self.liveContent = liveContent
         self.systemPane = systemPane
         self.actions = actions
         self.content = content
@@ -39,19 +43,24 @@ struct ScreenScaffold<Actions: View, Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // A surface of its own, for a live subtitle. Without one it is nothing.
-            LiveSurface { header }
+            if animateHeader {
+                renderedHeader
+                    .modifier(ScreenEntrance(rises: nav.canGoUp))
+                    .clipped()
+            } else {
+                renderedHeader
+            }
             Hairline()
-            if scrolls {
+            if scrolls && !liveContent {
+                ScrollView { scrollContent }
+            } else if scrolls {
                 // The whole screen is one live surface: a live slot anywhere
                 // in `content` is drawn by it (see `LiveSurface`).
-                ScrollView {
-                    LiveSurface {
-                        VStack(alignment: .leading, spacing: compact ? 14 : 20) { content() }
-                            .padding(.horizontal, hPad)
-                            .padding(.vertical, compact ? 14 : 22)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                GeometryReader { viewport in
+                    ScrollView {
+                        LiveSurface(viewportHeight: viewport.size.height) { scrollContent }
                     }
+                    .coordinateSpace(name: LiveSurfaceViewport.name)
                 }
             } else {
                 LiveSurface {
@@ -63,6 +72,22 @@ struct ScreenScaffold<Actions: View, Content: View>: View {
             }
         }
         .background(Theme.paper)
+    }
+
+    @ViewBuilder
+    private var renderedHeader: some View {
+        if liveSubtitle == nil {
+            header
+        } else {
+            LiveSurface { header }
+        }
+    }
+
+    private var scrollContent: some View {
+        VStack(alignment: .leading, spacing: compact ? 14 : 20) { content() }
+            .padding(.horizontal, hPad)
+            .padding(.vertical, compact ? 14 : 22)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     /// The same screen with a subtitle that follows the samples.
@@ -671,11 +696,23 @@ struct CheckRow: View {
     /// False for a path the engine refuses: the row shows a lock and a click
     /// changes nothing.
     var selectable = true
+    var tracksHover = true
     var onOpen: (() -> Void)? = nil
     var onReveal: (() -> Void)? = nil
     @State private var hovering = false
 
     var body: some View {
+        if tracksHover {
+            row
+                .onHover { hovering = $0 }
+                .animation(.easeOut(duration: 0.12), value: hovering)
+                .help(selectable ? (isOn ? "Click to deselect" : "Click to select") : "Protected location")
+        } else {
+            row
+        }
+    }
+
+    private var row: some View {
         HStack(spacing: 10) {
             // The row is the selection target, so clicking anywhere on it
             // reacts at once instead of waiting for a double-click to fail.
@@ -703,7 +740,7 @@ struct CheckRow: View {
             }
             .buttonStyle(.plain)
             .simultaneousGesture(TapGesture(count: 2).onEnded { onOpen?() })
-            if let onReveal, hovering {
+            if let onReveal, hovering || !tracksHover {
                 Button(action: onReveal) { Image(systemName: "magnifyingglass") }
                     .buttonStyle(.plain).foregroundStyle(Theme.muted).help("Reveal in Finder")
             }
@@ -729,9 +766,6 @@ struct CheckRow: View {
             }
         }
         .contentShape(Rectangle())
-        .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.12), value: hovering)
-        .help(selectable ? (isOn ? "Click to deselect" : "Click to select") : "Protected location")
         .accessibilityAddTraits(isOn ? .isSelected : [])
         .accessibilityAction(named: Text(selectable ? (isOn ? "Deselect" : "Select") : "Open")) {
             if selectable { isOn.toggle() } else { onOpen?() }
@@ -795,6 +829,7 @@ struct SelectionBar: View {
     @State private var confirming = false
     @State private var id = UUID()
     @ObservedObject private var dock = SelectionDock.shared
+    @ObservedObject private var settings = SettingsStore.shared
 
     private var entry: SelectionDock.Entry {
         SelectionDock.Entry(
@@ -803,7 +838,7 @@ struct SelectionBar: View {
             total: totalCount,
             bytes: selectedBytes,
             title: actionTitle,
-            message: confirmMessage ?? "Selected items are moved to the Trash unless stated otherwise. Each path is re-validated by the engine before removal.",
+            message: confirmMessage ?? "\(settings.removal.sentence) Each path is re-validated by the engine before removal.",
             busy: busy
         )
     }
@@ -827,6 +862,14 @@ struct SelectionBar: View {
         .background(RoundedRectangle(cornerRadius: 10).fill(Theme.canvas).shadow(color: .black.opacity(0.08), radius: 8, y: -1))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line))
         .accessibilityElement(children: .contain)
+        .background(
+            GeometryReader { geo in
+                let frame = geo.frame(in: .named(SelectionDock.space))
+                Color.clear
+                    .onAppear { dock.place(id, frame: frame) }
+                    .onChange(of: frame) { dock.place(id, frame: $0) }
+            }
+        )
         .confirmationDialog(actionTitle + "?", isPresented: $confirming) {
             Button("\(actionTitle) (\(Format.count(selectedCount))\(selectedBytes > 0 ? ", " + Format.bytes(selectedBytes) : ""))", role: .destructive, action: action)
             Button("Cancel", role: .cancel) {}
@@ -968,11 +1011,32 @@ final class SelectionDock: ObservableObject {
     @Published private(set) var entries: [UUID: Entry] = [:]
     @Published private(set) var focus: UUID?
     @Published private(set) var command: Command?
+    /// Selection bars whose own row is in view: the dock stays out of the way
+    /// of those, so the same controls never show twice.
+    @Published private(set) var onScreen: Set<UUID> = []
+    /// Height of the content area, in the `SelectionDock.space` coordinates.
+    var contentHeight: CGFloat = 0 {
+        didSet { if contentHeight != oldValue { frames.forEach { place($0.key, frame: $0.value) } } }
+    }
+    private var frames: [UUID: CGRect] = [:]
 
-    /// The entry the dock shows: the most recently changed list with a selection.
+    static let space = "maclean.content"
+
+    /// The entry the dock shows: the most recently changed list with a
+    /// selection, while its own bar is scrolled out of view.
     var active: Entry? {
-        guard let focus, let entry = entries[focus], entry.selected > 0 || entry.busy else { return nil }
+        guard let focus, !onScreen.contains(focus), let entry = entries[focus], entry.selected > 0 || entry.busy else { return nil }
         return entry
+    }
+
+    /// Records where a bar is; publishes only when it enters or leaves view.
+    func place(_ id: UUID, frame: CGRect) {
+        frames[id] = frame
+        // The dock floats about 70 points above the bottom edge.
+        let visible = contentHeight > 0 && frame.minY < contentHeight - 20 && frame.maxY > 0
+        if visible != onScreen.contains(id) {
+            if visible { onScreen.insert(id) } else { onScreen.remove(id) }
+        }
     }
 
     func update(_ entry: Entry) {
@@ -993,6 +1057,8 @@ final class SelectionDock: ObservableObject {
 
     func remove(_ id: UUID) {
         entries[id] = nil
+        frames[id] = nil
+        onScreen.remove(id)
         if focus == id { focus = entries.values.first { $0.selected > 0 }?.id }
     }
 }
@@ -1186,18 +1252,78 @@ struct EmptyPanel: View {
 
 struct ErrorPanel: View {
     let message: String
+    var solution: String? = nil
+    var details: String? = nil
+    var solutionTitle: String? = nil
+    var solutionAction: (() -> Void)? = nil
     var retry: (() -> Void)? = nil
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.danger)
-            Text(message).font(Type.text(12)).foregroundStyle(Theme.ink).textSelection(.enabled)
-            Spacer()
-            if let retry { Button("Retry", action: retry) }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.danger)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(message).font(Type.text(12)).foregroundStyle(Theme.ink).textSelection(.enabled)
+                    if let solution, !solution.isEmpty {
+                        Label(solution, systemImage: "lightbulb.fill")
+                            .font(Type.text(11))
+                            .foregroundStyle(Theme.warning)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 8)
+                if let solutionAction, let solutionTitle {
+                    Button(solutionTitle, action: solutionAction)
+                        .buttonStyle(EditorialButtonStyle(kind: .secondary))
+                }
+                if let retry { Button("Retry", action: retry) }
+            }
+            if let details, !details.isEmpty {
+                DisclosureGroup("Technical details") {
+                    ScrollView {
+                        Text(details)
+                            .font(Type.mono(10))
+                            .foregroundStyle(Theme.muted)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 180)
+                }
+                .font(Type.text(11))
+            }
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 10).fill(Theme.danger.opacity(0.08)))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.danger.opacity(0.35)))
+    }
+}
+
+/// One or two lines on what an action breaks or cannot take back, where
+/// the action is chosen.
+struct DangerNote: View {
+    let text: String
+    var detail: String? = nil
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.danger)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(text).font(Type.text(12, weight: .semibold)).foregroundStyle(Theme.danger)
+                if let detail {
+                    Text(detail).font(Type.text(11)).foregroundStyle(Theme.ink)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.danger.opacity(0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.danger.opacity(0.35)))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Warning: \(text)\(detail.map { " " + $0 } ?? "")")
     }
 }
 
@@ -1222,6 +1348,10 @@ struct FailureList: View {
 /// Header line with "scanned x ago" and a refresh button.
 struct RefreshLine: View {
     let state: LoadState
+    var showsError: Bool = true
+    /// Holds the button while something else (a clean) is changing what a
+    /// rescan would read.
+    var disabled: Bool = false
     let action: () -> Void
 
     var body: some View {
@@ -1235,12 +1365,41 @@ struct RefreshLine: View {
                 Text("Updated \(Format.relative(date))").font(Type.text(11)).foregroundStyle(Theme.muted)
             case .failed(let message):
                 Image(systemName: "exclamationmark.triangle").foregroundStyle(Theme.danger)
-                Text(message).font(Type.text(11)).foregroundStyle(Theme.danger).lineLimit(1)
+                Text(showsError ? message : "Could not refresh")
+                    .font(Type.text(11))
+                    .foregroundStyle(Theme.danger)
+                    .lineLimit(showsError ? 2 : 1)
             case .idle:
                 Text("Not scanned yet").font(Type.text(11)).foregroundStyle(Theme.muted)
             }
             Button(state.loadedAt == nil ? "Scan" : "Rescan", action: action)
-                .disabled(state.isLoading)
+                .disabled(state.isLoading || disabled)
         }
+    }
+}
+
+// MARK: - Removal mode
+
+/// One dim line saying how removals are done, where a screen once had a
+/// switch of its own. Settings → General is the only place to change it; the
+/// line opens it.
+struct RemovalModeNote: View {
+    @ObservedObject private var settings = SettingsStore.shared
+
+    var body: some View {
+        Button {
+            Navigator.shared.go(.settings, .settings(.general))
+        } label: {
+            HStack(spacing: 4) {
+                Text(settings.removal.settingNote)
+                Image(systemName: "arrow.up.forward").font(.system(size: 9, weight: .semibold))
+            }
+            .font(Type.text(11))
+            .foregroundStyle(Theme.muted)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Open Settings → General")
+        .accessibilityHint("Opens Settings, General")
     }
 }

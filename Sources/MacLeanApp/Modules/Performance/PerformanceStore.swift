@@ -106,7 +106,6 @@ struct PerformanceRunRecord: Codable, Sendable, Hashable, Identifiable {
 }
 
 enum PerformanceTaskKind: Sendable {
-    case flushDNS
     case process(String, [String])
     case admin(String)
 }
@@ -171,23 +170,23 @@ enum PerformanceTask: String, CaseIterable, Hashable, Sendable, Identifiable {
     var details: String {
         switch self {
         case .flushDNS:
-            return "Runs the engine's DNS flush: dscacheutil -flushcache, then sends SIGHUP to mDNSResponder. Use it when websites resolve to old addresses after a DNS change or VPN switch. Restarting mDNSResponder normally requires administrator rights; if it is refused, retry as administrator."
+            return "Clears the DNS cache. Use it when sites resolve to old addresses after a DNS or VPN change."
         case .reindexLaunchServices:
-            return "Kills and rebuilds the Launch Services database from the local, system and user domains. This repairs duplicate entries in Open With menus, wrong document icons and broken default-app associations. Default-app choices you set manually are kept."
+            return "Rebuilds the Launch Services database. Fixes duplicate Open With entries and wrong document icons; your default apps are kept."
         case .rebuildSpotlight:
-            return "Runs mdutil -E / which erases the Spotlight store and starts a full reindex. Search results will be incomplete and mds/mdworker CPU use will be high until reindexing finishes (often 30 minutes to a few hours)."
+            return "Erases the Spotlight index and rebuilds it. Search is incomplete and CPU use is high until it finishes, often 30 minutes to a few hours."
         case .clearFontCaches:
-            return "Runs atsutil databases -removeUser which deletes the current user's font registration caches. Restart apps (or log out) afterwards so fonts are re-registered."
+            return "Deletes your font caches. Restart apps or log out afterwards."
         case .runPeriodicScripts:
-            return "Runs periodic daily weekly monthly as root. These rotate system logs, clean temporary files and rebuild small databases. macOS normally runs them on schedule; running them manually helps on Macs that are often asleep."
+            return "Runs the daily, weekly and monthly scripts that rotate logs and clean temporary files. Useful on a Mac that is often asleep."
         case .verifyDisk:
-            return "Runs diskutil verifyVolume / which checks the APFS container of the startup disk. On a live system it may briefly freeze the UI while it takes a snapshot. It never modifies data."
+            return "Checks the startup disk. The Mac may freeze briefly; nothing is changed."
         case .repairHomePermissions:
-            return "Runs diskutil resetUserPermissions / <your uid> which resets ACLs and ownership of items in your home folder. Use it when Finder repeatedly asks for passwords or files are unexpectedly locked."
+            return "Resets ownership and permissions in your home folder. Use it when Finder keeps asking for a password or files are locked."
         case .thinSnapshots:
-            return "Runs tmutil thinlocalsnapshots / 10000000000 4 to reclaim up to 10 GB of purgeable space held by local Time Machine snapshots, with the highest urgency. Your Time Machine backups on external disks are not affected."
+            return "Reclaims up to 10 GB held by local Time Machine snapshots. Backups on external disks are not affected."
         case .freeRAM:
-            return "Runs purge as root. It forces disk caches to be flushed, which raises free memory immediately. macOS refills caches as needed, so the effect is temporary; use it before launching a memory-hungry app."
+            return "Flushes disk caches to free memory. macOS refills them, so the effect is temporary."
         }
     }
 
@@ -201,7 +200,7 @@ enum PerformanceTask: String, CaseIterable, Hashable, Sendable, Identifiable {
 
     var needsAdmin: Bool {
         switch self {
-        case .rebuildSpotlight, .runPeriodicScripts, .freeRAM, .repairHomePermissions: return true
+        case .flushDNS, .rebuildSpotlight, .runPeriodicScripts, .freeRAM, .repairHomePermissions: return true
         default: return false
         }
     }
@@ -209,7 +208,10 @@ enum PerformanceTask: String, CaseIterable, Hashable, Sendable, Identifiable {
     var kind: PerformanceTaskKind {
         switch self {
         case .flushDNS:
-            return .flushDNS
+            // The engine's flush, run as root: mDNSResponder ignores a
+            // SIGHUP from anyone else, so as the user it always fails.
+            let engine = (try? RustBackend.binaryPath().path) ?? "maclean"
+            return .admin("\(PerformanceShell.shellQuote(engine)) performance --flush-dns --yes")
         case .reindexLaunchServices:
             return .process(Self.lsregister, ["-kill", "-r", "-domain", "local", "-domain", "system", "-domain", "user"])
         case .rebuildSpotlight:
@@ -231,9 +233,13 @@ enum PerformanceTask: String, CaseIterable, Hashable, Sendable, Identifiable {
 
     var executable: String {
         switch kind {
-        case .flushDNS: return "/usr/bin/dscacheutil"
         case .process(let exe, _): return exe
-        case .admin(let command): return String(command.split(separator: " ").first ?? "")
+        case .admin(let command):
+            // The first word, unquoted: the engine's path is quoted.
+            if command.hasPrefix("'"), let end = command.dropFirst().firstIndex(of: "'") {
+                return String(command[command.index(after: command.startIndex)..<end])
+            }
+            return String(command.split(separator: " ").first ?? "")
         }
     }
 
@@ -244,7 +250,6 @@ enum PerformanceTask: String, CaseIterable, Hashable, Sendable, Identifiable {
 
     var commandLine: String {
         switch kind {
-        case .flushDNS: return "dscacheutil -flushcache; killall -HUP mDNSResponder"
         case .process(let exe, let args): return ([exe] + args).joined(separator: " ")
         case .admin(let command): return "sudo " + command
         }
@@ -434,6 +439,12 @@ final class PerformanceStore: ObservableObject {
     @Published private(set) var runs: [PerformanceTask: PerformanceTaskRun] = [:]
     @Published private(set) var history: [PerformanceRunRecord] = []
     @Published private(set) var purgeResult: PerformancePurgeResult?
+    @Published private(set) var swap: SwapReport?
+    @Published private(set) var swapState: LoadState = .idle
+    /// The app being quit to free its swap, while the engine waits for it.
+    @Published private(set) var swapQuitting: Int32?
+    /// The last quit, with the swap used before and after it.
+    @Published private(set) var swapQuit: (outcome: SwapReport.Quit, before: Int64, after: Int64)?
     @Published var lastFailures: [(path: String, reason: String)] = []
     @Published var busy = false
 
@@ -543,8 +554,9 @@ final class PerformanceStore: ObservableObject {
         ToastCenter.shared.show(ok ? "\(action) \(label)" : "\(action) failed: \((result.stderr + result.stdout).trimmingCharacters(in: .whitespacesAndNewlines))", error: !ok)
     }
 
-    /// Mirrors `maclean performance --remove`: user-domain plists are moved to
-    /// the Trash by the engine; system ones are moved to the Trash as root.
+    /// Mirrors `maclean performance --remove`: user-domain plists are removed
+    /// by the engine, system ones as root; deleted or moved to the Trash as
+    /// Settings → General says.
     func remove(_ items: [StartupItem]) async -> RemovalSummary {
         busy = true
         defer { busy = false }
@@ -559,7 +571,7 @@ final class PerformanceStore: ObservableObject {
             await engine {
                 for path in paths { _ = ProcessRunner.run("/bin/launchctl", ["bootout", gui, path], timeout: 15) }
             }
-            // The engine moves them to the Trash, and says which it could not.
+            // The engine removes them, and says which it could not.
             do {
                 let partial = try await RustBackend.removeStartupItems(paths)
                 summary.removed += partial.removed
@@ -571,13 +583,7 @@ final class PerformanceStore: ObservableObject {
         }
 
         if !systemItems.isEmpty {
-            let trash = home + "/.Trash"
-            let stamp = Int(Date().timeIntervalSince1970)
-            let commands = systemItems.map { item -> String in
-                let q = PerformanceShell.shellQuote(item.path)
-                let dest = PerformanceShell.shellQuote("\(trash)/\(stamp)-\(URL(fileURLWithPath: item.path).lastPathComponent)")
-                return "/bin/launchctl bootout system \(q) 2>/dev/null; /bin/mv -n \(q) \(dest)"
-            }
+            let commands = Self.systemRemovalCommands(systemItems.map(\.path), home: home, permanent: RemovalPreference.permanent)
             let sizes = systemItems.reduce(Int64(0)) { total, item in
                 total + ((try? FileManager.default.attributesOfItem(atPath: item.path)[.size] as? NSNumber)?.int64Value ?? 0)
             }
@@ -595,6 +601,20 @@ final class PerformanceStore: ObservableObject {
                                   detail: items.map(\.label).joined(separator: ", "))
         await loadStartup()
         return summary
+    }
+
+    /// Root shell lines that unload each system job and delete its plist, or
+    /// move it into the user's Trash, as Settings → General says.
+    nonisolated static func systemRemovalCommands(_ paths: [String], home: String, permanent: Bool, now: Date = Date()) -> [String] {
+        let trash = home + "/.Trash"
+        let stamp = Int(now.timeIntervalSince1970)
+        return paths.map { path -> String in
+            let q = PerformanceShell.shellQuote(path)
+            let unload = "/bin/launchctl bootout system \(q) 2>/dev/null; "
+            if permanent { return unload + "/bin/rm -f -- \(q)" }
+            let dest = PerformanceShell.shellQuote("\(trash)/\(stamp)-\(URL(fileURLWithPath: path).lastPathComponent)")
+            return unload + "/bin/mv -n \(q) \(dest)"
+        }
     }
 
     // MARK: Login items
@@ -681,6 +701,42 @@ final class PerformanceStore: ObservableObject {
         }
     }
 
+    /// Swap and its holders: read when the screen opens and on Refresh.
+    func loadSwap(force: Bool = false) async {
+        if !force, swapState.loadedAt != nil || swapState.isLoading { return }
+        swapState = .loading("Reading swap…")
+        do {
+            swap = try await RustBackend.swapReport()
+            swapState = .loaded(Date())
+        } catch {
+            swapState = .failed(error.localizedDescription)
+        }
+    }
+
+    /// Quits one holder through the engine and shows what it freed.
+    func quitSwapHolder(_ holder: SwapReport.Holder, force: Bool) async {
+        guard let pid = holder.pid, swapQuitting == nil else { return }
+        swapQuitting = pid
+        defer { swapQuitting = nil }
+        do {
+            let report = try await RustBackend.quitSwapHolder(pid: pid, force: force)
+            if let outcome = report.quit?.first {
+                swapQuit = (outcome, report.swap.usedBytes, report.swapAfter?.usedBytes ?? report.swap.usedBytes)
+                let text: String
+                switch outcome.result {
+                case "quit": text = "Quit \(holder.name)"
+                case "stillRunning": text = "\(holder.name) is still open; it may be asking to save"
+                default: text = "Could not quit \(holder.name)" + (outcome.reason.map { ": \($0)" } ?? "")
+                }
+                ToastCenter.shared.show(text, error: outcome.result != "quit")
+            }
+            swap = SwapReport(swap: report.swapAfter ?? report.swap, holders: report.holders, quit: nil, swapAfter: nil)
+            swapState = .loaded(Date())
+        } catch {
+            ToastCenter.shared.show("Could not quit \(holder.name): \(error.localizedDescription)", error: true)
+        }
+    }
+
     func freeRAM() async {
         let task = PerformanceTask.freeRAM
         guard runs[task]?.running != true else { return }
@@ -693,7 +749,7 @@ final class PerformanceStore: ObservableObject {
         let after = afterStats?.freeBytes ?? 0
         let output = (result.stdout + result.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
         purgeResult = PerformancePurgeResult(before: before, after: after, status: result.status, output: output, date: Date())
-        let summaryLine = "Free memory \(Format.bytes(before)) → \(Format.bytes(after))"
+        let summaryLine = "Free memory \(Format.memory(before)) → \(Format.memory(after))"
         finish(task, status: result.status, output: (output.isEmpty ? "" : output + "\n") + summaryLine)
     }
 
@@ -725,6 +781,8 @@ final class PerformanceStore: ObservableObject {
         history.first { $0.task == task.rawValue }
     }
 
+    /// Runs a task. `forceAdmin` runs a task that normally runs as the user
+    /// as administrator instead, after it failed for lack of permission.
     func run(_ task: PerformanceTask, forceAdmin: Bool = false) {
         guard runs[task]?.running != true else { return }
         if task == .freeRAM {
@@ -732,21 +790,10 @@ final class PerformanceStore: ObservableObject {
             return
         }
         var kind = task.kind
-        if forceAdmin, task == .flushDNS {
-            kind = .admin("/usr/bin/dscacheutil -flushcache; /usr/bin/killall -HUP mDNSResponder")
+        if forceAdmin, case .process(let exe, let args) = kind {
+            kind = .admin(([exe] + args).map(PerformanceShell.shellQuote).joined(separator: " "))
         }
         switch kind {
-        case .flushDNS:
-            runs[task] = PerformanceTaskRun(startedAt: Date(), admin: false)
-            Task {
-                do {
-                    let output = try await RustBackend.flushDNS()
-                    let failed = output.contains("restart exit") && !output.contains("restart exit 0")
-                    finish(task, status: failed ? 1 : 0, output: output)
-                } catch {
-                    finish(task, status: 1, output: error.localizedDescription)
-                }
-            }
         case .admin(let command):
             runs[task] = PerformanceTaskRun(startedAt: Date(), output: "$ sudo \(command)\n", admin: true)
             Task {
@@ -758,6 +805,19 @@ final class PerformanceStore: ObservableObject {
         case .process(let exe, let args):
             startStreaming(task, exe: exe, args: args)
         }
+    }
+
+    /// Whether the task's last run here failed because it was not allowed:
+    /// its Run button then becomes Run as Administrator.
+    func failedForPermission(_ task: PerformanceTask) -> Bool {
+        Self.failedForPermission(runs[task])
+    }
+
+    nonisolated static func failedForPermission(_ run: PerformanceTaskRun?) -> Bool {
+        guard let run, !run.running, !run.admin, let status = run.status, status != 0 else { return false }
+        let text = run.output.lowercased()
+        return ["operation not permitted", "permission denied", "must be root", "not permitted", "requires root",
+                "administrator", "eperm", "eacces", "insufficient privileges"].contains { text.contains($0) }
     }
 
     func cancel(_ task: PerformanceTask) {

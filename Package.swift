@@ -18,9 +18,13 @@ let package = Package(
         ),
         .executableTarget(name: "maclean", dependencies: ["MacLeanCore"]),
         .executableTarget(name: "MacLeanApp", dependencies: ["MacLeanCore"]),
+        // An app extension: Finder starts it through NSExtensionMain, not main.
         .executableTarget(
             name: "MacLeanFinder",
-            linkerSettings: [.linkedFramework("FinderSync")]
+            linkerSettings: [
+                .linkedFramework("FinderSync"),
+                .unsafeFlags(["-Xlinker", "-e", "-Xlinker", "_NSExtensionMain"]),
+            ]
         ),
         .executableTarget(name: "maclean-monitor", dependencies: ["MacLeanCore"]),
         .testTarget(name: "MacLeanCoreTests", dependencies: ["MacLeanCore"]),

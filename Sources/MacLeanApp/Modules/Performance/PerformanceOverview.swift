@@ -10,7 +10,7 @@ struct PerformanceOverviewScreen: View {
 
     var body: some View {
         let facts = shape.facts
-        ScreenScaffold("Performance", subtitle: "Startup items, memory, snapshots and maintenance — all live from this Mac") {
+        ScreenScaffold("Performance", subtitle: "Startup items, memory, snapshots and maintenance") {
             Button("Rescan") { rescan() }
                 .buttonStyle(EditorialButtonStyle(kind: .secondary))
                 .disabled(store.startupState.isLoading || store.snapshotState.isLoading)
@@ -32,7 +32,7 @@ struct PerformanceOverviewScreen: View {
                     LiveStatTile(
                         label: "Memory used", icon: "memorychip", tint: PerformanceColors.pressure(facts.pressureLevel),
                         value: { Format.percent($0.s.memory.usedFraction) },
-                        detail: { "\(Format.bytes($0.s.memory.used)) of \(Format.bytes($0.s.memory.total)) · \($0.s.memory.pressureTitle)" },
+                        detail: { "\(Format.memory($0.s.memory.used)) of \(Format.memory($0.s.memory.total)) · \($0.s.memory.pressureTitle)" },
                         history: { $0.monitor.memoryHistory }
                     )
                 }
@@ -103,7 +103,7 @@ struct PerformanceOverviewScreen: View {
                 NavRow(icon: "clock.arrow.circlepath", title: "Local Snapshots", subtitle: "Time Machine snapshots holding purgeable space",
                        value: Format.count(store.snapshots.count), route: .performance(.snapshots))
                 NavRow(icon: "memorychip", title: "Memory", subtitle: "Live composition, pressure, Free up RAM",
-                       liveValue: { Format.bytes($0.s.memory.used) }, liveSample: "000.00 GB", route: .performance(.memory))
+                       liveValue: { Format.memory($0.s.memory.used) }, liveSample: "000.00 GB", route: .performance(.memory))
                 NavRow(icon: "cpu", title: "CPU Load", subtitle: "Per-core live load and load averages",
                        liveValue: { Format.percent($0.s.cpu.total) }, liveSample: "100%", route: .performance(.cpu))
                 NavRow(icon: "flame", title: "Heavy Consumers", subtitle: "Top CPU and memory processes",
@@ -176,11 +176,11 @@ enum PerformanceColors {
 
     static func memorySegments(_ m: MemorySample) -> [StackedBar.Segment] {
         [
-            .init(label: "App", value: Double(m.appMemory), color: Theme.accent, text: Format.bytes(m.appMemory)),
-            .init(label: "Wired", value: Double(m.wired), color: Theme.danger, text: Format.bytes(m.wired)),
-            .init(label: "Compressed", value: Double(m.compressed), color: Theme.info, text: Format.bytes(m.compressed)),
-            .init(label: "Cached", value: Double(m.cached), color: Theme.warning, text: Format.bytes(m.cached)),
-            .init(label: "Free", value: Double(m.free), color: Theme.success, text: Format.bytes(m.free)),
+            .init(label: "App", value: Double(m.appMemory), color: Theme.accent, text: Format.memory(m.appMemory)),
+            .init(label: "Wired", value: Double(m.wired), color: Theme.danger, text: Format.memory(m.wired)),
+            .init(label: "Compressed", value: Double(m.compressed), color: Theme.info, text: Format.memory(m.compressed)),
+            .init(label: "Cached", value: Double(m.cached), color: Theme.warning, text: Format.memory(m.cached)),
+            .init(label: "Free", value: Double(m.free), color: Theme.success, text: Format.memory(m.free)),
         ]
     }
 }

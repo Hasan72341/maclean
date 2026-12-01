@@ -20,6 +20,7 @@ pub struct AppUpdate {
     pub source: String,
     pub action_url: Option<String>,
     pub notes: Option<String>,
+    pub bytes: Option<u64>,
 }
 
 pub fn updates() -> Result<Vec<AppUpdate>, String> {
@@ -75,6 +76,7 @@ pub fn updates() -> Result<Vec<AppUpdate>, String> {
                                 source: "sparkle".to_string(),
                                 action_url: Some(feed),
                                 notes: None,
+                                bytes: directory_size(&path).ok(),
                             });
                         }
                     }
@@ -94,6 +96,7 @@ pub fn updates() -> Result<Vec<AppUpdate>, String> {
                                 source: "appStore".to_string(),
                                 action_url: action,
                                 notes: None,
+                                bytes: directory_size(&path).ok(),
                             });
                         }
                     }
@@ -114,6 +117,7 @@ pub fn updates() -> Result<Vec<AppUpdate>, String> {
                     source: "homebrew".to_string(),
                     action_url: None,
                     notes: Some(format!("brew upgrade --cask {}", cask.name)),
+                    bytes: cask.bytes,
                 });
             }
         }
@@ -127,6 +131,22 @@ fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(8))
         .build()
+}
+
+fn directory_size(path: &Path) -> std::io::Result<u64> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() {
+        return Ok(0);
+    }
+    if metadata.is_file() {
+        return Ok(metadata.len());
+    }
+    let mut total = 0u64;
+    for entry in std::fs::read_dir(path)? {
+        let entry = entry?;
+        total = total.saturating_add(directory_size(&entry.path()).unwrap_or(0));
+    }
+    Ok(total)
 }
 
 fn sparkle_latest(feed: &str) -> Option<String> {

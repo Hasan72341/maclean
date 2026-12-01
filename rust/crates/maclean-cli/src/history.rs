@@ -2,8 +2,11 @@
 //! `history --json` with the same top-level shape, so tools that parse
 //! `mo history --json` keep working.
 //!
-//! Files live under `~/Library/Logs/maclean`, never Mole's own logs, and the
-//! directory is injected so tests stay inside a temp directory.
+//! `maclean` writes to `~/Library/Logs/maclean`; a run started as `mo` or
+//! `mole` writes to Mole's `~/Library/Logs/mole`, so Mole's own history sees
+//! it. `history` reads both. Mole's `OPERATIONS_LOG_FILE`, `MOLE_DELETE_LOG`
+//! and `MO_NO_OPLOG=1` are honoured. The directory is injected so tests stay
+//! inside a temp directory.
 
 use maclean_core::date::Date;
 use serde::Serialize;
@@ -22,9 +25,25 @@ pub struct LogPaths {
 
 impl LogPaths {
     pub fn from_environment() -> LogPaths {
-        let directory = PathBuf::from(std::env::var("HOME").unwrap_or_default())
-            .join("Library/Logs/maclean");
-        LogPaths::in_directory(directory)
+        let directory = if crate::mole_compat::entered_as_mole() { "mole" } else { "maclean" };
+        let mut paths = LogPaths::in_directory(logs_directory().join(directory));
+        if let Some(file) = env_path("OPERATIONS_LOG_FILE") {
+            paths.operations = file;
+        }
+        if let Some(file) = env_path("MOLE_DELETE_LOG") {
+            paths.deletions = file;
+        }
+        paths
+    }
+
+    /// The other tool's logs, when `history` should show both: MacLean's
+    /// beside Mole's and the other way round. None when a log file was set.
+    pub fn counterpart() -> Option<LogPaths> {
+        if env_path("OPERATIONS_LOG_FILE").is_some() || env_path("MOLE_DELETE_LOG").is_some() {
+            return None;
+        }
+        let directory = if crate::mole_compat::entered_as_mole() { "maclean" } else { "mole" };
+        Some(LogPaths::in_directory(logs_directory().join(directory)))
     }
 
     pub fn in_directory(directory: impl Into<PathBuf>) -> LogPaths {
@@ -148,12 +167,12 @@ impl Session {
             timestamp(date),
             self.identity(),
             action.token(),
-            path
+            sanitize(path)
         );
         if !detail.is_empty() {
             line.push_str(&format!(" ({})", human_size(size_bytes)));
             if detail != "size" {
-                line.push_str(&format!(" {}", detail));
+                line.push_str(&format!(" {}", sanitize(detail)));
             }
         }
         let _ = self.append(&format!("{}\n", line));
@@ -215,11 +234,29 @@ fn run_id(date: Date) -> String {
     )
 }
 
+/// One log record per line: control characters in a file name (a newline,
+/// an escape) become spaces, so a name cannot forge or hide a record.
 fn sanitize(text: &str) -> String {
-    text.replace(['\n', '\r', '\t'], " ")
+    text.chars().map(|character| if character.is_control() { ' ' } else { character }).collect()
+}
+
+fn logs_directory() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("Library/Logs")
+}
+
+fn env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from)
+}
+
+/// Mole's switch for turning the operation log off.
+pub fn logging_disabled() -> bool {
+    std::env::var("MO_NO_OPLOG").map_or(false, |value| value.trim() == "1")
 }
 
 fn append(path: &Path, line: &str) -> Result<(), String> {
+    if logging_disabled() {
+        return Ok(());
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|error| format!("could not create {}: {}", parent.to_string_lossy(), error))?;
@@ -300,10 +337,22 @@ pub struct History {
 }
 
 impl History {
+    #[cfg(test)]
     pub fn read(paths: &LogPaths, limit: usize) -> History {
+        History::read_with(paths, None, limit)
+    }
+
+    /// [`History::read`] of `paths` with `other`'s entries merged in by time.
+    pub fn read_with(paths: &LogPaths, other: Option<&LogPaths>, limit: usize) -> History {
         let limit = normalize_limit(limit);
-        let sessions = parse_operations(&read_text(&paths.operations));
-        let deletions = parse_deletions(&read_text(&paths.deletions));
+        let mut sessions = parse_operations(&read_text(&paths.operations));
+        let mut deletions = parse_deletions(&read_text(&paths.deletions));
+        if let Some(other) = other.filter(|other| *other != paths) {
+            sessions.extend(parse_operations(&read_text(&other.operations)));
+            deletions.extend(parse_deletions(&read_text(&other.deletions)));
+            sessions.sort_by(|a, b| a.started_at.cmp(&b.started_at));
+            deletions.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
+        }
         History {
             logs: LogRefs {
                 operations: paths.operations.to_string_lossy().into_owned(),
@@ -535,6 +584,11 @@ pub fn parse_deletions(text: &str) -> Vec<DeletionEntry> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn control_characters_cannot_forge_a_record() {
+        assert_eq!(sanitize("a\n[2026-01-01] [clean] REMOVED /x\u{1b}[2J"), "a [2026-01-01] [clean] REMOVED /x [2J");
+    }
     use super::*;
 
     fn sample_log() -> String {

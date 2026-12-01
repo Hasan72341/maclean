@@ -3,10 +3,13 @@ import SwiftUI
 
 struct AppsOverviewScreen: View {
     @ObservedObject private var store = AppsStore.shared
+    @ObservedObject private var protection = ProtectionStore.shared
+    @ObservedObject private var updates = AppUpdatesStore.shared
+    @ObservedObject private var receipts = PkgStore.shared
     @EnvironmentObject private var nav: Navigator
 
     var body: some View {
-        ScreenScaffold("Applications", subtitle: "Installed apps, leftovers, extensions and what is running right now") {
+        ScreenScaffold("Applications", subtitle: "Installed apps, leftovers, extensions and running apps") {
             RefreshLine(state: store.appsState) {
                 store.loadApps(force: true)
                 store.loadOrphans(force: true)
@@ -24,7 +27,7 @@ struct AppsOverviewScreen: View {
                 LiveStatTile(
                     label: "Running apps", icon: "bolt.horizontal", tint: Theme.info,
                     value: { _ in Format.count(AppsStore.shared.totals.regular) },
-                    detail: { _ in Format.bytes(AppsStore.shared.totals.memory) + " memory" },
+                    detail: { _ in Format.memory(AppsStore.shared.totals.memory) + " memory" },
                     history: { _ in AppsStore.shared.runningMemoryHistory }
                 )
                 StatTile(label: "App Store", value: Format.count(apps.filter(\.isAppStore).count), unit: "apps", detail: "\(Format.count(apps.filter { !$0.isAppStore }.count)) from other sources", tint: Theme.success, icon: "bag")
@@ -58,7 +61,7 @@ struct AppsOverviewScreen: View {
                             LiveChartView(
                                 spec: LiveChartSpec(
                                     series: [.init(label: "Apps memory", color: { _ in Theme.info }, values: { _ in AppsStore.shared.runningMemoryHistory })],
-                                    format: { Format.bytes(Int64($0)) }
+                                    format: { Format.memory(Int64($0)) }
                                 ),
                                 height: 90
                             )
@@ -68,30 +71,50 @@ struct AppsOverviewScreen: View {
                 }
             }
 
+            SectionHeader(title: "Slim & update")
+            TileGrid(minWidth: 300) {
+                NavRow(icon: "arrow.down.right.and.arrow.up.left", title: "Slim Apps", subtitle: "Unused code",
+                       value: protection.translations == nil ? "Scan"
+                           : Format.bytes(AppsSlim.candidates(protection, store)
+                               .filter { $0.blocked == nil }.reduce(0) { $0 + $1.total }),
+                       tint: Theme.success, route: .apps(.slimApps))
+                NavRow(icon: "arrow.down.circle", title: "App Updates", subtitle: "Newer versions",
+                       value: updates.state.loadedAt == nil ? "Check" : Format.count(updates.updates.count), tint: Theme.success, route: .homebrew(.appUpdates))
+                NavRow(icon: "character.bubble", title: "Unused Translations", subtitle: "Unread languages",
+                       value: protection.translations.map { Format.bytes($0.bytes + $0.adminBytes) } ?? "Scan", tint: Theme.accent, route: .protection(.translations))
+                NavRow(icon: "cpu", title: "Universal Binaries", subtitle: "Code for other chips",
+                       value: protection.stores.map { Format.bytes($0.universalSavings) } ?? "Scan", route: .protection(.universalBinaries))
+                NavRow(icon: "shippingbox", title: "PKG Receipts", subtitle: "Installer records",
+                       value: receipts.state.loadedAt == nil ? "Scan" : Format.count(receipts.receipts.count), route: .homebrew(.pkgReceipts))
+            }
+
+            AppsUninstallWaysCard()
+
             SectionHeader(title: "Browse")
             TileGrid(minWidth: 300) {
-                NavRow(icon: "list.bullet", title: "All Applications", subtitle: "Search and sort by size, name or last use", value: Format.count(apps.count), route: .apps(.allApps))
-                NavRow(icon: "moon.zzz", title: "Unused Apps", subtitle: "Not opened in 30 to 365 days", value: Format.count(unused.count), tint: Theme.warning, route: .apps(.unusedApps))
+                NavRow(icon: "list.bullet", title: "All Applications", subtitle: "Search and sort", value: Format.count(apps.count), route: .apps(.allApps))
+                NavRow(icon: "moon.zzz", title: "Unused Apps", subtitle: "Unopened for 30+ days", value: Format.count(unused.count), tint: Theme.warning, route: .apps(.unusedApps))
                 NavRow(icon: "externaldrive", title: "Large Apps", subtitle: "Bundles over 500 MB", value: Format.count(apps.filter { $0.bytes > 500_000_000 }.count), route: .apps(.largeApps))
                 NavRow(icon: "clock.arrow.circlepath", title: "Recently Installed", subtitle: "Newest additions first", value: Format.count(apps.filter { ($0.added ?? .distantPast) > Date().addingTimeInterval(-30 * 86_400) }.count), tint: Theme.info, route: .apps(.recentApps))
-                NavRow(icon: "building.2", title: "Vendors", subtitle: "Grouped by bundle ID prefix", value: Format.count(Set(apps.map(\.vendor)).count), route: .apps(.vendors))
-                NavRow(icon: "bag", title: "App Store Apps", subtitle: "Bundles with a Mac App Store receipt", value: Format.count(apps.filter(\.isAppStore).count), tint: Theme.success, route: .apps(.appStoreApps))
-                NavRow(icon: "shippingbox", title: "Other Sources", subtitle: "Downloaded or installed by packages", value: Format.count(apps.filter { !$0.isAppStore }.count), route: .apps(.otherApps))
-                NavRow(icon: "cpu", title: "Architectures", subtitle: "Universal, Apple Silicon, Intel-only", value: store.archState.loadedAt == nil ? "Scan" : Format.count(store.archMap.values.filter { AppsScan.architectureClass($0) == "Intel" }.count) + " Intel", route: .apps(.architectures))
+                NavRow(icon: "building.2", title: "Vendors", subtitle: "Grouped by maker", value: Format.count(Set(apps.map(\.vendor)).count), route: .apps(.vendors))
+                NavRow(icon: "bag", title: "App Store Apps", subtitle: "From the App Store", value: Format.count(apps.filter(\.isAppStore).count), tint: Theme.success, route: .apps(.appStoreApps))
+                NavRow(icon: "shippingbox", title: "Other Sources", subtitle: "Outside the App Store", value: Format.count(apps.filter { !$0.isAppStore }.count), route: .apps(.otherApps))
+                NavRow(icon: "cpu", title: "Architectures", subtitle: "Built for which chips", value: store.archState.loadedAt == nil ? "Scan" : Format.count(store.archMap.values.filter { AppsScan.architectureClass($0) == "Intel" }.count) + " Intel", route: .apps(.architectures))
             }
 
             SectionHeader(title: "Clean & manage")
             TileGrid(minWidth: 300) {
-                NavRow(icon: "trash", title: "Leftovers", subtitle: "Data of apps that are no longer installed", value: store.orphansState.loadedAt == nil ? "Scan" : Format.bytes(store.orphanBytes), tint: Theme.danger, route: .apps(.orphans))
-                NavRow(icon: "puzzlepiece.extension", title: "Extensions", subtitle: "Preference panes, plug-ins, importers, savers", value: store.extensionsState.loadedAt == nil ? "Scan" : Format.count(store.extensions.count), route: .apps(.extensions))
-                NavRow(icon: "power", title: "Launch Items", subtitle: "Agents and daemons, matched to their apps", value: store.launchState.loadedAt == nil ? "Scan" : Format.count(store.launchItems.count), tint: Theme.warning, route: .apps(.loginItems))
+                NavRow(icon: "trash", title: "Leftovers", subtitle: "Of removed apps", value: store.orphansState.loadedAt == nil ? "Scan" : Format.bytes(store.orphanBytes), tint: Theme.danger, route: .apps(.orphans))
+                NavRow(icon: "puzzlepiece.extension", title: "Extensions", subtitle: "Panes and plug-ins", value: store.extensionsState.loadedAt == nil ? "Scan" : Format.count(store.extensions.count), route: .apps(.extensions))
+                NavRow(icon: "power", title: "Launch Items", subtitle: "Agents and daemons", value: store.launchState.loadedAt == nil ? "Scan" : Format.count(store.launchItems.count), tint: Theme.warning, route: .apps(.loginItems))
                 NavRow(
-                    icon: "bolt.horizontal", title: "Running Apps", subtitle: "Live memory and CPU, quit or force quit",
+                    icon: "bolt.horizontal", title: "Running Apps", subtitle: "Memory and CPU, live",
                     liveValue: { _ in Format.count(AppsStore.shared.totals.regular) }, liveSample: "000",
                     tint: Theme.info, route: .apps(.runningApps)
                 )
-                NavRow(icon: "arrow.down.circle", title: "System Updates", subtitle: "Pending macOS updates and history", value: store.updatesState.loadedAt == nil ? "Check" : Format.count(store.updates.filter { $0.contains("—") }.count), tint: Theme.success, route: .apps(.systemUpdates))
+                NavRow(icon: "arrow.down.circle", title: "System Updates", subtitle: "macOS updates", value: store.updatesState.loadedAt == nil ? "Check" : Format.count(store.updates.filter { $0.contains("—") }.count), tint: Theme.success, route: .apps(.systemUpdates))
             }
+
 
             if !unused.isEmpty {
                 Card("Unused for 90+ days", trailing: Format.bytes(unused.reduce(0) { $0 + $1.bytes })) {
@@ -111,6 +134,42 @@ struct AppsOverviewScreen: View {
             store.loadExtensions()
             store.loadLaunchItems()
             store.refreshRunning()
+            // Reading translations takes a fraction of a second; the other
+            // tools scan more and wait to be opened.
+            if protection.translations == nil && !protection.translationsState.isLoading {
+                Task { await protection.scanTranslations() }
+            }
         }
+    }
+}
+
+/// The ways to start an uninstall without hunting for the app first.
+struct AppsUninstallWaysCard: View {
+    @ObservedObject private var finder = FinderExtension.shared
+
+    var body: some View {
+        Card(padding: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.down.app").font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.accent)
+                Text(finder.state == .on
+                    ? "Drop an app on this window to uninstall it, or right-click it in Finder."
+                    : "Drop an app on this window to uninstall it, or right-click it in Finder › Services.")
+                    .font(Type.text(12)).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 12)
+                switch finder.state {
+                case .on:
+                    RiskBadge(text: "Finder menu on", tint: Theme.success)
+                    Button("Turn Off") { finder.turnOff() }.buttonStyle(EditorialButtonStyle(kind: .inline))
+                case .off, .missing:
+                    Button(finder.working ? "Adding…" : "Add to Finder Menu") { finder.turnOn() }
+                        .buttonStyle(EditorialButtonStyle(kind: .secondary))
+                        .disabled(finder.working)
+                    Button("Settings") { finder.openSettings() }.buttonStyle(EditorialButtonStyle(kind: .inline))
+                case .unknown:
+                    ProgressView().controlSize(.small)
+                }
+            }
+        }
+        .onAppear { finder.refresh() }
     }
 }

@@ -7,6 +7,7 @@
 
 use maclean_core::date::Date;
 use maclean_core::process_runner;
+use maclean_core::readings;
 use serde::Serialize;
 use std::ffi::CString;
 use std::time::{Duration, Instant};
@@ -20,6 +21,9 @@ pub struct Cpu {
     pub idle_percent: f64,
     pub cores: usize,
     pub load_average: [f64; 3],
+    /// Busy percent of each logical core, in core order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub per_core: Vec<f64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -44,6 +48,12 @@ pub struct Disk {
     pub available_bytes: u64,
     pub used_bytes: u64,
     pub used_percent: f64,
+    /// "disk3s1s1"; empty when diskutil does not say.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub device: String,
+    /// SMART: "Verified", "Failing", or empty when the disk does not report it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub smart_status: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -67,6 +77,61 @@ pub struct Battery {
     pub cycle_count: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub condition: Option<String>,
+    /// Maximum capacity as a share of the design capacity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capacity_percent: Option<i64>,
+}
+
+/// One network interface with its speed over the sampling window.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Interface {
+    pub name: String,
+    pub ip: String,
+    pub received_per_second: f64,
+    pub sent_per_second: f64,
+    pub received_bytes: u64,
+    pub sent_bytes: u64,
+    pub default_route: bool,
+}
+
+/// Temperatures in °C, fan speeds and power in watts; 0 where the Mac does
+/// not report one.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Thermal {
+    pub cpu_celsius: f64,
+    pub gpu_celsius: f64,
+    pub battery_celsius: f64,
+    pub fan_rpm: Vec<f64>,
+    pub system_watts: f64,
+    pub adapter_watts: f64,
+    /// Positive while the battery discharges.
+    pub battery_watts: f64,
+}
+
+/// The hardware readings beyond CPU, memory and disk space.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Readings {
+    pub model: String,
+    pub chip: String,
+    pub refresh_rate: String,
+    pub physical_cores: usize,
+    pub performance_cores: usize,
+    pub efficiency_cores: usize,
+    pub gpus: Vec<readings::Gpu>,
+    pub thermal: Thermal,
+    pub sensors: Vec<readings::Sensor>,
+    /// Wi-Fi, Ethernet and the routed interface, busiest first (at most 3).
+    pub interfaces: Vec<Interface>,
+    pub disk_read_per_second: f64,
+    pub disk_write_per_second: f64,
+    pub proxy: readings::Proxy,
+    pub bluetooth: Vec<readings::BluetoothDevice>,
+    pub trash_bytes: u64,
+    /// True when the Trash was too big to add up in time.
+    pub trash_approximate: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -86,6 +151,7 @@ pub struct Status {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub battery: Option<Battery>,
     pub top_processes: Vec<Process>,
+    pub readings: Readings,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -108,7 +174,7 @@ extern "C" {
     fn mach_host_self() -> libc::mach_port_t;
 }
 
-fn sysctl_string(name: &str) -> Option<String> {
+pub(crate) fn sysctl_string(name: &str) -> Option<String> {
     let key = CString::new(name).ok()?;
     let mut size: libc::size_t = 0;
     if unsafe { libc::sysctlbyname(key.as_ptr(), std::ptr::null_mut(), &mut size, std::ptr::null_mut(), 0) } != 0 {
@@ -178,6 +244,38 @@ fn cpu_ticks() -> Option<[u64; 4]> {
     ])
 }
 
+/// Busy and total ticks of each logical core since boot.
+fn core_ticks() -> Vec<(u64, u64)> {
+    let mut count: libc::natural_t = 0;
+    let mut info: libc::processor_info_array_t = std::ptr::null_mut();
+    let mut info_count: libc::mach_msg_type_number_t = 0;
+    let status = unsafe {
+        libc::host_processor_info(mach_host_port(), libc::PROCESSOR_CPU_LOAD_INFO, &mut count, &mut info, &mut info_count)
+    };
+    if status != libc::KERN_SUCCESS || info.is_null() {
+        return Vec::new();
+    }
+    let states = libc::CPU_STATE_MAX as usize;
+    let ticks = unsafe { std::slice::from_raw_parts(info, info_count as usize) };
+    let cores = (0..count as usize)
+        .filter_map(|core| ticks.get(core * states..(core + 1) * states))
+        .map(|state| {
+            let value = |index: libc::c_int| state[index as usize] as u32 as u64;
+            let busy = value(libc::CPU_STATE_USER) + value(libc::CPU_STATE_SYSTEM) + value(libc::CPU_STATE_NICE);
+            (busy, busy + value(libc::CPU_STATE_IDLE))
+        })
+        .collect();
+    #[allow(deprecated)]
+    unsafe {
+        libc::vm_deallocate(
+            libc::mach_task_self(),
+            info as libc::vm_address_t,
+            (info_count as usize * std::mem::size_of::<libc::integer_t>()) as libc::vm_size_t,
+        );
+    }
+    cores
+}
+
 /// Samples CPU twice, a short moment apart, to get a usage figure rather than
 /// totals since boot.
 fn cpu(max_wait: Duration) -> Cpu {
@@ -193,7 +291,16 @@ fn cpu(max_wait: Duration) -> Cpu {
             ..Cpu::default()
         };
     };
+    let first_cores = core_ticks();
     std::thread::sleep(max_wait.min(Duration::from_millis(250)));
+    let per_core: Vec<f64> = first_cores
+        .iter()
+        .zip(core_ticks())
+        .map(|((busy, total), (busy_now, total_now))| {
+            let elapsed = total_now.saturating_sub(*total) as f64;
+            if elapsed > 0.0 { (busy_now.saturating_sub(*busy) as f64 / elapsed * 100.0).min(100.0) } else { 0.0 }
+        })
+        .collect();
     let Some(second) = cpu_ticks() else {
         return Cpu {
             cores,
@@ -223,7 +330,18 @@ fn cpu(max_wait: Duration) -> Cpu {
         idle_percent,
         cores,
         load_average: loads,
+        per_core,
     }
+}
+
+/// Mole's `cpu_cores` in ~/.config/mole/status_prefs: how many of the busiest
+/// cores the status card lists (2, 4, 8, or 0 for all). None when unset.
+pub fn core_rows_preference() -> Option<usize> {
+    let text = std::fs::read_to_string(crate::config::ConfigPaths::from_environment().directory.join("status_prefs")).ok()?;
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .find_map(|line| line.split_once('=').filter(|(key, _)| key.trim() == "cpu_cores"))
+        .map(|(_, value)| value.trim().parse::<i64>().ok().filter(|count| *count >= 0).unwrap_or(2) as usize)
 }
 
 fn memory() -> Memory {
@@ -288,7 +406,7 @@ fn memory() -> Memory {
     }
 }
 
-fn disk(path: &str) -> Option<Disk> {
+pub(crate) fn disk(path: &str) -> Option<Disk> {
     let text = CString::new(path).ok()?;
     let mut stats: libc::statfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statfs(text.as_ptr(), &mut stats) } != 0 {
@@ -308,43 +426,61 @@ fn disk(path: &str) -> Option<Disk> {
         } else {
             0.0
         },
+        device: String::new(),
+        smart_status: String::new(),
     })
 }
 
-fn network() -> Network {
-    let mut pointer: *mut libc::ifaddrs = std::ptr::null_mut();
-    if unsafe { libc::getifaddrs(&mut pointer) } != 0 {
-        return Network::default();
-    }
-    let mut received = 0u64;
-    let mut sent = 0u64;
-    let mut interfaces: Vec<String> = Vec::new();
-    let mut cursor = pointer;
-    while !cursor.is_null() {
-        let entry = unsafe { &*cursor };
-        if !entry.ifa_addr.is_null()
-            && unsafe { (*entry.ifa_addr).sa_family } as i32 == libc::AF_LINK
-            && !entry.ifa_data.is_null()
-        {
-            let name = unsafe { std::ffi::CStr::from_ptr(entry.ifa_name) }
-                .to_string_lossy()
-                .into_owned();
-            if !name.starts_with("lo") {
-                let data = unsafe { &*(entry.ifa_data as *const libc::if_data) };
-                received += data.ifi_ibytes as u64;
-                sent += data.ifi_obytes as u64;
-                interfaces.push(name);
-            }
-        }
-        cursor = entry.ifa_next;
-    }
-    unsafe { libc::freeifaddrs(pointer) };
-    interfaces.sort();
+/// Bytes since boot over every interface but loopback and tunnels (a VPN's
+/// traffic is already counted on the Wi-Fi or Ethernet it rides on).
+fn network(counters: &[readings::InterfaceCounters]) -> Network {
+    let carriers = counters.iter().filter(|interface| !readings::is_tunnel(&interface.name));
+    let (received, sent) = carriers.fold((0, 0), |(received, sent), interface| (received + interface.received, sent + interface.sent));
     Network {
         received_bytes: received,
         sent_bytes: sent,
-        interfaces,
+        interfaces: counters.iter().map(|interface| interface.name.clone()).collect(),
     }
+}
+
+/// Wi-Fi, Ethernet and the routed interface with their speed between two
+/// samples `seconds` apart: busiest first, at most three, the routed one
+/// always kept.
+fn interface_rates(
+    before: &[readings::InterfaceCounters],
+    after: &[readings::InterfaceCounters],
+    seconds: f64,
+    routed: &str,
+) -> Vec<Interface> {
+    let seconds = seconds.max(0.05);
+    let mut rows: Vec<Interface> = after
+        .iter()
+        .filter(|interface| interface.name == routed || !(readings::is_internal(&interface.name) || readings::is_tunnel(&interface.name)))
+        .filter(|interface| interface.up || interface.name == routed)
+        .filter_map(|now| {
+            let then = before.iter().find(|then| then.name == now.name)?;
+            Some(Interface {
+                name: now.name.clone(),
+                ip: now.address.clone(),
+                received_per_second: now.received.saturating_sub(then.received) as f64 / seconds,
+                sent_per_second: now.sent.saturating_sub(then.sent) as f64 / seconds,
+                received_bytes: now.received,
+                sent_bytes: now.sent,
+                default_route: now.name == routed,
+            })
+        })
+        // An idle interface with no address and no traffic is a spare port.
+        .filter(|row| row.default_route || !row.ip.is_empty() || row.received_bytes + row.sent_bytes > 0)
+        .collect();
+    rows.sort_by(|left, right| {
+        right
+            .default_route
+            .cmp(&left.default_route)
+            .then((right.received_per_second + right.sent_per_second).total_cmp(&(left.received_per_second + left.sent_per_second)))
+            .then(left.name.cmp(&right.name))
+    });
+    rows.truncate(3);
+    rows
 }
 
 fn uptime_seconds() -> u64 {
@@ -423,6 +559,7 @@ fn battery() -> Option<Battery> {
         minutes_remaining: minutes,
         cycle_count: None,
         condition,
+        capacity_percent: None,
     })
 }
 
@@ -471,9 +608,11 @@ fn score(cpu: &Cpu, memory: &Memory, disks: &[Disk]) -> (i64, String) {
         value -= (cpu.usage_percent - 50.0) * 0.8;
         reasons.push("CPU is busy");
     }
+    // How full memory is; macOS's own pressure reading is the next check.
+    let memory_used = format!("memory is {:.0}% used", memory.used_percent);
     if memory.used_percent > 70.0 {
         value -= (memory.used_percent - 70.0) * 1.2;
-        reasons.push("memory is under pressure");
+        reasons.push(&memory_used);
     }
     if memory.pressure == "warning" {
         value -= 8.0;
@@ -492,32 +631,132 @@ fn score(cpu: &Cpu, memory: &Memory, disks: &[Disk]) -> (i64, String) {
     let message = if reasons.is_empty() {
         "Everything looks healthy.".to_string()
     } else {
-        format!("{} — {}.", reasons.join(", "), greeting(score))
+        let mut text = reasons.join(", ");
+        // "Memory is…", but "macOS reports…" keeps its spelling.
+        if !text.starts_with("macOS") {
+            if let Some(first) = text.get_mut(0..1) {
+                first.make_ascii_uppercase();
+            }
+        }
+        format!("{}.", text)
     };
     (score, message)
 }
 
-fn greeting(score: i64) -> &'static str {
-    if score >= 80 {
-        "still fine"
-    } else if score >= 60 {
-        "worth a clean"
-    } else {
-        "clean soon"
+/// The readings that come from other tools or IOKit, gathered on their own
+/// thread while the CPU is being sampled. Empty if that thread fails.
+#[derive(Default)]
+struct Slow {
+    hardware: readings::Hardware,
+    gpus: Vec<readings::Gpu>,
+    sensors: Vec<readings::Sensor>,
+    thermal: Thermal,
+    battery: Option<readings::BatteryDetails>,
+    proxy: readings::Proxy,
+    bluetooth: Vec<readings::BluetoothDevice>,
+    root_disk: (String, String),
+    trash: (u64, bool),
+    routed: String,
+}
+
+fn slow_readings() -> Slow {
+    let sensors = readings::temperature_sensors();
+    let (hid_cpu, hid_gpu, hid_battery) = readings::summarize_temperatures(&sensors);
+    let battery = readings::battery_details();
+    let mut thermal = Thermal {
+        cpu_celsius: hid_cpu,
+        gpu_celsius: hid_gpu,
+        battery_celsius: hid_battery,
+        ..Thermal::default()
+    };
+    if let Some(smc) = readings::Smc::open() {
+        let (cpu, gpu) = readings::smc_temperatures(&smc);
+        if cpu > 0.0 {
+            thermal.cpu_celsius = cpu;
+        }
+        if gpu > 0.0 {
+            thermal.gpu_celsius = gpu;
+        }
+        thermal.fan_rpm = readings::fan_speeds(&smc);
+        thermal.system_watts = readings::system_watts(&smc).unwrap_or(0.0);
+    }
+    if let Some(details) = &battery {
+        if thermal.battery_celsius == 0.0 {
+            thermal.battery_celsius = details.celsius;
+        }
+        if thermal.system_watts == 0.0 {
+            thermal.system_watts = details.system_watts;
+        }
+        thermal.adapter_watts = details.adapter_watts;
+        thermal.battery_watts = details.battery_watts;
+    }
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    Slow {
+        hardware: readings::hardware(),
+        gpus: readings::gpus(),
+        sensors,
+        thermal,
+        battery,
+        proxy: readings::proxy(),
+        bluetooth: readings::bluetooth(),
+        root_disk: readings::disk_health("/"),
+        trash: readings::folder_size(&home.join(".Trash"), Instant::now() + Duration::from_secs(2)),
+        routed: readings::default_route_interface(),
     }
 }
 
 pub fn collect() -> Status {
-    let started = Instant::now();
+    let slow = std::thread::spawn(slow_readings);
+    let net_before = readings::interfaces();
+    let net_started = Instant::now();
+    let io_before = readings::disk_bytes();
+    let io_started = Instant::now();
     let cpu = cpu(Duration::from_millis(120));
+    let net_after = readings::interfaces();
+    let net_seconds = net_started.elapsed().as_secs_f64();
+    let io_after = readings::disk_bytes();
+    let io_seconds = io_started.elapsed().as_secs_f64().max(0.05);
     let memory = memory();
-    let disks: Vec<Disk> = ["/"]
+    let mut disks: Vec<Disk> = ["/"]
         .into_iter()
         .filter_map(disk)
         .collect();
-    let network = network();
+    let network = network(&net_after);
     let (health_score, health_message) = score(&cpu, &memory, &disks);
-    let _ = started;
+    let slow = slow.join().unwrap_or_default();
+
+    if let Some(root) = disks.first_mut() {
+        (root.smart_status, root.device) = slow.root_disk.clone();
+    }
+    let mut battery = battery();
+    if let (Some(battery), Some(details)) = (battery.as_mut(), slow.battery.as_ref()) {
+        battery.cycle_count = Some(details.cycle_count);
+        battery.capacity_percent = Some(details.capacity_percent).filter(|percent| *percent > 0);
+        if battery.condition.is_none() && !details.condition.is_empty() {
+            battery.condition = Some(details.condition.clone());
+        }
+        if battery.minutes_remaining.is_none() {
+            battery.minutes_remaining = details.minutes_to_empty;
+        }
+    }
+    let readings = Readings {
+        model: slow.hardware.model,
+        chip: slow.hardware.chip,
+        refresh_rate: slow.hardware.refresh_rate,
+        physical_cores: sysctl_u64("hw.physicalcpu").unwrap_or(0) as usize,
+        performance_cores: sysctl_u64("hw.perflevel0.physicalcpu").unwrap_or(0) as usize,
+        efficiency_cores: sysctl_u64("hw.perflevel1.physicalcpu").unwrap_or(0) as usize,
+        gpus: slow.gpus,
+        thermal: slow.thermal,
+        sensors: slow.sensors,
+        interfaces: interface_rates(&net_before, &net_after, net_seconds, &slow.routed),
+        disk_read_per_second: io_after.0.saturating_sub(io_before.0) as f64 / io_seconds,
+        disk_write_per_second: io_after.1.saturating_sub(io_before.1) as f64 / io_seconds,
+        proxy: slow.proxy,
+        bluetooth: slow.bluetooth,
+        trash_bytes: slow.trash.0,
+        trash_approximate: slow.trash.1,
+    };
 
     Status {
         collected_at: Date::now().iso8601(),
@@ -535,14 +774,67 @@ pub fn collect() -> Status {
         memory,
         disks,
         network,
-        battery: battery(),
+        battery,
         top_processes: top_processes(5),
+        readings,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A full memory is reported as how full it is; "pressure" is left to
+    /// macOS's own reading, which the Memory row shows.
+    #[test]
+    fn full_memory_is_not_called_pressure() {
+        let memory = Memory { used_percent: 71.0, pressure: "normal".to_string(), ..Memory::default() };
+        let (score, message) = score(&Cpu::default(), &memory, &[]);
+        assert_eq!(message, "Memory is 71% used.");
+        assert!(score < 100);
+        let memory = Memory { used_percent: 40.0, pressure: "warning".to_string(), ..Memory::default() };
+        assert_eq!(score_message(&memory), "macOS reports memory pressure.");
+    }
+
+    fn score_message(memory: &Memory) -> String {
+        score(&Cpu::default(), memory, &[]).1
+    }
+
+    fn counters(name: &str, received: u64, sent: u64, address: &str) -> readings::InterfaceCounters {
+        readings::InterfaceCounters { name: name.to_string(), received, sent, address: address.to_string(), up: true }
+    }
+
+    /// Speeds over the window; AirDrop, bridges and idle spare ports are
+    /// left out, the routed tunnel is kept and listed first.
+    #[test]
+    fn interface_speeds_keep_the_routed_one_first() {
+        let before = vec![counters("en0", 1_000, 500, "10.0.0.2"), counters("awdl0", 0, 0, ""), counters("en3", 0, 0, ""), counters("utun4", 0, 0, "")];
+        let after = vec![counters("en0", 3_000, 1_500, "10.0.0.2"), counters("awdl0", 900, 900, ""), counters("en3", 0, 0, ""), counters("utun4", 100, 100, "")];
+        let rows = interface_rates(&before, &after, 2.0, "utun4");
+        let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names, vec!["utun4", "en0"]);
+        assert_eq!(rows[1].received_per_second, 1_000.0);
+        assert_eq!(rows[1].sent_per_second, 500.0);
+        assert!(rows[0].default_route);
+    }
+
+    #[test]
+    fn mole_json_carries_the_readings() {
+        let mut report = Status::default();
+        report.readings.model = "MacBook Air".into();
+        report.readings.thermal.gpu_celsius = 60.0;
+        report.readings.thermal.fan_rpm = vec![1200.0, 1300.0];
+        report.readings.interfaces = vec![Interface { name: "en0".into(), received_per_second: 1_048_576.0, ..Interface::default() }];
+        report.readings.bluetooth = vec![readings::BluetoothDevice { name: "Mouse".into(), connected: true, battery: "55%".into(), kind: String::new() }];
+        let json = mole_json(&report, 100.0, "5m", true);
+        assert_eq!(json["hardware"]["model"], "MacBook Air");
+        assert_eq!(json["thermal"]["gpu_temp"], 60.0);
+        assert_eq!(json["thermal"]["fan_count"], 2);
+        assert_eq!(json["thermal"]["fan_speed"], 1200);
+        assert_eq!(json["network"][0]["rx_rate_mbs"], 1.0);
+        assert_eq!(json["bluetooth"][0]["battery"], "55%");
+        assert_eq!(network_totals(&report), (1.0, 0.0));
+    }
 
     #[test]
     fn collects_positive_hardware_figures() {
@@ -573,6 +865,7 @@ mod tests {
             used_bytes: 40,
             used_percent: 40.0,
             mount: "/".to_string(),
+            ..Disk::default()
         };
         let (healthy, message) = score(&cpu, &memory, std::slice::from_ref(&disk));
         assert_eq!(healthy, 100);
@@ -587,4 +880,149 @@ mod tests {
         assert!(unhealthy < healthy);
         assert!(reason.contains("memory"));
     }
+}
+
+/// Mole's uptime wording: "3d 4h", "5h 12m", "42m".
+fn uptime_text(seconds: u64) -> String {
+    let (days, hours, minutes) = (seconds / 86_400, (seconds % 86_400) / 3_600, (seconds % 3_600) / 60);
+    if days > 0 {
+        format!("{}d {}h", days, hours)
+    } else if hours > 0 {
+        format!("{}h {}m", hours, minutes)
+    } else {
+        format!("{}m", minutes)
+    }
+}
+
+/// The report in Mole's `mo status --json` shape, so scripts written for
+/// Mole read it unchanged. Rates are Mole's MB/s (MiB per second); the CPU
+/// and GPU temperatures, which Mole leaves at 0, are filled when the Mac
+/// reports them. `window` and `threshold` are the process watch settings.
+/// Total network speed in MB/s for Mole's `network_history`: the routed
+/// tunnel's alone when traffic leaves through a VPN, else every interface's.
+pub fn network_totals(report: &Status) -> (f64, f64) {
+    const MIB: f64 = 1_048_576.0;
+    let interfaces = &report.readings.interfaces;
+    let tunnel = interfaces.iter().find(|interface| interface.default_route && readings::is_tunnel(&interface.name));
+    let (received, sent) = match tunnel {
+        Some(interface) => (interface.received_per_second, interface.sent_per_second),
+        None => interfaces.iter().fold((0.0, 0.0), |(received, sent), interface| (received + interface.received_per_second, sent + interface.sent_per_second)),
+    };
+    (received / MIB, sent / MIB)
+}
+
+pub fn mole_json(report: &Status, threshold: f64, window: &str, alerts_on: bool) -> serde_json::Value {
+    const MIB: f64 = 1_048_576.0;
+    let memory = &report.memory;
+    let readings = &report.readings;
+    let thermal = &readings.thermal;
+    let total_ram = memory.total_bytes as f64 / 1_073_741_824.0;
+    let battery = report.battery.as_ref().filter(|battery| battery.present).map(|battery| {
+        serde_json::json!({
+            "percent": battery.percent as f64,
+            "status": if battery.charging { "charging" } else if battery.on_ac { "charged" } else { "discharging" },
+            "time_left": battery.minutes_remaining.map(|minutes| format!("{}:{:02}", minutes / 60, minutes % 60)).unwrap_or_default(),
+            "health": battery.condition.clone().unwrap_or_default(),
+            "cycle_count": battery.cycle_count.unwrap_or(0),
+            "capacity": battery.capacity_percent.unwrap_or(0),
+        })
+    });
+    serde_json::json!({
+        "collected_at": report.collected_at,
+        "host": report.hostname,
+        "platform": report.platform,
+        "uptime": uptime_text(report.uptime_seconds),
+        "uptime_seconds": report.uptime_seconds,
+        "procs": report.processes,
+        "hardware": {
+            "model": readings.model,
+            "cpu_model": readings.chip,
+            "total_ram": format!("{:.0}GB", total_ram),
+            "disk_size": report.disks.first().map(|disk| format!("{:.0}GB", disk.total_bytes as f64 / 1e9)).unwrap_or_default(),
+            "os_version": report.platform,
+            "refresh_rate": readings.refresh_rate,
+        },
+        "health_score": report.health_score,
+        "health_score_msg": report.health_message,
+        "cpu": {
+            "usage": report.cpu.usage_percent,
+            "per_core": report.cpu.per_core,
+            "per_core_estimated": false,
+            "load1": report.cpu.load_average[0],
+            "load5": report.cpu.load_average[1],
+            "load15": report.cpu.load_average[2],
+            "core_count": if readings.physical_cores > 0 { readings.physical_cores } else { report.cpu.cores },
+            "logical_cpu": report.cpu.cores,
+            "p_core_count": readings.performance_cores,
+            "e_core_count": readings.efficiency_cores,
+        },
+        "gpu": readings.gpus.iter().map(|gpu| serde_json::json!({
+            "name": gpu.name,
+            "usage": gpu.usage_percent,
+            "memory_used": gpu.memory_used_bytes as f64 / MIB,
+            "memory_total": gpu.memory_total_bytes as f64 / MIB,
+            "core_count": gpu.cores,
+            "note": gpu.kind_text(),
+        })).collect::<Vec<_>>(),
+        "memory": {
+            "used": memory.used_bytes,
+            "total": memory.total_bytes,
+            "available": memory.free_bytes,
+            "used_percent": memory.used_percent,
+            "swap_used": memory.swap_used_bytes,
+            "swap_total": memory.swap_total_bytes,
+            "cached": 0,
+            "pressure": memory.pressure.to_lowercase(),
+        },
+        "disks": report.disks.iter().map(|disk| serde_json::json!({
+            "mount": disk.mount,
+            "device": disk.device,
+            "used": disk.used_bytes,
+            "total": disk.total_bytes,
+            "used_percent": disk.used_percent,
+            "fstype": "apfs",
+            "external": disk.mount.starts_with("/Volumes/"),
+            "smart_status": disk.smart_status,
+        })).collect::<Vec<_>>(),
+        "trash_size": readings.trash_bytes,
+        "trash_approx": readings.trash_approximate,
+        "disk_io": { "read_rate": readings.disk_read_per_second / MIB, "write_rate": readings.disk_write_per_second / MIB },
+        "network": readings.interfaces.iter().map(|interface| serde_json::json!({
+            "name": interface.name,
+            "rx_rate_mbs": interface.received_per_second / MIB,
+            "tx_rate_mbs": interface.sent_per_second / MIB,
+            "ip": interface.ip,
+        })).collect::<Vec<_>>(),
+        "network_history": { "rx_history": [], "tx_history": [] },
+        "proxy": { "enabled": readings.proxy.enabled, "type": readings.proxy.kind, "host": readings.proxy.host },
+        "batteries": battery.into_iter().collect::<Vec<_>>(),
+        "thermal": {
+            "cpu_temp": thermal.cpu_celsius,
+            "gpu_temp": thermal.gpu_celsius,
+            "battery_temp": thermal.battery_celsius,
+            "fan_speed": thermal.fan_rpm.first().copied().unwrap_or(0.0).round() as i64,
+            "fan_count": thermal.fan_rpm.len(),
+            "system_power": thermal.system_watts,
+            "adapter_power": thermal.adapter_watts,
+            "battery_power": thermal.battery_watts,
+        },
+        "sensors": readings.sensors.iter().map(|sensor| serde_json::json!({
+            "label": sensor.name, "value": sensor.celsius, "unit": "°C", "note": "",
+        })).collect::<Vec<_>>(),
+        "bluetooth": readings.bluetooth.iter().map(|device| serde_json::json!({
+            "name": device.name, "connected": device.connected, "battery": device.battery,
+        })).collect::<Vec<_>>(),
+        "top_processes": report.top_processes.iter().map(|process| serde_json::json!({
+            "pid": process.pid,
+            "ppid": 0,
+            "name": process.name,
+            "command": process.name,
+            "cpu": process.cpu,
+            "memory": if memory.total_bytes > 0 { process.memory_bytes as f64 * 100.0 / memory.total_bytes as f64 } else { 0.0 },
+            "memory_bytes": process.memory_bytes,
+        })).collect::<Vec<_>>(),
+        "zombie_parents": [],
+        "process_watch": { "enabled": alerts_on, "cpu_threshold": threshold, "window": window },
+        "process_alerts": [],
+    })
 }

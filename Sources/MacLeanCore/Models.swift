@@ -45,6 +45,9 @@ public struct JunkItem: Codable, Sendable, Hashable {
     public let modified: Date?
     public let device: UInt64?
     public let inode: UInt64?
+    /// Part of it could not be read, or sizing ran out of time: `bytes` is
+    /// then at least this much rather than the whole.
+    public let partial: Bool?
 
     public init(
         path: String,
@@ -59,7 +62,8 @@ public struct JunkItem: Codable, Sendable, Hashable {
         isDirectory: Bool,
         modified: Date?,
         device: UInt64? = nil,
-        inode: UInt64? = nil
+        inode: UInt64? = nil,
+        partial: Bool? = nil
     ) {
         self.path = path
         self.bytes = bytes
@@ -74,6 +78,7 @@ public struct JunkItem: Codable, Sendable, Hashable {
         self.modified = modified
         self.device = device
         self.inode = inode
+        self.partial = partial
     }
 }
 

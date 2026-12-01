@@ -12,40 +12,10 @@ enum EngineProtection {
         var profiles: [String: ScanConfiguration] = [:]
     }
 
-    /// The last answer, kept while the extra folders stay the same: screens
-    /// read it while they draw.
-    private final class ProfileCache: @unchecked Sendable {
-        private let lock = NSLock()
-        private var paths: [String]?
-        private var value = Profiles()
-
-        func profiles(for paths: [String]) -> Profiles {
-            lock.lock()
-            defer { lock.unlock() }
-            if self.paths == paths { return value }
-            let arguments = ["protection", "--configurations"] + paths.flatMap { ["--path", $0] }
-            guard let data = try? RustBackend.blocking(arguments),
-                  let loaded = try? RustBackend.makeDecoder().decode(Profiles.self, from: data) else {
-                // Not kept: the next read asks again.
-                return Profiles()
-            }
-            self.paths = paths
-            value = loaded
-            return loaded
-        }
+    static func profiles(paths: [String]) async throws -> Profiles {
+        let arguments = ["protection", "--configurations"] + paths.flatMap { ["--path", $0] }
+        return try await RustBackend.json(Profiles.self, arguments, timeout: 5)
     }
-
-    private static let cache = ProfileCache()
-
-    static func profiles(paths: [String]) -> Profiles { cache.profiles(for: paths) }
-
-    /// What a scan with this profile and these extra folders runs with.
-    /// Empty when the engine could not be asked.
-    static func configuration(profile: String, paths: [String]) -> ScanConfiguration {
-        profiles(paths: paths).profiles[profile] ?? ScanConfiguration()
-    }
-
-    static func detectors(paths: [String] = []) -> [String] { profiles(paths: paths).detectors }
 
     // MARK: Scan
 
@@ -175,7 +145,9 @@ enum EngineProtection {
     private struct CleanRequest<Report: Encodable & Sendable>: Encodable, Sendable {
         let kind: String
         let report: Report
-        var permanent = false
+        /// Mail Trash and photo copies follow Settings → General; document
+        /// versions are always removed for good and ignore it.
+        var permanent = RemovalPreference.permanent
     }
 
     private static func clean<Report: Encodable & Sendable>(_ kind: String, _ report: Report, binary: URL?) async throws -> DeepCleanResult {
@@ -188,12 +160,14 @@ enum EngineProtection {
         )
     }
 
-    /// Moves the messages in the picked Mail Trash mailboxes to the Trash.
+    /// Removes the messages in the picked Mail Trash mailboxes, deleted or
+    /// moved to the Trash as Settings → General says.
     static func cleanMailTrash(_ report: MailTrashReport, binary: URL? = nil) async throws -> DeepCleanResult {
         try await clean("mailTrash", report, binary: binary)
     }
 
-    /// Moves every copy but one of each picked group to the Trash.
+    /// Removes every copy but one of each picked group, deleted or moved to
+    /// the Trash as Settings → General says.
     static func cleanPhotoDuplicates(_ report: PhotosDuplicateReport, binary: URL? = nil) async throws -> DeepCleanResult {
         try await clean("photos", report, binary: binary)
     }

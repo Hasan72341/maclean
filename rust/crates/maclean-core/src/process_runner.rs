@@ -57,22 +57,41 @@ fn status_code(status: ExitStatus) -> i32 {
     status.code().unwrap_or(-1)
 }
 
-fn stop(mut child: std::process::Child) -> (Option<ExitStatus>, bool) {
+/// How long `stop` waits after each signal.
+const STOP_GRACE: Duration = Duration::from_secs(2);
+
+/// Polls for the child's exit for up to `grace`.
+fn exited_within(child: &mut std::process::Child, grace: Duration) -> Option<Option<ExitStatus>> {
+    let deadline = Instant::now() + grace;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(Some(status)),
+            Err(_) => return Some(None),
+            Ok(None) if Instant::now() >= deadline => return None,
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
+/// SIGTERM, then SIGKILL. Both waits are bounded: a process stuck in the
+/// kernel (diskutil on a damaged APFS volume) ignores even SIGKILL until the
+/// kernel lets it go, and waiting for it then would hang the caller with no
+/// limit at all. Such a child is reaped by a background thread instead.
+fn stop(mut child: std::process::Child) -> Option<ExitStatus> {
     unsafe {
         libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
     }
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return (Some(status), true),
-            Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                return (child.wait().ok(), true);
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-            Err(_) => return (None, true),
-        }
+    if let Some(status) = exited_within(&mut child, STOP_GRACE) {
+        return status;
     }
+    let _ = child.kill();
+    if let Some(status) = exited_within(&mut child, STOP_GRACE) {
+        return status;
+    }
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    None
 }
 
 /// Runs an executable with a timeout, capturing output the same way the Swift
@@ -151,8 +170,7 @@ pub fn run_with_env(
     }
 
     if finished.is_none() {
-        let (status, _) = stop(child);
-        finished = status;
+        finished = stop(child);
         timed_out = true;
     }
 
@@ -171,5 +189,21 @@ pub fn run_with_env(
         stdout,
         stderr,
         timed_out,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A child that ignores SIGTERM is killed, and the caller gets its
+    /// timeout back within the limit plus the two grace periods.
+    #[test]
+    fn a_child_that_ignores_sigterm_is_stopped_in_bounded_time() {
+        let started = Instant::now();
+        let result = run("/bin/sh", &["-c".to_string(), "trap '' TERM; exec /bin/sleep 30".to_string()], Duration::from_millis(200));
+        assert!(result.timed_out);
+        assert_eq!(result.status, -1);
+        assert!(started.elapsed() < Duration::from_millis(200) + STOP_GRACE * 2 + Duration::from_secs(1), "{:?}", started.elapsed());
     }
 }

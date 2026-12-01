@@ -226,7 +226,7 @@ struct MonitorCoreDetailScreen: View {
     var body: some View {
         let count = shape.facts.coreCount
         let index = index
-        ScreenScaffold("Core \(index)", subtitle: "Live utilisation of logical core \(index)") {
+        ScreenScaffold("Core \(index)", subtitle: "Live") {
             if index >= count {
                 EmptyPanel(icon: "cpu", title: "Core \(index) is not reported", message: "This Mac reports \(count) logical cores.")
             } else {

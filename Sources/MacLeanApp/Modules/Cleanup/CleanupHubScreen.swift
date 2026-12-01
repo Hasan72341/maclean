@@ -3,12 +3,13 @@ import SwiftUI
 
 struct CleanupHubScreen: View {
     @ObservedObject private var store = CleanupStore.shared
+    @ObservedObject private var settings = SettingsStore.shared
     @ObservedObject private var trace = ScanTrace.shared
     @ObservedObject private var lab = RuleLab.shared
     @EnvironmentObject private var nav: Navigator
 
     var body: some View {
-        ScreenScaffold("Smart Scan", subtitle: "Find and remove caches, logs, developer and AI junk, leftovers and large files") {
+        ScreenScaffold("Smart Scan", subtitle: "Caches, logs, developer and AI junk, and large files") {
             HStack(spacing: 8) {
                 if store.scanState.isLoading {
                     Button("Stop") { store.stopScan() }.buttonStyle(EditorialButtonStyle(kind: .secondary))
@@ -30,6 +31,9 @@ struct CleanupHubScreen: View {
             }
             if case .failed(let message) = store.scanState {
                 ErrorPanel(message: message) { store.scan() }
+            }
+            if let failure = lab.failure {
+                ErrorPanel(message: "The cleanup rules could not be read. " + failure, retry: lab.retrying ? nil : { lab.retry() })
             }
             navigation
         }
@@ -67,7 +71,7 @@ struct CleanupHubScreen: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Scan \(store.settings.enabledCategories.count) categories, \(EngineRules.all.count) active rules")
                         .font(Type.display(22, weight: .semibold)).foregroundStyle(Theme.ink)
-                    Text("Scanning never modifies anything. Results are grouped by category; only items the engine marks safe are pre-selected.")
+                    Text("Scanning changes nothing. Only safe items are pre-selected.")
                         .font(Type.text(12)).foregroundStyle(Theme.muted)
                     HStack(spacing: 8) {
                         ForEach(store.settings.enabledCategories, id: \.self) { category in
@@ -178,8 +182,7 @@ struct CleanupHubScreen: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("\(Format.count(store.recommended.count)) safe items · \(Format.bytes(store.recommendedBytes))")
                             .font(Type.text(14, weight: .semibold)).foregroundStyle(Theme.ink)
-                        Text(store.settings.permanent ? "Permanent delete is on — items will not go to the Trash." : "Items move to the Trash; Trash contents are deleted.")
-                            .font(Type.text(11)).foregroundStyle(store.settings.permanent ? Theme.danger : Theme.muted)
+                        RemovalModeNote()
                     }
                     Spacer()
                     Button("Review") { store.selectRecommended(); nav.push(.cleanup(.reviewSelection)) }
@@ -251,7 +254,7 @@ struct CleanupHubScreen: View {
             NavRow(icon: "plus.circle", title: "New custom rule", subtitle: "Clean a folder inside your home folder that no built-in rule covers", tint: Theme.accent, route: .cleanup(.newRule))
             NavRow(icon: "terminal", title: "Scan console", subtitle: "Verbose live log: every rule, folder, skipped entry and finding", value: "\(Format.count(trace.lines.count)) lines", tint: Theme.info, route: .cleanup(.scanConsole))
             NavRow(icon: "stopwatch", title: "Rule timings", subtitle: "Time and findings per rule in the last scan", value: "\(Format.count(trace.ruleStats.count))", tint: Theme.muted, route: .cleanup(.ruleTimings))
-            NavRow(icon: "slider.horizontal.3", title: "Scan options", subtitle: "Minimum size, categories, caution items, permanent delete", value: "\(store.settings.enabledCategories.count)/\(JunkCategory.allCases.count)", tint: Theme.muted, route: .cleanup(.scanOptions))
+            NavRow(icon: "slider.horizontal.3", title: "Scan options", subtitle: "Minimum size, categories, caution items", value: "\(store.settings.enabledCategories.count)/\(JunkCategory.allCases.count)", tint: Theme.muted, route: .cleanup(.scanOptions))
             NavRow(icon: "chart.bar.xaxis", title: "Cleanup history", subtitle: "Space freed by day", value: Format.bytes(ActivityLog.shared.entries.filter { $0.module == "Cleanup" }.reduce(0) { $0 + $1.bytes }), tint: Theme.success, route: .cleanup(.cleanupHistory))
             NavRow(icon: "waveform.path.ecg", title: "Scan log", subtitle: "Every Smart Scan with duration and findings", value: "\(store.scanLog.count)", tint: Theme.muted, route: .cleanup(.scanLog))
         }

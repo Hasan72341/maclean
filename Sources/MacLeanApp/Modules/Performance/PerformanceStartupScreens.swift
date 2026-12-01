@@ -11,6 +11,7 @@ enum PerformanceStartupSort: String, CaseIterable, Hashable {
 }
 
 struct PerformanceStartupListScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     let filter: PerformanceStartupFilter
     @ObservedObject private var store = PerformanceStore.shared
     @EnvironmentObject private var nav: Navigator
@@ -107,7 +108,7 @@ struct PerformanceStartupListScreen: View {
                 SelectionBar(selectedCount: chosen.count, totalCount: items.count,
                              selectedBytes: chosen.reduce(0) { $0 + PerformanceStartupListScreen.size($1.path) },
                              actionTitle: "Remove Selected",
-                             confirmMessage: "Selected jobs are unloaded from launchd and their plists moved to the Trash. User items go through the engine's ArtifactCleaner; system items (\(chosen.filter { !store.isUserDomain($0) }.count)) need your administrator password.",
+                             confirmMessage: "Selected jobs are unloaded and their files \(settings.removal.done). System items (\(chosen.filter { !store.isUserDomain($0) }.count)) need your administrator password.",
                              busy: store.busy,
                              onSelectAll: { selected = Set(items.map(\.path)) },
                              onSelectNone: { selected = [] }) {
@@ -149,6 +150,7 @@ struct PerformanceStartupListScreen: View {
 // MARK: - Startup item detail
 
 struct PerformanceStartupDetailScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     let path: String
     @ObservedObject private var store = PerformanceStore.shared
     @EnvironmentObject private var nav: Navigator
@@ -213,7 +215,7 @@ struct PerformanceStartupDetailScreen: View {
                 HStack(spacing: 10) {
                     if let item {
                         if loaded {
-                            ConfirmButton(title: "Disable (unload)", message: "Runs launchctl bootout \(store.domainTarget(item)) on this plist. The file is kept; it may load again at next login unless removed.", kind: .secondary, disabled: working || !exists) {
+                            ConfirmButton(title: "Disable (unload)", message: "Unloads the job. Its file is kept, so it may load again at next login.", kind: .secondary, disabled: working || !exists) {
                                 act { await store.disable(item) }
                             }
                         } else {
@@ -221,8 +223,8 @@ struct PerformanceStartupDetailScreen: View {
                                 .buttonStyle(EditorialButtonStyle(kind: .secondary)).disabled(working || !exists)
                         }
                         ConfirmButton(title: "Remove", message: store.isUserDomain(item)
-                                      ? "Unloads the job and moves \(URL(fileURLWithPath: path).lastPathComponent) to the Trash via the engine's ArtifactCleaner."
-                                      : "This is a system-wide job. It is unloaded and moved to your Trash as root — macOS will ask for your administrator password.",
+                                      ? "Unloads the job; \(URL(fileURLWithPath: path).lastPathComponent) \(settings.removal.verbSingular)."
+                                      : "A system-wide job: it is unloaded and its file \(settings.removal.verbSingular). Needs your administrator password.",
                                       kind: .destructive, disabled: working || !exists) {
                             working = true
                             Task {
@@ -306,7 +308,7 @@ struct PerformanceLoginItemsScreen: View {
             Card {
                 HStack(spacing: 10) {
                     Image(systemName: "info.circle").foregroundStyle(Theme.info)
-                    Text("Read through System Events. Background items registered by apps (SMAppService) are managed in System Settings.")
+                    Text("Background items that apps register themselves are in System Settings.")
                         .font(Type.text(11)).foregroundStyle(Theme.muted)
                     Spacer()
                     Button("Open Login Items Settings") {
@@ -350,7 +352,7 @@ struct PerformanceLoginItemsScreen: View {
                 let chosen = store.loginItems.filter { selected.contains($0.id) }
                 SelectionBar(selectedCount: chosen.count, totalCount: items.count, selectedBytes: 0,
                              actionTitle: "Remove from Login Items",
-                             confirmMessage: "Removes the selected entries from your login items via System Events. The apps themselves are not deleted.",
+                             confirmMessage: "Removes them from your login items. The apps stay installed.",
                              busy: store.busy,
                              onSelectAll: { selected = Set(items.map(\.id)) },
                              onSelectNone: { selected = [] }) {

@@ -65,7 +65,7 @@ enum EngineActions {
 
     /// Clean scanner `JunkItem`s through the Rust cleaner, which re-validates
     /// every path against its rule roots and file identity.
-    static func cleanJunk(_ items: [JunkItem], permanent: Bool = false) async -> RemovalSummary {
+    static func cleanJunk(_ items: [JunkItem], permanent: Bool = RemovalPreference.permanent) async -> RemovalSummary {
         do {
             return try await RustBackend.removeJunk(items, permanent: permanent)
         } catch {
@@ -77,7 +77,7 @@ enum EngineActions {
 
     /// Clean `Artifact`s (privacy, uninstall leftovers, mail, etc.) through the
     /// Rust artifact cleaner, which validates each against its allowed root.
-    static func cleanArtifacts(_ artifacts: [Artifact], permanent: Bool = false) async -> RemovalSummary {
+    static func cleanArtifacts(_ artifacts: [Artifact], permanent: Bool = RemovalPreference.permanent) async -> RemovalSummary {
         do {
             return try await RustBackend.removeArtifacts(artifacts, permanent: permanent)
         } catch {
@@ -87,8 +87,8 @@ enum EngineActions {
         }
     }
 
-    /// Move arbitrary user-chosen files (duplicates, large files, disk images)
-    /// to the Trash. Refuses system locations and anything outside the user's
+    /// Removes arbitrary user-chosen files (duplicates, large files, disk
+    /// images) the way Settings → General says. Refuses system locations and anything outside the user's
     /// home, /Applications, or mounted volumes.
     static func trashFiles(_ paths: [String], bytes: [String: Int64] = [:]) async -> RemovalSummary {
         do {

@@ -68,6 +68,12 @@ cp "$BIN_DIR/MacLeanApp" "$APP/Contents/MacOS/MacLeanApp"
 if [[ -d "$BIN_DIR/maclean_MacLeanCore.bundle" ]]; then
   cp -R "$BIN_DIR/maclean_MacLeanCore.bundle" "$APP/Contents/Resources/"
 fi
+# The engine, so screens that ask it (Thermal, System Info) show real readings.
+ENGINE="$(cd "$(dirname "$0")/.." && pwd)/rust/target/release/maclean"
+if [[ -x "$ENGINE" ]]; then
+  mkdir -p "$APP/Contents/Resources/bin"
+  cp "$ENGINE" "$APP/Contents/Resources/bin/maclean"
+fi
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

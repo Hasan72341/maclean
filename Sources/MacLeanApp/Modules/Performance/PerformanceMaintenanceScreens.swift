@@ -58,7 +58,7 @@ struct PerformanceMaintenanceScreen: View {
         let ran = tasks.filter { store.lastRun($0) != nil }
         let failed = tasks.filter { (store.lastRun($0)?.status ?? 0) != 0 }
         let running = tasks.filter { store.runs[$0]?.running == true }
-        ScreenScaffold("Maintenance", subtitle: "macOS housekeeping tasks — each runs the real system tool and shows its output") {
+        ScreenScaffold("Maintenance", subtitle: "macOS housekeeping tasks, with their output") {
             NavRow(icon: "list.bullet.rectangle", title: "History", value: Format.count(store.history.count), route: .performance(.maintenanceHistory))
                 .flexibleWidth(200)
         } content: {
@@ -70,6 +70,8 @@ struct PerformanceMaintenanceScreen: View {
                 StatTile(label: "Total runs", value: Format.count(store.history.count),
                          detail: store.history.first.map { "latest \(Format.relative($0.date))" }, icon: "clock")
             }
+            NavRow(icon: "arrow.left.arrow.right", title: "Free Up Swap", subtitle: "Quit the apps holding memory out of RAM",
+                   liveValue: { Format.memory($0.s.memory.swapUsed) }, liveSample: "000.00 GB", route: .performance(.freeSwap))
             PerformanceTaskGrid()
         }
     }
@@ -89,10 +91,13 @@ struct PerformanceTaskScreen: View {
             if running && store.canCancel(task) {
                 Button("Stop") { store.cancel(task) }.buttonStyle(EditorialButtonStyle(kind: .destructive))
             }
-            ConfirmButton(title: running ? "Running…" : "Run",
-                          message: task.details + (task.needsAdmin ? "\n\nMacLean will ask for Touch ID, or your administrator password if Touch ID is off." : ""),
+            // After a run refused for lack of permission, Run itself becomes
+            // Run as Administrator: no separate retry button to find.
+            let elevate = store.failedForPermission(task)
+            ConfirmButton(title: running ? "Running…" : (elevate ? "Run as Administrator" : "Run"),
+                          message: task.details + (task.needsAdmin || elevate ? "\n\nMacLean will ask for Touch ID, or your administrator password if Touch ID is off." : ""),
                           disabled: running || !task.isAvailable) {
-                store.run(task)
+                store.run(task, forceAdmin: elevate)
             }
         } content: {
             if !task.isAvailable {
@@ -157,12 +162,9 @@ struct PerformanceTaskScreen: View {
                         }
                     }
                     PerformanceOutputPanel(text: run.output, height: 260)
-                    if task == .flushDNS, !run.running, run.status != 0 {
-                        HStack {
-                            Text("mDNSResponder could not be restarted without root.").font(Type.text(11)).foregroundStyle(Theme.muted)
-                            Button("Retry as administrator") { store.run(task, forceAdmin: true) }
-                                .buttonStyle(EditorialButtonStyle(kind: .secondary))
-                        }
+                    if store.failedForPermission(task) {
+                        Label("This needs administrator rights. Run now runs it as administrator.", systemImage: "lock")
+                            .font(Type.text(11)).foregroundStyle(Theme.warning)
                     }
                     if run.status == -128 || run.output.contains("User canceled") || run.output.contains("(-128)") {
                         Text("The administrator prompt was cancelled.").font(Type.text(11)).foregroundStyle(Theme.warning)
@@ -200,16 +202,18 @@ struct PerformanceTaskScreen: View {
                 LiveChartView(
                     spec: LiveChartSpec(
                         series: [.init(label: "Used", color: { _ in Theme.accent }, values: { $0.monitor.memoryBytesHistory })],
-                        liveMax: { Double($0.s.memory.total) }, format: { Format.bytes(Int64($0)) }
+                        liveMax: { Double($0.s.memory.total) }, format: { Format.memory(Int64($0)) }
                     ),
                     height: 100
                 )
                 PerformanceColors.liveMemoryBar
+                NavRow(icon: "arrow.left.arrow.right", title: "Free Up Swap", subtitle: "purge leaves swap alone; quitting the apps that hold it frees it",
+                       liveValue: { Format.memory($0.s.memory.swapUsed) }, liveSample: "000.00 GB", route: .performance(.freeSwap))
                 if let purge = store.purgeResult {
                     HStack(spacing: 18) {
-                        KeyValueRow(key: "Available before", value: Format.bytes(purge.before))
-                        KeyValueRow(key: "Available after", value: Format.bytes(purge.after))
-                        KeyValueRow(key: "Change", value: (purge.delta >= 0 ? "+" : "−") + Format.bytes(abs(purge.delta)))
+                        KeyValueRow(key: "Available before", value: Format.memory(purge.before))
+                        KeyValueRow(key: "Available after", value: Format.memory(purge.after))
+                        KeyValueRow(key: "Change", value: (purge.delta >= 0 ? "+" : "−") + Format.memory(abs(purge.delta)))
                     }
                 }
             }

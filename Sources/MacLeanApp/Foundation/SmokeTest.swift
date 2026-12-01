@@ -1,5 +1,6 @@
 import AppKit
 import MacLeanCore
+import QuartzCore
 import SwiftUI
 
 /// Opt-in UI smoke run: `MACLEAN_SMOKE_DIR=/some/dir` hosts the shell in its
@@ -143,6 +144,7 @@ enum SmokeTest {
         (.protection, .protection(.deletedUsers)),
         (.protection, .protection(.systemCaches)),
         (.protection, .protection(.universalBinaries)),
+        (.protection, .protection(.translations)),
         (.settings, .settings(.general)),
         (.settings, .settings(.monitoring)),
         (.settings, .settings(.history)),
@@ -166,6 +168,10 @@ enum SmokeTest {
         started = true
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let env = ProcessInfo.processInfo.environment
+        if env["MACLEAN_SMOKE_NAVSTRESS"] != nil || env["MACLEAN_SMOKE_SCROLLCHECK"] != nil {
+            runIdle(seconds: [1], directory: directory)
+            return
+        }
         if let seconds = idleSeconds {
             runIdle(seconds: seconds, directory: directory)
             return
@@ -373,7 +379,8 @@ enum SmokeTest {
     }
 
     /// End-to-end check of the selection dock on dummy files the test creates
-    /// itself in ~/.maclean-smoketest (moved to the Trash by the engine).
+    /// itself in ~/.maclean-smoketest, removed by the engine in whichever mode
+    /// Settings → General sets: the checks only ask that the files are gone.
     static func actionTest(window: NSWindow, directory: URL, index: inout Int) async -> String {
         var out = ""
         func check(_ ok: Bool, _ text: String) { out += (ok ? "PASS " : "FAIL ") + text + "\n" }
@@ -503,7 +510,7 @@ enum SmokeTest {
         try? await Task.sleep(nanoseconds: 800_000_000)
         shot("leftovers-group-removed")
         let left = tops.filter { fm.fileExists(atPath: $0.path) }
-        check(left.isEmpty, "ArtifactCleaner moved the leftovers to the Trash (\(left.count) left)")
+        check(left.isEmpty, "ArtifactCleaner \(RemovalPreference.wording.done) the leftovers (\(left.count) left)")
         check(store.lastLeftoverClean?.summary.failures.isEmpty == true && store.lastLeftoverClean?.removed.count == 5, "result: \(store.lastLeftoverClean?.removed.count ?? 0) removed, \(store.lastLeftoverClean?.summary.failures.count ?? -1) failures")
         check(store.orphanGroup(id) == nil, "group disappears from the list")
         nav.pop()
@@ -721,8 +728,195 @@ enum SmokeTest {
         [
             "memory": .memory, "cpu": .cpu, "heavy": .heavyConsumers, "topcpu": .topCPU, "topmemory": .topMemory,
             "process": .processDetail(getpid()), "energy": .energy, "snapshots": .snapshots,
-            "freeram": .freeRAM, "verifydisk": .verifyDisk, "spotlight": .rebuildSpotlight,
+            "freeram": .freeRAM, "freeswap": .freeSwap, "verifydisk": .verifyDisk, "spotlight": .rebuildSpotlight,
         ]
+    }
+
+    /// One step of a two-finger scroll over the window, as the trackpad sends it.
+    private static func scrollStep(dx: Double, dy: Double, phase: Int64, momentum: Int64 = 0, in window: NSWindow, at point: NSPoint) -> NSEvent? {
+        guard let step = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(dy), wheel2: Int32(dx), wheel3: 0) else { return nil }
+        step.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+        step.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+        step.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
+        step.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.windowNumber))
+        step.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window.windowNumber))
+        let onScreen = window.convertPoint(toScreen: point)
+        step.location = CGPoint(x: onScreen.x, y: (NSScreen.screens.first?.frame.height ?? 0) - onScreen.y)
+        return NSEvent(cgEvent: step)
+    }
+
+    /// Swipes on the window with staged trackpad scrolls and says where each one left it.
+    private static func swipeCheck(in window: NSWindow) async -> String {
+        var lines: [String] = []
+        func note(_ ok: Bool, _ text: String) { lines.append("\(ok ? "PASS" : "FAIL") \(text)") }
+        let nav = Navigator.shared
+        let swipe = SwipeNavigation.shared
+        func place() -> String { "\(nav.section.rawValue)\(nav.path.map { "/\($0)" }.joined())" }
+        func settle(_ seconds: Double) async { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
+        guard let content = window.contentView else { return "FAIL the window has no content\n" }
+
+        nav.go(.apps)
+        nav.popToRoot()
+        nav.push(.apps(.slimApps))
+        await settle(1.5)
+        let deep = place()
+        // Over the page's heading, where nothing scrolls sideways.
+        let point = content.convert(NSPoint(x: content.bounds.maxX - 220, y: content.isFlipped ? 110 : content.bounds.maxY - 110), to: nil)
+
+        // The fingers go down, move in steps, and lift. A staged step names
+        // no window, so it is handed to the gestures as the monitor would
+        // hand it, and on to the window when they leave it alone.
+        func gesture(dx: Double, dy: Double, steps: Int) async -> (peak: Double, way: Int, taken: Int) {
+            var peak = 0.0
+            var way = 0
+            var taken = 0
+            for phase in [1] + Array(repeating: 2, count: steps) + [4] {
+                let moving = phase == 2
+                guard let step = scrollStep(dx: moving ? dx : 0, dy: moving ? dy : 0, phase: Int64(phase), in: window, at: point) else { continue }
+                if NavigationGestures.handle(step, in: window) { taken += 1 } else { content.scrollWheel(with: step) }
+                await settle(0.03)
+                peak = max(peak, swipe.progress)
+                if swipe.direction != 0 { way = swipe.direction }
+            }
+            await settle(0.7)
+            return (peak, way, taken)
+        }
+
+        lines.append("INFO two-finger swipe between pages is \(NSEvent.isSwipeTrackingFromScrollEventsEnabled ? "on" : "off") in System Settings")
+        var made = await gesture(dx: 8, dy: 0, steps: 8)
+        note(place() == deep && made.way == -1 && made.peak > 0 && made.peak < 1 && made.taken > 0,
+             "a short swipe shows the mark and goes nowhere (mark at \(Int(made.peak * 100))%, window at \(place()))")
+        made = await gesture(dx: 1, dy: -12, steps: 20)
+        note(place() == deep && made.way == 0 && made.taken == 0, "scrolling the page down is not a swipe, and stays the page's (\(made.taken) steps taken from it)")
+        made = await gesture(dx: 12, dy: 0, steps: 16)
+        let back = place()
+        note(back != deep && made.peak >= 1 && made.way == -1, "a full swipe to the right goes back (from \(deep) to \(back))")
+        made = await gesture(dx: -12, dy: 0, steps: 16)
+        note(place() == deep && made.way == 1, "and one to the left goes forward again (window at \(place()))")
+        made = await gesture(dx: -12, dy: 0, steps: 16)
+        note(place() == deep && made.way == 0, "with nothing ahead, a swipe to the left does nothing (window at \(place()))")
+        made = await gesture(dx: 12, dy: 0, steps: 6)
+        _ = await gesture(dx: -12, dy: 0, steps: 0)
+        note(place() == deep, "a swipe let go halfway stays on the page (mark reached \(Int(made.peak * 100))%)")
+        note(swipe.direction == 0 && swipe.progress == 0, "the mark is gone once the fingers lift")
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// A drag as AppKit hands it to a window, carrying one pasteboard.
+    private final class StagedDrag: NSObject, NSDraggingInfo {
+        let window: NSWindow
+        let point: NSPoint
+        let pasteboard: NSPasteboard
+
+        init(window: NSWindow, point: NSPoint, pasteboard: NSPasteboard) {
+            self.window = window
+            self.point = point
+            self.pasteboard = pasteboard
+        }
+
+        var draggingDestinationWindow: NSWindow? { window }
+        var draggingSourceOperationMask: NSDragOperation { [.copy, .link, .generic] }
+        var draggingLocation: NSPoint { point }
+        var draggedImageLocation: NSPoint { point }
+        var draggedImage: NSImage? { nil }
+        var draggingPasteboard: NSPasteboard { pasteboard }
+        var draggingSource: Any? { nil }
+        var draggingSequenceNumber: Int { 1 }
+        func slideDraggedImage(to screenPoint: NSPoint) {}
+        var draggingFormation: NSDraggingFormation = .default
+        var animatesToDestination = false
+        var numberOfValidItemsForDrop = 1
+        func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
+                                    searchOptions: [NSPasteboard.ReadingOptionKey: Any], using block: @escaping (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+        var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+        func resetSpringLoading() {}
+    }
+
+    /// Drops an app on the main window in each form a file comes in, then
+    /// opens one the way a drop on the Dock icon does, and says where the
+    /// window went each time. The drag is handed to the view in front that
+    /// takes dragged files where the pointer is.
+    private static func dropCheck(in window: NSWindow, path: String) async -> String {
+        var out = ""
+        func check(_ ok: Bool, _ text: String) { out += (ok ? "PASS " : "FAIL ") + text + "\n" }
+        let url = URL(fileURLWithPath: path)
+        let nav = Navigator.shared
+        let apps = AppsStore.shared
+        guard let content = window.contentView else { return "FAIL the window has no content\n" }
+        // Over the middle of the page, right of the sidebar.
+        let point = NSPoint(x: content.bounds.width * 0.6, y: content.bounds.height * 0.5)
+
+        func reset() async {
+            nav.go(.dashboard)
+            nav.popToRoot()
+            ToastCenter.shared.current = nil
+            try? await Task.sleep(nanoseconds: 600_000_000)
+        }
+        func landed() -> Bool { nav.section == .apps && nav.path == [.apps(.uninstallPlan(url.path))] }
+        func place() -> String { nav.section.rawValue + nav.path.map { "/\($0)" }.joined() }
+        func target() -> NSView? {
+            func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+            return all(content).last { !$0.registeredDraggedTypes.isEmpty && !$0.isHiddenOrHasHiddenAncestor && $0.convert($0.bounds, to: content).contains(point) }
+        }
+        func drag(_ name: String, _ fill: (NSPasteboard) -> Void) -> (offered: NSDragOperation, taken: Bool, view: String)? {
+            let pasteboard = NSPasteboard(name: NSPasteboard.Name("maclean.smoke.drop.\(name)"))
+            defer { pasteboard.releaseGlobally() }
+            pasteboard.clearContents()
+            fill(pasteboard)
+            guard let view = target() else { return nil }
+            let drag = StagedDrag(window: window, point: content.convert(point, to: nil), pasteboard: pasteboard)
+            let offered = view.draggingEntered(drag)
+            var taken = false
+            if !offered.isEmpty {
+                _ = view.draggingUpdated(drag)
+                taken = view.prepareForDragOperation(drag) && view.performDragOperation(drag)
+                view.concludeDragOperation(drag)
+            }
+            view.draggingEnded(drag)
+            return (offered, taken, String(describing: type(of: view)))
+        }
+
+        let forms: [(String, (NSPasteboard) -> Void)] = [
+            ("as a file path", { $0.writeObjects([url as NSURL]) }),
+            // Finder names a dragged file by its id on the volume, not its path.
+            ("as Finder's file reference", {
+                $0.declareTypes([.fileURL], owner: nil)
+                // Asked for by name: Swift's URL turns a file reference back into a path.
+                let reference = ((url as NSURL).value(forKey: "fileReferenceURL") as? NSURL)?.absoluteString
+                $0.setString(reference ?? url.absoluteString, forType: .fileURL)
+            }),
+            ("after a file that is not an app", { $0.writeObjects([URL(fileURLWithPath: "/etc/hosts") as NSURL, url as NSURL]) }),
+        ]
+        for (index, form) in forms.enumerated() {
+            await reset()
+            guard let result = drag("\(index)", form.1) else {
+                check(false, "an app dragged \(form.0): no view takes dragged files there")
+                continue
+            }
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            check(result.taken && landed(), "an app dragged \(form.0) opens its uninstall review (\(result.view) offered \(result.offered.rawValue), window at \(place()))")
+        }
+        for _ in 0 ..< 60 where apps.plans[url.path] == nil { try? await Task.sleep(nanoseconds: 250_000_000) }
+        try? await Task.sleep(nanoseconds: 800_000_000)
+        check((apps.plans[url.path]?.count ?? 0) > 0, "the review lists what the app has on this Mac (\(apps.plans[url.path]?.count ?? 0) items, \(String(describing: apps.planStates[url.path] ?? .idle)))")
+        if let directory { snapshot(window, to: directory.appendingPathComponent("drop-review.png")) }
+
+        await reset()
+        let refused = drag("other") { $0.writeObjects([URL(fileURLWithPath: "/etc/hosts") as NSURL]) }
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        check(refused?.offered.isEmpty == true && nav.section == .dashboard, "a file that is not an app is refused while it is dragged (offered \(refused?.offered.rawValue ?? 99), window at \(place()))")
+
+        // A drop on the Dock icon reaches the app as a file to open.
+        await reset()
+        let windows = NSApp.windows.filter { $0.identifier?.rawValue.hasPrefix("main") == true }.count
+        NSWorkspace.shared.open([url], withApplicationAt: Bundle.main.bundleURL, configuration: NSWorkspace.OpenConfiguration()) { _, _ in }
+        for _ in 0 ..< 40 where !landed() { try? await Task.sleep(nanoseconds: 250_000_000) }
+        let now = NSApp.windows.filter { $0.identifier?.rawValue.hasPrefix("main") == true }.count
+        check(landed(), "an app dropped on the Dock icon opens its uninstall review (window at \(place()))")
+        check(now == windows, "and opens no second window (\(windows) before, \(now) after)")
+        let types = (Bundle.main.infoDictionary?["CFBundleDocumentTypes"] as? [[String: Any]])?.flatMap { $0["LSItemContentTypes"] as? [String] ?? [] } ?? []
+        check(types.contains("com.apple.application-bundle"), "the Dock icon takes apps: the bundle says it opens \(types)")
+        return out
     }
 
     /// The Monitor screens the harness can open, by name.
@@ -776,6 +970,20 @@ enum SmokeTest {
             let size = (env["MACLEAN_SMOKE_SIZE"] ?? "").split(separator: "x").compactMap { Double($0) }
             if size.count == 2 { window?.setContentSize(NSSize(width: size[0], height: size[1])) }
             try? await Task.sleep(nanoseconds: UInt64(warmup * 1_000_000_000))
+            if env["MACLEAN_SMOKE_NAVSTRESS"] != nil {
+                if window != nil {
+                    await navigationStress(directory: directory)
+                }
+                NSApp.terminate(nil)
+                return
+            }
+            if env["MACLEAN_SMOKE_SCROLLCHECK"] != nil, let window {
+                if #available(macOS 14, *) {
+                    await protectionFrameCheck(window: window, directory: directory)
+                }
+                NSApp.terminate(nil)
+                return
+            }
             // MACLEAN_SMOKE_NAVCHECK=1 goes around the app instead of measuring it.
             if env["MACLEAN_SMOKE_NAVCHECK"] != nil, let window {
                 let report = await navigationCheck(in: window)
@@ -783,16 +991,33 @@ enum SmokeTest {
                 NSApp.terminate(nil)
                 return
             }
+            // MACLEAN_SMOKE_DROP=/path/To.app drops that app on the window, the way Finder does.
+            if let dropped = env["MACLEAN_SMOKE_DROP"], let window {
+                let report = await dropCheck(in: window, path: dropped)
+                try? report.write(to: directory.appendingPathComponent("dropcheck.txt"), atomically: true, encoding: .utf8)
+                NSApp.terminate(nil)
+                return
+            }
+            // MACLEAN_SMOKE_SWIPE=1 swipes back and forward, the way a trackpad does.
+            if env["MACLEAN_SMOKE_SWIPE"] != nil, let window {
+                let report = await swipeCheck(in: window)
+                try? report.write(to: directory.appendingPathComponent("swipecheck.txt"), atomically: true, encoding: .utf8)
+                NSApp.terminate(nil)
+                return
+            }
             if env["MACLEAN_SMOKE_SHOT"] != nil, let window {
                 snapshot(window, to: directory.appendingPathComponent("idle-\(section.rawValue).png"))
-                // And the end of the screen, which a lazy stack builds only once it is scrolled to.
+                // And the middle and end of the screen, which a lazy stack builds only once it is scrolled to.
                 if let scroll = scrollViews(in: window.contentView).max(by: { $0.frame.height < $1.frame.height }),
                    let document = scroll.documentView {
                     let bottom = max(0, document.frame.height - scroll.contentView.bounds.height)
-                    scroll.contentView.scroll(to: NSPoint(x: 0, y: document.isFlipped ? bottom : 0))
-                    scroll.reflectScrolledClipView(scroll.contentView)
-                    try? await Task.sleep(nanoseconds: 2_500_000_000)
-                    snapshot(window, to: directory.appendingPathComponent("idle-\(section.rawValue)-end.png"))
+                    for (name, share) in [("mid", 0.5), ("end", 1.0)] {
+                        let offset = bottom * share
+                        scroll.contentView.scroll(to: NSPoint(x: 0, y: document.isFlipped ? offset : bottom - offset))
+                        scroll.reflectScrolledClipView(scroll.contentView)
+                        try? await Task.sleep(nanoseconds: 2_500_000_000)
+                        snapshot(window, to: directory.appendingPathComponent("idle-\(section.rawValue)-\(name).png"))
+                    }
                 }
             }
             var rows = "state,seconds,cpu_percent,self_cpu_s,child_cpu_s,footprint_mb,demand,observed,live,frames,screen\n"
@@ -911,6 +1136,137 @@ enum SmokeTest {
 }
 
 extension SmokeTest {
+    @available(macOS 14, *)
+    private static func protectionFrameCheck(window: NSWindow, directory: URL) async {
+        guard let screen = window.screen ?? NSScreen.main else { return }
+        let nav = Navigator.shared
+        nav.go(.dashboard)
+        nav.popToRoot()
+        try? await Task.sleep(for: .milliseconds(400))
+        var lines = await FrameProbe.measure(screen, name: "Open Protection", frameCount: 60) { frame in
+            if frame == 0 {
+                nav.go(.protection)
+                nav.popToRoot()
+            }
+        }
+        for name in ["Protection", "Findings"] {
+            if name == "Findings" {
+                nav.push(.protection(.findings))
+                try? await Task.sleep(for: .milliseconds(350))
+            }
+            guard let scroll = scrollViews(in: window.contentView).max(by: { $0.frame.width < $1.frame.width }) else { continue }
+            lines += await trackpadFrames(name, scroll: scroll, in: window, on: screen)
+        }
+        try? lines.write(to: directory.appendingPathComponent("scroll-check.txt"), atomically: true, encoding: .utf8)
+    }
+
+    @available(macOS 14, *)
+    private static func trackpadFrames(_ name: String, scroll: NSScrollView, in window: NSWindow, on screen: NSScreen) async -> String {
+        let point = scroll.convert(NSPoint(x: scroll.bounds.midX, y: scroll.bounds.midY), to: nil)
+        var previousY = scroll.contentView.bounds.minY
+        var distance: CGFloat = 0
+        var momentumDistance: CGFloat = 0
+        var swallowed = 0
+        let timing = await FrameProbe.measure(screen, name: "Trackpad \(name)", frameCount: 150) { frame in
+            let y = scroll.contentView.bounds.minY
+            let moved = abs(y - previousY)
+            previousY = y
+            distance += moved
+            if frame % 50 >= 37 { momentumDistance += moved }
+
+            let phase = frame % 50
+            let direction = (frame / 50).isMultiple(of: 2) ? -1.0 : 1.0
+            let gesture: (dy: Double, phase: Int64, momentum: Int64) = switch phase {
+            case 0: (0, 1, 0)
+            case 1...34: (direction * 22, 2, 0)
+            case 35: (0, 4, 0)
+            case 36: (direction * 16, 0, 1)
+            case 37...48: (direction * Double(49 - phase), 0, 2)
+            default: (0, 0, 3)
+            }
+            guard let event = scrollStep(dx: gesture.phase == 2 ? 2 : 0, dy: gesture.dy,
+                                         phase: gesture.phase, momentum: gesture.momentum, in: window, at: point) else { return }
+            if NavigationGestures.handle(event, in: window) {
+                swallowed += 1
+            } else {
+                scroll.scrollWheel(with: event)
+            }
+        }
+        return timing + String(format: "  traveled %.0f pt, %.0f pt during momentum, %d events intercepted\n",
+                               distance, momentumDistance, swallowed)
+    }
+
+    @available(macOS 14, *)
+    @MainActor
+    private final class FrameProbe: NSObject {
+        private var previous: CFTimeInterval?
+        private var gaps: [Double] = []
+        private var frame = 0
+        private let frameCount: Int
+        private let update: (Int) -> Void
+        private let finish: ([Double]) -> Void
+
+        private init(frameCount: Int, update: @escaping (Int) -> Void, finish: @escaping ([Double]) -> Void) {
+            self.frameCount = frameCount
+            self.update = update
+            self.finish = finish
+        }
+
+        @objc private func tick(_ link: CADisplayLink) {
+            let now = CACurrentMediaTime()
+            if let previous { gaps.append((now - previous) * 1_000) }
+            previous = now
+            if frame == frameCount {
+                link.invalidate()
+                finish(gaps)
+                return
+            }
+            update(frame)
+            frame += 1
+        }
+
+        static func measure(_ screen: NSScreen, name: String, frameCount: Int, update: @escaping (Int) -> Void) async -> String {
+            let gaps: [Double] = await withCheckedContinuation { continuation in
+                let probe = FrameProbe(frameCount: frameCount, update: update) { continuation.resume(returning: $0) }
+                let link = screen.displayLink(target: probe, selector: #selector(tick(_:)))
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
+                link.add(to: .main, forMode: .common)
+            }
+            let sorted = gaps.sorted()
+            let rate = Double(sorted.count) * 1_000 / sorted.reduce(0, +)
+            return String(format: "%@: %.1f callbacks/s, p95 %.1f ms, max %.1f ms, %d gaps >20 ms\n",
+                          name, rate, sorted[Int(Double(sorted.count - 1) * 0.95)], sorted.last ?? 0, sorted.count { $0 > 20 })
+        }
+    }
+
+    /// Visits each catalog destination in both directions without taking screenshots.
+    private static func navigationStress(directory: URL) async {
+        let nav = Navigator.shared
+        let destinations = NavCatalog.all
+        let report = directory.appendingPathComponent("navigation-stress.txt")
+        let dwell = Duration.milliseconds(60)
+        let clock = ContinuousClock()
+        var visits: [(name: String, elapsed: Duration)] = []
+        let start = ProcessCost.read()
+        let startedAt = clock.now
+        for destination in destinations + destinations.reversed() {
+            let switchedAt = clock.now
+            nav.open(destination)
+            try? await Task.sleep(for: dwell)
+            visits.append(("\(destination.section.title) / \(destination.title)", switchedAt.duration(to: clock.now)))
+        }
+        let end = ProcessCost.read()
+        let slowest = visits.sorted { $0.elapsed > $1.elapsed }
+        let lines = [
+            "Completed \(visits.count) visits across \(destinations.count) catalog destinations in \(startedAt.duration(to: clock.now)).",
+            "Requested dwell \(dwell).",
+            "Longest intervals: " + slowest.prefix(5).map { "\($0.name) (\($0.elapsed))" }.joined(separator: ", "),
+            "CPU seconds app \(end.selfCPU - start.selfCPU), children \(end.childCPU - start.childCPU).",
+            "Metal frames \(LiveHub.shared.counts.frames), refused \(LiveHub.shared.counts.refused).",
+        ]
+        try? lines.joined(separator: "\n").write(to: report, atomically: true, encoding: .utf8)
+    }
+
     /// Goes around the app the way a person does (the keys of the Go menu,
     /// typing in the search panel, a click on a result, a mouse's back
     /// button) and writes down where each step led. The events are made here
@@ -1026,7 +1382,7 @@ extension SmokeTest {
 
         // The Go menu.
         await menu("3", 20); check("⌘3", place(), "apps")
-        await menu("6", 22); check("⌘6", place(), "space")
+        await menu("7", 26); check("⌘7", place(), "space")
         await menu("[", 33); check("⌘[ back", place(), "apps")
         await menu("]", 30); check("⌘] forward", place(), "space")
         await menu("1", 18); check("⌘1", place(), "dashboard")

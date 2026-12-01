@@ -9,7 +9,7 @@ struct SettingsEngineScreen: View {
 
     var body: some View {
         let info = store.engineInfo
-        ScreenScaffold("Engine", subtitle: "The maclean engine (Rust) and bundled rule sets") {
+        ScreenScaffold("Engine", subtitle: "Version and bundled rule sets") {
             RefreshLine(state: store.engineState) { Task { await store.loadEngine() } }
         } content: {
             TileGrid {
@@ -90,10 +90,12 @@ enum SettingsRuleText {
     static func location(_ location: Location) -> String {
         switch location {
         case .home(let sub): return "~/" + sub
+        case .homeEach(let subs): return subs.map { "~/" + $0 }.joined(separator: ", ")
         case .absolute(let path): return path
         case .volumeTrashes: return "/Volumes/*/.Trashes"
         case .containerCaches: return "~/Library/Containers/*/Data/Library/Caches"
         case .containerSubpath(let sub): return "~/Library/Containers/*/Data/" + sub
+        case .tool(let id): return "\(id)'s own cleanup"
         }
     }
 
@@ -109,14 +111,20 @@ enum SettingsRuleText {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         switch location {
         case .home(let sub): return home + "/" + sub
+        // The folder the places share, when they share one.
+        case .homeEach(let subs):
+            let folders = Set(subs.map { ($0 as NSString).deletingLastPathComponent })
+            return folders.count == 1 ? home + "/" + folders.first! : home
         case .absolute(let path): return path
         case .containerCaches, .containerSubpath: return home + "/Library/Containers"
         case .volumeTrashes: return "/Volumes"
+        case .tool: return nil
         }
     }
 }
 
 struct SettingsRulesScreen: View {
+    @ObservedObject private var rules = RuleLab.shared
     @State private var query = ""
     @State private var category = "All"
     @State private var risk = "All"
@@ -145,7 +153,7 @@ struct SettingsRulesScreen: View {
             if list.isEmpty {
                 EmptyPanel(icon: "magnifyingglass", title: "No rules match", actionTitle: "Reset") { query = ""; category = "All"; risk = "All" }
             } else {
-                VStack(spacing: 8) {
+                LazyVStack(spacing: 8) {
                     ForEach(list) { rule in
                         NavRow(icon: rule.risk == .caution ? "exclamationmark.triangle" : "checkmark.shield",
                                title: rule.title,
@@ -161,6 +169,7 @@ struct SettingsRulesScreen: View {
 }
 
 struct SettingsRuleDetailScreen: View {
+    @ObservedObject private var rules = RuleLab.shared
     let ruleID: String
     @State private var size: SizeInfo?
     @State private var measuring = false
@@ -270,33 +279,61 @@ struct SettingsCLIInstallScreen: View {
     @ObservedObject private var store = SettingsStore.shared
 
     var body: some View {
-        let link = store.cliLink
-        let command = store.installCommand()
-        ScreenScaffold("Command-Line Tool", subtitle: "Use maclean from any terminal") {
-            RefreshLine(state: store.engineState) { Task { await store.loadEngine() } }
+        let status = store.shellStatus
+        let ready = status?.onPathIsCurrent == true
+        let ourLinks = status?.links.filter(\.ours) ?? []
+        ScreenScaffold("Command-Line Tool", subtitle: "Use maclean from Terminal: the same engine the app runs") {
+            RefreshLine(state: store.engineState) {
+                Task {
+                    await store.loadEngine()
+                    await store.loadShellStatus()
+                    await store.loadCLIHistory()
+                }
+            }
         } content: {
+            let unread = status == nil ? (store.shellStatusError == nil ? "…" : "—") : nil
             TileGrid {
-                StatTile(label: "Link", value: link.exists ? (link.isSymlink ? "Installed" : "File present") : "Not linked", tint: link.exists ? Theme.success : Theme.warning, icon: "link")
-                StatTile(label: "Target", value: link.pointsToBundled ? "This app" : (link.exists ? "Other" : "—"), detail: link.destination.map(Format.abbreviated), icon: "arrow.right.circle")
-                StatTile(label: "CLI", value: store.engineInfo.cliPath == nil ? "Missing" : "Found", detail: store.engineInfo.cliVersion.isEmpty ? nil : store.engineInfo.cliVersion, icon: "terminal")
+                StatTile(label: "In Terminal", value: unread ?? (ready ? "Ready" : (status?.onPath == nil ? "Not set up" : "Other copy")),
+                         detail: status?.onPath.map(Format.abbreviated) ?? (store.shellStatusError == nil ? "type maclean in a new window" : "could not check"),
+                         tint: ready ? Theme.success : Theme.warning, icon: "terminal")
+                StatTile(label: "Tab completion", value: unread ?? (status?.completionInstalled == true ? "On" : "Off"),
+                         detail: status.map { "\($0.shell) · \(Format.abbreviated($0.completionFile))" },
+                         tint: status?.completionInstalled == true ? Theme.success : Theme.ink, icon: "keyboard")
+                StatTile(label: "Version", value: store.engineInfo.cliVersion.isEmpty ? "—" : store.engineInfo.cliVersion,
+                         detail: store.engineInfo.cliPath.map(Format.abbreviated), icon: "shippingbox")
             }
 
-            if let command {
-                Card("Manual install", trailing: "needs administrator") {
+            if let command = store.installCommand() {
+                Card("maclean on your PATH", trailing: ready ? "ready" : nil) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(command).font(Type.mono(12)).foregroundStyle(Theme.ink).textSelection(.enabled)
-                            .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.paper))
+                        Text(pathText(status))
+                            .font(Type.text(12)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                        ForEach(status?.links ?? [], id: \.path) { link in
+                            HStack(spacing: 8) {
+                                Image(systemName: link.current ? "checkmark.circle.fill" : "link").foregroundStyle(link.current ? Theme.success : Theme.muted)
+                                Text("\(Format.abbreviated(link.path)) → \(Format.abbreviated(link.target))")
+                                    .font(Type.mono(11)).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.middle)
+                                if !link.ours { RiskBadge(text: "NOT MACLEAN'S", tint: Theme.warning) }
+                            }
+                        }
                         HStack(spacing: 10) {
-                            Button("Copy command") { SettingsStore.copy(command) }
-                            ConfirmButton(title: link.exists ? "Reinstall Link" : "Install Link", message: "MacLean will ask macOS for your administrator password and create a symbolic link at \(SettingsStore.linkPath) pointing to \(store.engineInfo.cliPath ?? "the bundled CLI").", kind: .primary, disabled: store.cliInstallBusy) {
-                                Task { await store.installCLI() }
+                            if !ready {
+                                ConfirmButton(
+                                    title: ourLinks.isEmpty ? "Add to PATH" : "Repair Link",
+                                    message: "Links \(SettingsStore.linkPath) to this app's maclean, with mc as a short alias.\(SettingsStore.canWrite("/usr/local/bin") ? "" : " Needs Touch ID or your password.")",
+                                    kind: .primary,
+                                    disabled: store.cliInstallBusy
+                                ) { Task { await store.installCLI() } }
                             }
-                            if link.isSymlink {
-                                ConfirmButton(title: "Remove Link", message: "Removes the symbolic link \(SettingsStore.linkPath) (administrator password required). The app itself is not affected.", kind: .destructive, disabled: store.cliInstallBusy) {
-                                    Task { await store.uninstallCLI() }
-                                }
+                            if !ourLinks.isEmpty {
+                                ConfirmButton(
+                                    title: "Remove Link",
+                                    message: "Removes \(ourLinks.map { Format.abbreviated($0.path) }.joined(separator: ", ")). The app is not affected.",
+                                    kind: .destructive,
+                                    disabled: store.cliInstallBusy
+                                ) { Task { await store.uninstallCLI() } }
                             }
+                            Button("Copy command") { SettingsStore.copy(command) }.buttonStyle(EditorialButtonStyle(kind: .inline))
                             if store.cliInstallBusy { ProgressView().controlSize(.small) }
                         }
                     }
@@ -309,6 +346,36 @@ struct SettingsCLIInstallScreen: View {
                 }
             }
 
+            if let error = store.shellStatusError {
+                ErrorPanel(message: "Could not check what Terminal runs: \(error)",
+                           solution: status == nil ? "PATH and tab completion can't be shown or changed until this works." : "Showing the last answer.") {
+                    Task { await store.loadShellStatus() }
+                }
+            }
+
+            if let status {
+                Card("Tab completion", trailing: status.shell) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(status.completionInstalled
+                             ? "Tab completes maclean's commands. Set up in \(Format.abbreviated(status.completionFile))."
+                             : "Adds a block to \(Format.abbreviated(status.completionFile)) so Tab completes maclean's commands in new \(status.shell) windows.")
+                            .font(Type.text(12)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 10) {
+                            if status.completionInstalled {
+                                Button("Turn Off") { Task { await store.setCompletion(false) } }
+                                    .buttonStyle(EditorialButtonStyle(kind: .secondary)).disabled(store.cliInstallBusy)
+                            } else {
+                                Button("Turn On") { Task { await store.setCompletion(true) } }
+                                    .buttonStyle(EditorialButtonStyle(kind: .primary)).disabled(store.cliInstallBusy)
+                                if status.onPath == nil {
+                                    Text("Works once maclean is on your PATH.").font(Type.text(11)).foregroundStyle(Theme.warning)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if !store.cliInstallOutput.isEmpty {
                 Card("Output") {
                     Text(store.cliInstallOutput).font(Type.mono(11)).foregroundStyle(Theme.ink).textSelection(.enabled)
@@ -316,9 +383,14 @@ struct SettingsCLIInstallScreen: View {
                 }
             }
 
-            Card("After installing") {
+            CLIHistoryCard()
+
+            Card("Try it") {
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(["maclean version", "maclean scan", "maclean clean", "maclean deep --json", "maclean rules", "maclean help"], id: \.self) { line in
+                    ForEach([
+                        "maclean status", "maclean scan", "maclean clean --dry-run", "maclean purge --dry-run",
+                        "maclean brew --outdated", "maclean lens ~/Downloads", "maclean help",
+                    ], id: \.self) { line in
                         HStack {
                             Text("$ " + line).font(Type.mono(12)).foregroundStyle(Theme.ink)
                             Spacer()
@@ -331,7 +403,70 @@ struct SettingsCLIInstallScreen: View {
         .onAppear {
             store.loadEngineIfNeeded()
             store.refreshCLILink()
+            Task {
+                await store.loadShellStatus()
+                if store.cliHistory == nil { await store.loadCLIHistory() }
+            }
         }
+    }
+
+    private func pathText(_ status: ShellStatus?) -> String {
+        guard let status else {
+            return store.shellStatusError == nil ? "Checking what a new Terminal window runs…" : "Could not check what a new Terminal window runs."
+        }
+        if status.onPathIsCurrent {
+            return "Type maclean in any new Terminal window. It runs \(Format.abbreviated(status.binary))."
+        }
+        if let other = status.onPath {
+            return "Terminal runs another maclean at \(Format.abbreviated(other)), not this app's."
+        }
+        return "Terminal can't find maclean yet."
+    }
+}
+
+/// Every run of the maclean engine, from the app or Terminal, newest first.
+struct CLIHistoryCard: View {
+    @ObservedObject private var store = SettingsStore.shared
+
+    var body: some View {
+        let sessions = (store.cliHistory?.sessions ?? []).sorted { ($0.startedAt ?? "") > ($1.startedAt ?? "") }
+        Card("Recent engine runs", trailing: sessions.isEmpty ? nil : "\(sessions.count)") {
+            VStack(alignment: .leading, spacing: 8) {
+                if store.cliHistoryState.isLoading && sessions.isEmpty {
+                    ProgressView().controlSize(.small)
+                } else if case .failed(let message) = store.cliHistoryState {
+                    Text(message).font(Type.text(12)).foregroundStyle(Theme.danger)
+                } else if sessions.isEmpty {
+                    Text("Nothing yet. Cleans, purges and other changes made with maclean show up here.")
+                        .font(Type.text(12)).foregroundStyle(Theme.muted)
+                }
+                ForEach(sessions.prefix(15)) { session in
+                    HStack(spacing: 10) {
+                        Text(session.command).font(Type.mono(12)).foregroundStyle(Theme.ink).frame(width: 110, alignment: .leading)
+                        Text(session.startedAt ?? "—").font(Type.mono(11)).foregroundStyle(Theme.muted)
+                        Spacer()
+                        if let failed = session.failedTasks, failed > 0 {
+                            RiskBadge(text: "\(failed) FAILED", tint: Theme.danger)
+                        }
+                        Text(summary(session)).font(Type.mono(11)).foregroundStyle(Theme.muted)
+                    }
+                }
+                if let log = store.cliHistory?.logs?.operations {
+                    HStack {
+                        Spacer()
+                        Button("Show log in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: log)]) }
+                            .buttonStyle(EditorialButtonStyle(kind: .inline))
+                            .disabled(!FileManager.default.fileExists(atPath: log))
+                    }
+                }
+            }
+        }
+    }
+
+    private func summary(_ session: CLISession) -> String {
+        let items = session.items ?? 0
+        let size = session.size.flatMap { $0 == "0B" ? nil : $0 }
+        return ["\(items) item\(items == 1 ? "" : "s")", size].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -404,7 +539,7 @@ struct SettingsLicensesScreen: View {
                 }
             }
             Card {
-                Text("MacLean bundles YARA (BSD-3-Clause) and OpenSSL for malware rule matching, plus a macOS subset of the signature-base YARA rules. Full notices are reproduced above.")
+                Text("MacLean bundles YARA (BSD-3-Clause), OpenSSL and a macOS subset of the signature-base YARA rules.")
                     .font(Type.text(12)).foregroundStyle(Theme.muted)
             }
         }

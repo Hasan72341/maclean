@@ -2,11 +2,12 @@ import MacLeanCore
 import SwiftUI
 
 struct PrivacyOverviewScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     @ObservedObject private var store = PrivacyStore.shared
     @EnvironmentObject private var nav: Navigator
 
     var body: some View {
-        ScreenScaffold("Privacy", subtitle: "Browser traces, recent items, app permissions, download history and other personal footprints.") {
+        ScreenScaffold("Privacy", subtitle: "Browser traces, recent items, permissions and download history") {
             Button("Rescan All") { store.rescanAll() }
                 .buttonStyle(EditorialButtonStyle(kind: .secondary))
                 .disabled(store.artifactState.isLoading)
@@ -122,13 +123,13 @@ struct PrivacyOverviewScreen: View {
         let safe = store.safeArtifacts
         let bytes = safe.reduce(0) { $0 + $1.bytes }
         return Card("Clean all safe traces", trailing: "\(safe.count) items · \(Format.bytes(bytes))") {
-            Text("Removes browsing history, cookies, sessions, downloads lists, website data and recent-items lists. Saved passwords and autofill are kept; review them in their own categories.")
+            Text("History, cookies, sessions, website data and recent items. Passwords and autofill are kept.")
                 .font(Type.text(12)).foregroundStyle(Theme.muted)
             PrivacyCleanOptions()
             HStack {
                 ConfirmButton(
                     title: "Clean All Safe",
-                    message: "\(safe.count) items (\(Format.bytes(bytes))) will be \(store.permanent ? "deleted permanently" : "moved to the Trash"). You will be signed out of websites. Each path is re-validated by the engine.",
+                    message: "\(safe.count) items (\(Format.bytes(bytes))) will be \(settings.removal.done). You will be signed out of websites.",
                     disabled: safe.isEmpty || store.busy
                 ) {
                     Task { await store.clean(safe, title: "Clean all safe privacy traces") }

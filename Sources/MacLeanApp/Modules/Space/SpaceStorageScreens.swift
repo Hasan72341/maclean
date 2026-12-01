@@ -1,3 +1,4 @@
+import AppKit
 import MacLeanCore
 import SwiftUI
 
@@ -37,7 +38,7 @@ struct SpaceDiskImagesScreen: View {
                     detail: { f in "\(Format.abbreviated((f.path as NSString).deletingLastPathComponent)) · \(f.note) · modified \(Format.relative(f.modified))" },
                     remove: { chosen in
                         let set = Set(chosen.map(\.path))
-                        return await store.clean(store.diskImages.filter { set.contains($0.path) }, title: "Disk images moved to Trash")
+                        return await store.clean(store.diskImages.filter { set.contains($0.path) }, title: "Disk images \(RemovalPreference.wording.doneShort)")
                     }
                 )
             }
@@ -53,8 +54,6 @@ struct SpaceProjectArtifactsScreen: View {
 
     var body: some View {
         let items = store.projectArtifacts
-        let files = items.map(SpaceFile.from)
-        let preselected = Set(items.filter(\.autoselect).map(\.path))
         let loading = store.projectArtifactsState.isLoading
         ScreenScaffold("Project Build Files", subtitle: "Rebuildable dependencies and build output in your code folders") {
             Card {
@@ -70,7 +69,8 @@ struct SpaceProjectArtifactsScreen: View {
                     }
                 }
             }
-            Text("Looks in ~/Projects, ~/Developer, ~/Code, ~/GitHub, ~/Desktop, ~/Documents and similar folders. A folder counts only next to the file that creates it (node_modules next to package.json). Folders with Git-tracked files and nested repositories are never listed. Recently active projects, folders Git doesn't ignore and Python virtual environments are listed but not preselected.")
+            PurgeFoldersCard()
+            Text("Recently active projects and Python virtual environments are listed but not preselected.")
                 .font(Type.text(12))
                 .foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -83,27 +83,87 @@ struct SpaceProjectArtifactsScreen: View {
                     .map { ($0.key, $0.value.reduce(Int64(0)) { $0 + $1.bytes }) }
                     .sorted { $0.1 > $1.1 }
                 TileGrid {
-                    StatTile(label: "Folders", value: Format.count(items.count), icon: "folder")
+                    StatTile(label: "Projects", value: Format.count(Set(items.map { ProjectPurgeList.project(of: $0.allowedRoot) }).count), detail: "\(Format.count(items.count)) build folders", icon: "folder")
                     StatTile(label: "Total size", value: Format.bytes(items.reduce(0) { $0 + $1.bytes }), tint: Theme.accent, icon: "internaldrive")
-                    StatTile(label: "Safe to remove", value: Format.bytes(items.filter(\.autoselect).reduce(0) { $0 + $1.bytes }), icon: "checkmark.seal")
-                    StatTile(label: "Largest kind", value: byGroup.first.map(\.0) ?? "—", icon: "hammer")
+                    StatTile(label: "Safe to remove", value: Format.bytes(items.filter(\.autoselect).reduce(0) { $0 + $1.bytes }), tint: Theme.success, icon: "checkmark.seal")
+                    StatTile(label: "Largest kind", value: byGroup.first.map(\.0) ?? "—", detail: byGroup.first.map { Format.bytes($0.1) }, icon: "hammer")
                 }
-                SpaceFileList(
-                    files: files,
-                    title: "Build folders",
-                    activityTitle: "Project build files removed",
-                    confirmMessage: "The selected folders move to the Trash. Rebuild them with your package manager or build tool (npm install, cargo build, swift build…).",
-                    preselect: { preselected.contains($0.path) },
-                    badge: { f in preselected.contains(f.path) ? nil : ("Review", Theme.warning) },
-                    detail: { f in "\(Format.abbreviated((f.path as NSString).deletingLastPathComponent)) · \(f.note) · last active \(Format.relative(f.modified))" },
-                    remove: { chosen in
-                        let set = Set(chosen.map(\.path))
-                        return await store.clean(store.projectArtifacts.filter { set.contains($0.path) }, title: "Project build files moved to Trash")
-                    }
-                )
+                ProjectPurgeList(items: items)
             }
         }
         .task { if store.projectArtifactsState == .idle { await store.scanProjectArtifacts() } }
+    }
+}
+
+/// The folders searched for build files. They live in Mole's purge_paths
+/// file, so `maclean purge` in Terminal searches the same ones.
+struct PurgeFoldersCard: View {
+    @ObservedObject private var store = SpaceStore.shared
+    @State private var expanded = false
+
+    var body: some View {
+        let info = store.purgeFolders
+        let present = store.purgeFoldersPresent
+        let missing = (info?.paths.count ?? 0) - present.count
+        Card("Folders searched", trailing: info.map { $0.custom ? "your list" : "defaults" }) {
+            VStack(alignment: .leading, spacing: 8) {
+                if info == nil && store.purgeFoldersError == nil {
+                    ProgressView().controlSize(.small)
+                }
+                ForEach(expanded ? present : Array(present.prefix(6)), id: \.self) { path in
+                    HStack(spacing: 8) {
+                        Image(systemName: "folder").foregroundStyle(Theme.muted)
+                        Text(Format.abbreviated(path)).font(Type.mono(12)).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Button {
+                            Task { await store.editPurgeFolders(remove: [path]) }
+                        } label: {
+                            Image(systemName: "xmark.circle")
+                        }
+                        .buttonStyle(.plain).foregroundStyle(Theme.muted)
+                        .help("Stop searching \(Format.abbreviated(path))")
+                        .disabled(present.count <= 1)
+                    }
+                }
+                if present.count > 6 {
+                    Button(expanded ? "Show fewer" : "Show all \(present.count)") { expanded.toggle() }
+                        .buttonStyle(EditorialButtonStyle(kind: .inline))
+                }
+                if missing > 0 {
+                    Text("\(missing) more \(info?.custom == true ? "listed" : "usual") folder\(missing == 1 ? "" : "s") don't exist on this Mac and are skipped.")
+                        .font(Type.text(11)).foregroundStyle(Theme.faint)
+                }
+                if let error = store.purgeFoldersError {
+                    Text(error).font(Type.text(11)).foregroundStyle(Theme.danger)
+                }
+                HStack(spacing: 10) {
+                    Button("Add Folder…") { addFolder() }.buttonStyle(EditorialButtonStyle(kind: .secondary))
+                    if info?.custom == true {
+                        ConfirmButton(title: "Reset to Defaults", message: "Searches the usual code folders again instead of your list.", kind: .inline) {
+                            Task { await store.editPurgeFolders(reset: true) }
+                        }
+                    }
+                    Spacer()
+                    if let config = info?.config {
+                        Text("Saved in \(Format.abbreviated(config)), which maclean purge reads too.")
+                            .font(Type.text(11)).foregroundStyle(Theme.faint)
+                    }
+                }
+            }
+        }
+        .task { if store.purgeFolders == nil { await store.editPurgeFolders() } }
+    }
+
+    private func addFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Search for Build Files"
+        panel.message = "Choose folders that hold your code projects."
+        guard panel.runModal() == .OK else { return }
+        let paths = panel.urls.map(\.path)
+        Task { await store.editPurgeFolders(add: paths) }
     }
 }
 
@@ -145,6 +205,7 @@ struct SpaceCloudScreen: View {
 }
 
 struct SpaceCloudProviderScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     let path: String
     @ObservedObject private var store = SpaceStore.shared
     @EnvironmentObject private var nav: Navigator
@@ -168,10 +229,10 @@ struct SpaceCloudProviderScreen: View {
                 SpaceFileList(
                     files: files,
                     title: "Large files",
-                    activityTitle: "Cloud files moved to Trash",
-                    confirmMessage: "These files live in a synced cloud folder. Moving them to the Trash also deletes them from the cloud provider on every device.",
+                    activityTitle: "Cloud files \(RemovalPreference.wording.doneShort)",
+                    confirmMessage: "Removing these also deletes them from the cloud, on every device. \(settings.removal.sentence)",
                     secondaryTitle: isICloud ? "Remove Local Copies" : nil,
-                    secondaryMessage: "Downloaded copies are removed from this Mac; the files stay in iCloud Drive and download again on demand.",
+                    secondaryMessage: "Removes the downloaded copies. The files stay in iCloud Drive.",
                     secondary: isICloud ? { await store.evict($0) } : nil
                 )
             } else {
@@ -182,6 +243,7 @@ struct SpaceCloudProviderScreen: View {
 }
 
 struct SpaceCloudLargeFilesScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     @ObservedObject private var store = SpaceStore.shared
 
     var body: some View {
@@ -194,10 +256,10 @@ struct SpaceCloudLargeFilesScreen: View {
             SpaceFileList(
                 files: files,
                 title: "Files",
-                activityTitle: "Cloud files moved to Trash",
-                confirmMessage: "These files live in a synced cloud folder. Moving them to the Trash also deletes them from the cloud provider on every device.",
+                activityTitle: "Cloud files \(RemovalPreference.wording.doneShort)",
+                confirmMessage: "Removing these also deletes them from the cloud, on every device. \(settings.removal.sentence)",
                 secondaryTitle: "Remove Local Copies (iCloud)",
-                secondaryMessage: "Downloaded copies of iCloud Drive files are removed from this Mac and stay in iCloud. Other providers report an error.",
+                secondaryMessage: "Removes the downloaded copies of iCloud Drive files. Other providers report an error.",
                 secondary: { await store.evict($0) }
             )
         }
@@ -212,7 +274,7 @@ struct SpaceMailScreen: View {
 
     var body: some View {
         let accounts = Dictionary(grouping: store.mail, by: \.detail).map { (name: $0.key, items: $0.value) }.sorted { a, b in a.items.reduce(0) { $0 + $1.bytes } > b.items.reduce(0) { $0 + $1.bytes } }
-        ScreenScaffold("Mail Attachments", subtitle: "Attachments Mail has downloaded to this Mac") {
+        ScreenScaffold("Mail Attachments", subtitle: "Downloaded copies on this Mac") {
             RefreshLine(state: store.mailState) { Task { await store.scanMail() } }
             if case .failed(let m) = store.mailState { ErrorPanel(message: m) }
             if store.mailState.isLoading { LoadingPanel(text: "Reading Mail folders") }
@@ -234,7 +296,7 @@ struct SpaceMailScreen: View {
                     }
                 }
                 SpaceMailList(items: store.mail, title: "All attachments")
-                Text("Removing attachments only deletes the downloaded copies; messages on the mail server keep their attachments and Mail re-downloads them when opened.")
+                Text("Only the downloaded copies are removed. Mail downloads them again when opened.")
                     .font(Type.text(11)).foregroundStyle(Theme.muted)
             }
         }
@@ -243,6 +305,7 @@ struct SpaceMailScreen: View {
 }
 
 struct SpaceMailList: View {
+    @ObservedObject private var settings = SettingsStore.shared
     let items: [Artifact]
     let title: String
     @ObservedObject private var store = SpaceStore.shared
@@ -252,11 +315,11 @@ struct SpaceMailList: View {
             files: items.map(SpaceFile.from),
             title: title,
             activityTitle: "Mail attachments removed",
-            confirmMessage: "Selected attachment folders are moved to the Trash via the engine's artifact cleaner.",
+            confirmMessage: "Selected attachment folders are \(settings.removal.done) via the engine's artifact cleaner.",
             detail: { f in "\(f.note) · \(Format.count(f.files)) files · \(Format.relative(f.modified))" },
             remove: { chosen in
                 let set = Set(chosen.map(\.path))
-                return await store.clean(store.mail.filter { set.contains($0.path) }, title: "Mail attachments moved to Trash")
+                return await store.clean(store.mail.filter { set.contains($0.path) }, title: "Mail attachments \(RemovalPreference.wording.doneShort)")
             }
         )
     }

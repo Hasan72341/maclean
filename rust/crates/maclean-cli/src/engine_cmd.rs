@@ -134,6 +134,9 @@ fn event_line(event: &ScanEvent) -> EventLine<'_> {
                 SkipReason::SymbolicLink => ("symbolicLink", None),
                 SkipReason::Empty => ("empty", None),
                 SkipReason::BelowMinimum(bytes) => ("belowMinimum", Some(*bytes)),
+                SkipReason::TimeLimit => ("timeLimit", None),
+                SkipReason::Unreadable => ("unreadable", None),
+                SkipReason::TooRecent => ("tooRecent", None),
             };
             EventLine::EntrySkipped {
                 rule_id,
@@ -178,7 +181,7 @@ struct Draft {
     override_value: Option<RuleOverride>,
 }
 
-fn read_stdin() -> Result<String, CliError> {
+pub(crate) fn read_stdin() -> Result<String, CliError> {
     let mut input = String::new();
     std::io::stdin()
         .read_to_string(&mut input)
@@ -287,10 +290,14 @@ pub fn scan_events(args: &ParsedArgs) -> Result<i32, CliError> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+#[derive(Default)]
 struct LocationWire {
     kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     path: Option<String>,
+    /// For "homeEach": every place under the home folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    paths: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
@@ -346,22 +353,37 @@ fn rule_wire(rule: &JunkRule, book: &RuleBook) -> RuleWire {
         Location::Home(path) => LocationWire {
             kind: "home",
             path: Some(path.clone()),
+            ..LocationWire::default()
+        },
+        Location::HomeEach(paths) => LocationWire {
+            kind: "homeEach",
+            paths: Some(paths.clone()),
+            ..LocationWire::default()
         },
         Location::Absolute(path) => LocationWire {
             kind: "absolute",
             path: Some(path.clone()),
+            ..LocationWire::default()
         },
         Location::VolumeTrashes => LocationWire {
             kind: "volumeTrashes",
             path: None,
+            ..LocationWire::default()
         },
         Location::ContainerCaches => LocationWire {
             kind: "containerCaches",
             path: None,
+            ..LocationWire::default()
         },
         Location::ContainerSubpath(path) => LocationWire {
             kind: "containerSubpath",
             path: Some(path.clone()),
+            ..LocationWire::default()
+        },
+        Location::Tool(id) => LocationWire {
+            kind: "tool",
+            path: Some(id.clone()),
+            ..LocationWire::default()
         },
     };
     let mode = match &rule.mode {
@@ -907,12 +929,15 @@ pub fn quarantine(args: &ParsedArgs) -> Result<Option<i32>, CliError> {
             bytes: 0,
             failures: Vec::new(),
             trash_moves: Vec::new(),
+            log: Vec::new(),
+            notes: Vec::new(),
         };
         for id in ids.split(',').map(str::trim).filter(|id| !id.is_empty()) {
             match quarantine::delete(id, None) {
                 Ok(bytes) => {
                     payload.removed += 1;
                     payload.bytes += bytes;
+                    payload.log.push((format!("quarantine item {}", id), bytes, true));
                 }
                 Err(reason) => payload.failures.push(FailurePayload {
                     path: id.to_string(),
@@ -920,6 +945,7 @@ pub fn quarantine(args: &ParsedArgs) -> Result<Option<i32>, CliError> {
                 }),
             }
         }
+        payload.record("quarantine");
         print_json(&payload)?;
         return Ok(Some(0));
     }
@@ -1141,9 +1167,9 @@ struct RescueOutcome {
     error: Option<String>,
 }
 
-fn rescue_item(path: String, reason: String, home: &str) -> RescueItem {
+fn rescue_item(path: String, reason: String, home: &str, permanent: bool) -> RescueItem {
     use maclean_core::admin_removal::{self, Verdict};
-    let (verdict, why) = match admin_removal::verdict(&path, &reason, home) {
+    let (verdict, why) = match admin_removal::verdict(&path, &reason, home, permanent) {
         Verdict::Elevate => ("elevate", None),
         Verdict::Refused(why) => ("refused", Some(why)),
         Verdict::Gone => ("gone", None),
@@ -1188,7 +1214,7 @@ pub fn rescue(args: &ParsedArgs) -> Result<i32, CliError> {
             .map_err(|error| CliError::new(format!("invalid list: {}", error), 2))?;
         let items: Vec<RescueItem> = failures
             .into_iter()
-            .map(|failure| rescue_item(failure.path, failure.reason, &home))
+            .map(|failure| rescue_item(failure.path, failure.reason, &home, super::removal_permanent(args)))
             .collect();
         print_json(&items)?;
         return Ok(0);
@@ -1198,8 +1224,9 @@ pub fn rescue(args: &ParsedArgs) -> Result<i32, CliError> {
             .map_err(|error| CliError::new(format!("invalid list: {}", error), 2))?;
         let mut results: Vec<RescueResult> = Vec::new();
         let mut allowed: Vec<String> = Vec::new();
+        let permanent = super::removal_permanent(args);
         for path in paths {
-            match admin_removal::verdict(&path, "", &home) {
+            match admin_removal::verdict(&path, "", &home, permanent) {
                 Verdict::Elevate => allowed.push(path),
                 Verdict::Gone => results.push(RescueResult {
                     path,
@@ -1228,7 +1255,7 @@ pub fn rescue(args: &ParsedArgs) -> Result<i32, CliError> {
         };
         if !allowed.is_empty() {
             let elevated = !args.has("--no-prompt") && unsafe { libc::geteuid() } != 0;
-            let run = admin_removal::run(&allowed, elevated, &home, &owner);
+            let run = admin_removal::run(&allowed, elevated, &home, &owner, permanent);
             outcome.cancelled = run.cancelled;
             outcome.error = run.error;
             outcome.results.extend(run.results.into_iter().map(|result| RescueResult {
@@ -1404,13 +1431,89 @@ pub fn find(args: &ParsedArgs) -> Result<i32, CliError> {
 
 // MARK: - Removing files
 
-/// Moves files the user picked to the Trash. Each path is resolved first, so
-/// a link cannot lead the removal somewhere else.
+/// Remove only copies that still match the scan and still have an unselected,
+/// unchanged counterpart. A scan can be minutes old when the person confirms.
+pub fn trash_duplicates(
+    paths: &[String],
+    groups: &[maclean_core::duplicates::DuplicateGroup],
+    apply: bool,
+    permanent: bool,
+    home: &std::path::Path,
+) -> RemoveItemsPayload {
+    use maclean_core::duplicates::{copy_unchanged, verified_copy};
+    let selected: std::collections::HashSet<&str> = paths.iter().map(String::as_str).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut result = RemoveItemsPayload {
+        apply, removed: 0, bytes: 0, failures: Vec::new(), trash_moves: Vec::new(),
+        log: Vec::new(), notes: Vec::new(),
+    };
+    let in_use = if apply { Some(maclean_core::in_use::InUse::now()) } else { None };
+    for path in paths {
+        if !seen.insert(path.as_str()) { continue; }
+        if let Some(check) = &in_use {
+            let reason = match check {
+                Some(check) => check.reason(path, home),
+                None => Some("could not check whether it is in use".to_string()),
+            };
+            if let Some(reason) = reason {
+                result.failures.push(FailurePayload { path: path.clone(), reason });
+                continue;
+            }
+        }
+        let group = groups.iter().find(|group| group.paths.iter().any(|entry| entry == path));
+        let verified = group.and_then(|group| {
+            let target = std::path::Path::new(path);
+            let target_state = verified_copy(target, &group.hash, group.size)?;
+            let (keeper, keeper_state) = group.paths.iter()
+                .filter(|candidate| !selected.contains(candidate.as_str())
+                    && maclean_core::safety::resolve(candidate) != maclean_core::safety::resolve(path))
+                .find_map(|candidate| {
+                    let keeper = std::path::Path::new(candidate);
+                    verified_copy(keeper, &group.hash, group.size).map(|state| (keeper, state))
+                })?;
+            (copy_unchanged(target, &target_state) && copy_unchanged(keeper, &keeper_state))
+                .then_some((group.size, target_state, keeper.to_path_buf(), keeper_state))
+        });
+        let Some((size, target_state, keeper, keeper_state)) = verified else {
+            result.failures.push(FailurePayload {
+                path: path.clone(),
+                reason: "the file or its remaining duplicate changed or is missing; scan again".to_string(),
+            });
+            continue;
+        };
+        let known = std::collections::HashMap::from([(path.clone(), size)]);
+        let one = trash_files_checked(std::slice::from_ref(path), &known, apply, permanent, home,
+            Some((&target_state, &keeper, &keeper_state)));
+        result.removed += one.removed;
+        result.bytes += one.bytes;
+        result.failures.extend(one.failures);
+        result.trash_moves.extend(one.trash_moves);
+        result.log.extend(one.log);
+        result.notes.extend(one.notes);
+    }
+    result
+}
+
+/// Removes files the user picked: deleted when `permanent`, otherwise moved
+/// to the Trash. The resolved location is checked, and symbolic-link entries
+/// are refused rather than removing their targets.
 pub fn trash_files(
     paths: &[String],
     known: &HashMap<String, i64>,
     apply: bool,
+    permanent: bool,
     home: &std::path::Path,
+) -> RemoveItemsPayload {
+    trash_files_checked(paths, known, apply, permanent, home, None)
+}
+
+fn trash_files_checked(
+    paths: &[String],
+    known: &HashMap<String, i64>,
+    apply: bool,
+    permanent: bool,
+    home: &std::path::Path,
+    duplicate: Option<(&std::fs::Metadata, &std::path::Path, &std::fs::Metadata)>,
 ) -> RemoveItemsPayload {
     // Resolved like the paths it is compared with: a home folder reached
     // through a link is still the home folder.
@@ -1421,8 +1524,22 @@ pub fn trash_files(
         bytes: 0,
         failures: Vec::new(),
         trash_moves: Vec::new(),
+        log: Vec::new(),
+        notes: Vec::new(),
     };
+    let _removing = apply.then(maclean_core::interrupt::Removing::start);
     for path in paths {
+        match std::fs::symlink_metadata(path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                payload.failures.push(FailurePayload { path: path.clone(), reason: "refused: it is a symbolic link".to_string() });
+                continue;
+            }
+            Err(error) => {
+                payload.failures.push(FailurePayload { path: path.clone(), reason: error.to_string() });
+                continue;
+            }
+            _ => {}
+        }
         let resolved = maclean_core::safety::resolve(path);
         if let Some(reason) = maclean_core::safety::removal_refusal(&resolved, &home_text) {
             payload.failures.push(FailurePayload {
@@ -1431,13 +1548,30 @@ pub fn trash_files(
             });
             continue;
         }
-        let target = std::path::Path::new(&resolved);
+        if apply && maclean_core::interrupt::stop_requested() {
+            payload.failures.push(FailurePayload { path: path.clone(), reason: maclean_core::interrupt::NOT_REACHED.to_string() });
+            continue;
+        }
+        // Resolve for the boundary check, but remove the selected directory
+        // entry. A link substituted after the check cannot redirect removal
+        // to its target.
+        let target = std::path::Path::new(path);
         let size = match known.get(path) {
             Some(bytes) => *bytes,
             None => maclean_core::file_sizer::measure(target).bytes,
         };
         if apply {
-            if let Err(error) = maclean_core::removal::remove(target, false, home) {
+            if let Some((target_state, keeper, keeper_state)) = duplicate {
+                if !maclean_core::duplicates::copy_unchanged(target, target_state)
+                    || !maclean_core::duplicates::copy_unchanged(keeper, keeper_state) {
+                    payload.failures.push(FailurePayload {
+                        path: path.clone(),
+                        reason: "the file or its remaining duplicate changed; scan again".to_string(),
+                    });
+                    continue;
+                }
+            }
+            if let Err(error) = maclean_core::removal::remove(target, permanent, home) {
                 payload.failures.push(FailurePayload {
                     path: path.clone(),
                     reason: error.to_string(),
@@ -1453,6 +1587,7 @@ pub fn trash_files(
         }
         payload.removed += 1;
         payload.bytes += size;
+        payload.log.push((resolved, size, permanent));
     }
     payload
 }
@@ -1466,12 +1601,19 @@ pub fn empty_trash(apply: bool, home: &std::path::Path) -> RemoveItemsPayload {
         bytes: 0,
         failures: Vec::new(),
         trash_moves: Vec::new(),
+        log: Vec::new(),
+        notes: Vec::new(),
     };
     let Ok(entries) = std::fs::read_dir(&trash) else {
         return payload;
     };
+    let _removing = apply.then(maclean_core::interrupt::Removing::start);
     for entry in entries.flatten() {
         let path = entry.path();
+        if apply && maclean_core::interrupt::stop_requested() {
+            payload.failures.push(FailurePayload { path: path.to_string_lossy().into_owned(), reason: maclean_core::interrupt::NOT_REACHED.to_string() });
+            continue;
+        }
         let size = maclean_core::file_sizer::measure(&path).bytes;
         if apply {
             if let Err(error) = maclean_core::removal::remove(&path, true, home) {
@@ -1484,6 +1626,7 @@ pub fn empty_trash(apply: bool, home: &std::path::Path) -> RemoveItemsPayload {
         }
         payload.removed += 1;
         payload.bytes += size;
+        payload.log.push((path.to_string_lossy().into_owned(), size, true));
     }
     payload
 }
@@ -1508,7 +1651,7 @@ mod tests {
         let through_link = home.join("Downloads/link/secret").to_string_lossy().into_owned();
         let whole_home = home.to_string_lossy().into_owned();
         let paths = vec![file.clone(), through_link.clone(), whole_home.clone()];
-        let planned = trash_files(&paths, &HashMap::new(), false, &home);
+        let planned = trash_files(&paths, &HashMap::new(), false, false, &home);
         assert_eq!(planned.removed, 1);
         assert!(planned.bytes >= 5000);
         let refused: Vec<&str> = planned.failures.iter().map(|failure| failure.path.as_str()).collect();
@@ -1529,10 +1672,10 @@ mod tests {
         let through_link = home.join("Downloads/a.bin").to_string_lossy().into_owned();
         let direct = real.join("disk/home/Downloads/a.bin").to_string_lossy().into_owned();
         for path in [through_link, direct] {
-            let planned = trash_files(&[path.clone()], &HashMap::new(), false, &home);
+            let planned = trash_files(&[path.clone()], &HashMap::new(), false, false, &home);
             assert_eq!(planned.removed, 1, "{} is in the home folder", path);
         }
-        let whole = trash_files(&[home.to_string_lossy().into_owned()], &HashMap::new(), false, &home);
+        let whole = trash_files(&[home.to_string_lossy().into_owned()], &HashMap::new(), false, false, &home);
         assert_eq!(whole.removed, 0, "the home folder itself is never removed");
     }
 

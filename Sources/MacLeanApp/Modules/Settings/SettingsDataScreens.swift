@@ -381,8 +381,8 @@ struct SettingsAppDataScreen: View {
                     FailureList(failures: store.lastFailures)
                 }
                 SelectionBar(selectedCount: selected.count, totalCount: entries.count, selectedBytes: selectedBytes,
-                             actionTitle: "Move to Trash",
-                             confirmMessage: "Selected MacLean data files are moved to the Trash. Removing activity.json also clears history on next launch.",
+                             actionTitle: store.removal.actionTitle,
+                             confirmMessage: "Selected data files are \(store.removal.done). Removing activity.json clears history.",
                              busy: store.removalBusy,
                              onSelectAll: { selected = Set(entries.map(\.path)) },
                              onSelectNone: { selected = [] }) {
@@ -428,7 +428,7 @@ struct SettingsCachesScreen: View {
                 Spacer()
                 ConfirmButton(
                     title: "Clear All",
-                    message: "Deletes \(Format.bytes(total)) of MacLean caches. The threat corpus is downloaded again when a scan needs it, YARA rules are unpacked again, and Space Lens maps are rebuilt when you open a place.",
+                    message: "Deletes \(Format.bytes(total)) of MacLean caches. They are rebuilt when needed.",
                     kind: .destructive,
                     disabled: entries.isEmpty || store.removalBusy
                 ) {
@@ -480,7 +480,7 @@ struct SettingsCachesScreen: View {
                     }
                 }
                 if !store.lastFailures.isEmpty { FailureList(failures: store.lastFailures) }
-                Text("Cleared caches come back on demand: the threat corpus when a scan needs it, YARA rules when the corpus is unpacked, and Space Lens maps when you open a place.")
+                Text("Cleared caches are rebuilt when needed.")
                     .font(Type.text(11)).foregroundStyle(Theme.faint)
             }
         }

@@ -9,10 +9,13 @@ final class PkgStore: ObservableObject {
     @Published private(set) var receipts: [PkgReceipt] = []
     @Published private(set) var state: LoadState = .idle
     @Published private(set) var files: [String] = []
+    @Published private(set) var filesBytes: Int64 = 0
     @Published private(set) var filesState: LoadState = .idle
     @Published private(set) var selectedID: String?
     @Published private(set) var busy: Set<String> = []
     @Published private(set) var lastError: String?
+    @Published private(set) var lastErrorDetails: String?
+    @Published private(set) var lastIssue: HomebrewIssue?
 
     private init() {}
 
@@ -31,9 +34,14 @@ final class PkgStore: ObservableObject {
                 receipts = try await RustBackend.pkgReceipts()
                 state = .loaded(Date())
                 lastError = nil
+                lastErrorDetails = nil
+                lastIssue = nil
             } catch {
-                state = .failed(error.localizedDescription)
-                lastError = error.localizedDescription
+                let issue = HomebrewIssue.from(error, context: "PKG receipts", brew: false)
+                lastIssue = issue
+                lastError = issue.message
+                lastErrorDetails = issue.details
+                state = .failed(issue.message)
             }
         }
     }
@@ -41,13 +49,23 @@ final class PkgStore: ObservableObject {
     func loadFiles(_ id: String) {
         selectedID = id
         files = []
+        filesBytes = 0
         filesState = .loading("Reading files for \(id)…")
         Task {
             do {
-                files = try await RustBackend.pkgFiles(id)
+                let payload = try await RustBackend.pkgFiles(id)
+                // Another receipt was picked while this one was read.
+                guard selectedID == id else { return }
+                files = payload.files
+                filesBytes = payload.bytes ?? 0
                 filesState = .loaded(Date())
             } catch {
-                filesState = .failed(error.localizedDescription)
+                guard selectedID == id else { return }
+                let issue = HomebrewIssue.from(error, context: "PKG files", brew: false)
+                lastIssue = issue
+                lastError = issue.message
+                lastErrorDetails = issue.details
+                filesState = .failed(issue.message)
             }
         }
     }
@@ -64,15 +82,20 @@ final class PkgStore: ObservableObject {
                 if selectedID == receipt.id {
                     selectedID = nil
                     files = []
+                    filesBytes = 0
                 }
                 ToastCenter.shared.show("Forgot receipt \(receipt.id)")
             } else {
                 ToastCenter.shared.show(action.command)
             }
             lastError = nil
+            lastErrorDetails = nil
+            lastIssue = nil
         } catch {
-            lastError = error.localizedDescription
-            ToastCenter.shared.show(error.localizedDescription, error: true)
+            let issue = HomebrewIssue.from(error, context: "PKG receipt", brew: false)
+            lastIssue = issue
+            lastError = issue.message
+            lastErrorDetails = issue.details
         }
     }
 }

@@ -16,6 +16,9 @@ pub struct SizeInfo {
     pub is_symbolic_link: bool,
     pub device: Option<u64>,
     pub inode: Option<u64>,
+    /// Folders inside that could not be read: their size is unknown, so
+    /// `bytes` and `files` are then only what could be counted.
+    pub unreadable: i64,
 }
 
 impl SizeInfo {
@@ -31,6 +34,9 @@ fn allocated(bytes_blocks: u64) -> i64 {
 #[derive(Default)]
 struct MeasureState {
     seen_links: Mutex<HashSet<(u64, u64)>>,
+    unreadable: std::sync::atomic::AtomicI64,
+    /// Past this, folders not yet entered are counted as unknown.
+    deadline: Option<std::time::Instant>,
 }
 
 fn count_file(
@@ -53,7 +59,17 @@ fn count_file(
 }
 
 fn measure_dir(path: &Path, state: &MeasureState) -> (i64, i64) {
-    let entries = fastwalk::read_dir(path);
+    if state.deadline.map_or(false, |deadline| std::time::Instant::now() >= deadline) {
+        state.unreadable.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return (0, 0);
+    }
+    let entries = match fastwalk::read_dir_result(path) {
+        Ok(entries) => entries,
+        Err(_) => {
+            state.unreadable.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return (0, 0);
+        }
+    };
     let mut bytes = 0i64;
     let mut files = 0i64;
     let mut subdirs: Vec<PathBuf> = Vec::new();
@@ -62,7 +78,11 @@ fn measure_dir(path: &Path, state: &MeasureState) -> (i64, i64) {
             continue;
         }
         if entry.is_dir {
-            subdirs.push(path.join(&entry.name));
+            // An iCloud folder kept online only holds nothing on this disk,
+            // and listing it would start downloading it.
+            if !entry.dataless {
+                subdirs.push(path.join(&entry.name));
+            }
             continue;
         }
         count_file(state, entry, &mut bytes, &mut files);
@@ -83,6 +103,13 @@ fn measure_dir(path: &Path, state: &MeasureState) -> (i64, i64) {
 /// size of regular files, with hard-linked data counted once. Directories are
 /// walked with `getattrlistbulk` and their children measured in parallel.
 pub fn measure(path: &Path) -> SizeInfo {
+    measure_within(path, None)
+}
+
+/// Like [`measure`], but stops walking after `limit`: what was not reached
+/// is counted in `unreadable`, so the size is reported as a lower bound
+/// rather than as the whole.
+pub fn measure_within(path: &Path, limit: Option<std::time::Duration>) -> SizeInfo {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(_) => return SizeInfo::empty(),
@@ -105,12 +132,14 @@ pub fn measure(path: &Path) -> SizeInfo {
         allocated(metadata.blocks())
     };
     let mut files = if is_directory { 0 } else { 1 };
+    let mut unreadable = 0;
 
     if is_directory {
-        let state = MeasureState::default();
+        let state = MeasureState { deadline: limit.map(|limit| std::time::Instant::now() + limit), ..MeasureState::default() };
         let (child_bytes, child_files) = measure_dir(path, &state);
         bytes += child_bytes;
         files += child_files;
+        unreadable = state.unreadable.load(std::sync::atomic::Ordering::Relaxed);
     }
 
     SizeInfo {
@@ -121,11 +150,41 @@ pub fn measure(path: &Path) -> SizeInfo {
         is_symbolic_link: false,
         device: Some(metadata.dev()),
         inode: Some(metadata.ino()),
+        unreadable,
     }
 }
 
 #[cfg(test)]
 mod tests {
+
+    /// Past its time limit, sizing stops and says the size is a lower bound.
+    #[test]
+    fn sizing_past_its_limit_is_a_lower_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("inner")).unwrap();
+        fs::write(dir.path().join("inner/file.bin"), b"x").unwrap();
+        let size = measure_within(dir.path(), Some(std::time::Duration::ZERO));
+        assert_eq!((size.files, size.unreadable), (0, 1));
+        assert_eq!(measure_within(dir.path(), Some(std::time::Duration::from_secs(60))).unreadable, 0);
+    }
+
+    /// A folder that cannot be read is counted as unknown, not as empty.
+    #[test]
+    fn an_unreadable_folder_is_unknown_not_empty() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("seen.bin"), b"x").unwrap();
+        let closed = dir.path().join("closed");
+        fs::create_dir(&closed).unwrap();
+        fs::write(closed.join("hidden.bin"), b"y").unwrap();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        let size = measure(dir.path());
+        let alone = measure(&closed);
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!((size.files, size.unreadable), (1, 1));
+        assert_eq!((alone.files, alone.unreadable), (0, 1));
+        assert_eq!(measure(dir.path()).unreadable, 0);
+    }
     use super::*;
     use std::io::Write;
 

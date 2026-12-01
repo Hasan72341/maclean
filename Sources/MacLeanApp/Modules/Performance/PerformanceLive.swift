@@ -10,11 +10,11 @@ extension PerformanceColors {
     @MainActor
     static var liveMemoryBar: LiveStackedBar {
         LiveStackedBar(segments: [
-            .init("App", color: Theme.accent, value: { Double($0.s.memory.appMemory) }, text: { Format.bytes($0.s.memory.appMemory) }),
-            .init("Wired", color: Theme.danger, value: { Double($0.s.memory.wired) }, text: { Format.bytes($0.s.memory.wired) }),
-            .init("Compressed", color: Theme.info, value: { Double($0.s.memory.compressed) }, text: { Format.bytes($0.s.memory.compressed) }),
-            .init("Cached", color: Theme.warning, value: { Double($0.s.memory.cached) }, text: { Format.bytes($0.s.memory.cached) }),
-            .init("Free", color: Theme.success, value: { Double($0.s.memory.free) }, text: { Format.bytes($0.s.memory.free) }),
+            .init("App", color: Theme.accent, value: { Double($0.s.memory.appMemory) }, text: { Format.memory($0.s.memory.appMemory) }),
+            .init("Wired", color: Theme.danger, value: { Double($0.s.memory.wired) }, text: { Format.memory($0.s.memory.wired) }),
+            .init("Compressed", color: Theme.info, value: { Double($0.s.memory.compressed) }, text: { Format.memory($0.s.memory.compressed) }),
+            .init("Cached", color: Theme.warning, value: { Double($0.s.memory.cached) }, text: { Format.memory($0.s.memory.cached) }),
+            .init("Free", color: Theme.success, value: { Double($0.s.memory.free) }, text: { Format.memory($0.s.memory.free) }),
         ], total: { Double($0.s.memory.total) })
     }
 
@@ -27,7 +27,7 @@ extension PerformanceColors {
                 .init(label: "Compressed", color: { _ in Theme.info }, values: { $0.monitor.compressedHistory }),
                 .init(label: "Swap", color: { _ in Theme.warning }, fill: false, values: { $0.monitor.swapHistory }),
             ],
-            liveMax: { Double($0.s.memory.total) }, format: { Format.bytes(Int64($0)) }
+            liveMax: { Double($0.s.memory.total) }, format: { Format.memory(Int64($0)) }
         )
     }
 
@@ -62,9 +62,9 @@ struct PerformanceProcessBar: View {
 
     /// Colours a bar by how busy its process is.
     @MainActor static let byLoad: @MainActor (ProcessSample) -> Color = { PerformanceColors.load($0.cpu / 100) }
-    @MainActor static let cpuAndMemory: @MainActor (ProcessSample) -> String = { String(format: "%.1f%% · %@", $0.cpu, Format.bytes($0.memory)) }
+    @MainActor static let cpuAndMemory: @MainActor (ProcessSample) -> String = { String(format: "%.1f%% · %@", $0.cpu, Format.memory($0.memory)) }
     @MainActor static let cpuOnly: @MainActor (ProcessSample) -> String = { String(format: "%.1f%%", $0.cpu) }
-    @MainActor static let memoryOnly: @MainActor (ProcessSample) -> String = { Format.bytes($0.memory) }
+    @MainActor static let memoryOnly: @MainActor (ProcessSample) -> String = { Format.memory($0.memory) }
     @MainActor static let inInfo: @MainActor (ProcessSample) -> Color = { _ in Theme.info }
 
     var body: some View {

@@ -286,7 +286,7 @@ enum SystemPane: Hashable {
             case .orphans, .orphanGroup, .orphanDetail: return .privacy(.fullDiskAccess)
             default: return nil
             }
-        case .homebrew:
+        case .homebrew, .developer:
             return nil
         case .privacy(let r):
             switch r {

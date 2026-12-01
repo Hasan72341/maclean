@@ -42,8 +42,8 @@ struct MonitorProcessSelectionFooter: View {
                 selectedBytes: chosen.reduce(0) { $0 + $1.memory },
                 actionTitle: force ? "Force Quit Selected" : "Quit Selected",
                 confirmMessage: force
-                    ? "Sends SIGKILL to \(chosen.count) process(es): \(chosen.prefix(6).map(\.name).joined(separator: ", ")). They stop immediately and unsaved work is lost. launchd, the kernel and MacLean are always skipped."
-                    : "Sends SIGTERM to \(chosen.count) process(es): \(chosen.prefix(6).map(\.name).joined(separator: ", ")), asking them to exit. launchd, the kernel and MacLean are always skipped.",
+                    ? "Force quits \(chosen.count) process(es): \(chosen.prefix(6).map(\.name).joined(separator: ", ")). Unsaved work is lost."
+                    : "Asks \(chosen.count) process(es) to quit: \(chosen.prefix(6).map(\.name).joined(separator: ", ")).",
                 busy: store.actionBusy,
                 onSelectAll: { picked.pids = Set(table.rows(asking: false).filter { !monitorIsProtected($0.pid) }.map(\.pid)) },
                 onSelectNone: { picked.pids = [] }
@@ -58,7 +58,7 @@ struct MonitorProcessSelectionFooter: View {
             }
             if !store.lastFailures.isEmpty {
                 FailureList(failures: store.lastFailures)
-                Text("Processes owned by root or other users need administrator rights — open one and use “Quit as Administrator”.")
+                Text("Processes of other users need “Quit as Administrator”: open one to use it.")
                     .font(Type.text(11)).foregroundStyle(Theme.muted)
             }
         }
@@ -143,7 +143,7 @@ struct MonitorProcessRow: View {
     }
 
     static func figures(_ process: ProcessSample, highlightCPU: Bool) -> String {
-        highlightCPU ? "\(MonitorFmt.psCPU(process.cpu))  \(Format.bytes(process.memory))" : Format.bytes(process.memory)
+        highlightCPU ? "\(MonitorFmt.psCPU(process.cpu))  \(Format.memory(process.memory))" : Format.memory(process.memory)
     }
 
     static func subtitle(_ process: ProcessSample) -> String {
@@ -151,7 +151,7 @@ struct MonitorProcessRow: View {
     }
 
     static func spoken(_ process: ProcessSample, picked: Bool) -> String {
-        "\(process.name), \(subtitle(process)), \(Format.bytes(process.memory))\(picked ? ", selected" : "")"
+        "\(process.name), \(subtitle(process)), \(Format.memory(process.memory))\(picked ? ", selected" : "")"
     }
 
     /// Draws the row for `process` into the slot.
@@ -241,7 +241,7 @@ struct MonitorTopProcessesScreen: View {
     var body: some View {
         let list = table
         let limit = Binding(get: { list.limit ?? 25 }, set: { list.limit = $0 })
-        ScreenScaffold(mode == .cpu ? "Top CPU" : "Top Memory", subtitle: "Live from ps · refreshed every 3 samples") {
+        ScreenScaffold(mode == .cpu ? "Top CPU" : "Top Memory", subtitle: "Live") {
             TileGrid {
                 if mode == .cpu {
                     LiveStatTile(label: "System CPU", icon: "cpu", tint: Theme.accent, value: { MonitorFmt.cpu($0.s.cpu.total) }, history: { $0.monitor.cpuHistory })
@@ -253,11 +253,11 @@ struct MonitorTopProcessesScreen: View {
                     )
                     LiveStatTile(label: "Above 10%", tint: Theme.warning, value: { _ in "\(LiveProcesses.shared.all.filter { $0.cpu > 10 }.count)" })
                 } else {
-                    LiveStatTile(label: "Used memory", icon: "memorychip", tint: Theme.info, value: { Format.bytes($0.s.memory.used) }, history: { $0.monitor.memoryHistory })
-                    LiveStatTile(label: "Sum of RSS", value: { _ in Format.bytes(LiveProcesses.shared.totals.memory) }, detail: { _ in "shared pages counted per process" })
+                    LiveStatTile(label: "Used memory", icon: "memorychip", tint: Theme.info, value: { Format.memory($0.s.memory.used) }, history: { $0.monitor.memoryHistory })
+                    LiveStatTile(label: "Sum of RSS", value: { _ in Format.memory(LiveProcesses.shared.totals.memory) }, detail: { _ in "shared pages counted per process" })
                     LiveStatTile(
                         label: "Largest", tint: Theme.danger,
-                        value: { _ in LiveProcesses.shared.byMemory.first.map { Format.bytes($0.memory) } ?? "—" },
+                        value: { _ in LiveProcesses.shared.byMemory.first.map { Format.memory($0.memory) } ?? "—" },
                         detail: { _ in LiveProcesses.shared.byMemory.first?.name ?? "" }
                     )
                     LiveStatTile(label: "Over 500 MB", tint: Theme.warning, value: { _ in "\(LiveProcesses.shared.all.filter { $0.memory > 500_000_000 }.count)" })
@@ -335,7 +335,7 @@ struct MonitorProcessListScreen: View {
                     value: { _ in Format.count(list.totals.shown) }, detail: { _ in "of \(Format.count(list.totals.base))" }
                 )
                 LiveStatTile(label: "CPU total", tint: Theme.accent, value: { _ in MonitorFmt.psCPU(list.totals.cpu) })
-                LiveStatTile(label: "Memory total", tint: Theme.info, value: { _ in Format.bytes(list.totals.memory) })
+                LiveStatTile(label: "Memory total", tint: Theme.info, value: { _ in Format.memory(list.totals.memory) })
                 LiveStatTile(label: "Users", value: { _ in "\(list.totals.users)" })
             }
             HStack(spacing: 12) {
@@ -409,7 +409,7 @@ struct MonitorProcessUsersScreen: View {
                             LiveBarRow(
                                 label: { _ in Self.group(at: rank).map { "\($0.user) · \($0.count) proc" } ?? "" },
                                 tint: { _ in Self.group(at: rank)?.user == me ? Theme.accent : Theme.info },
-                                valueText: { _ in Self.group(at: rank).map { "\(Format.bytes($0.memory)) · \(MonitorFmt.psCPU($0.cpu))" } ?? "" },
+                                valueText: { _ in Self.group(at: rank).map { "\(Format.memory($0.memory)) · \(MonitorFmt.psCPU($0.cpu))" } ?? "" },
                                 fraction: { _ in
                                     guard let group = Self.group(at: rank), let first = Self.group(at: 0), first.memory > 0 else { return 0 }
                                     return Double(group.memory) / Double(first.memory)
@@ -425,7 +425,7 @@ struct MonitorProcessUsersScreen: View {
                             liveSubtitle: { _ in
                                 LiveProcesses.shared.group(user).map { "\($0.count) processes · \(MonitorFmt.psCPU($0.cpu)) CPU" } ?? ""
                             },
-                            liveValue: { _ in LiveProcesses.shared.group(user).map { Format.bytes($0.memory) } ?? "" }, liveSample: "000.0 GB",
+                            liveValue: { _ in LiveProcesses.shared.group(user).map { Format.memory($0.memory) } ?? "" }, liveSample: "000.0 GB",
                             tint: user == me ? Theme.accent : Theme.muted, route: .monitor(.userProcesses(user))
                         )
                     }
@@ -485,9 +485,9 @@ struct MonitorProcessDetailScreen: View {
                 LiveStatTile(
                     label: "Memory (RSS)", icon: "memorychip", tint: Theme.info,
                     value: { source in
-                        Self.sample(pid).map { Format.bytes($0.memory) } ?? source.store.details[pid]?.residentBytes.map { Format.bytes($0) } ?? "—"
+                        Self.sample(pid).map { Format.memory($0.memory) } ?? source.store.details[pid]?.residentBytes.map { Format.memory($0) } ?? "—"
                     },
-                    detail: { "peak \(MonitorFmt.bytes($0.store.processMemory[pid]?.max() ?? 0))" },
+                    detail: { "peak \(MonitorFmt.memory($0.store.processMemory[pid]?.max() ?? 0))" },
                     history: { $0.store.processMemory[pid] ?? [] }
                 )
                 LiveStatTile(
@@ -522,11 +522,11 @@ struct MonitorProcessDetailScreen: View {
                     LiveChartView(
                         spec: LiveChartSpec(
                             series: [.init(label: "RSS", color: { _ in Theme.info }, values: { $0.store.processMemory[pid] ?? [] })],
-                            capacity: MonitorStore.historyLength, format: { MonitorFmt.bytes($0) }
+                            capacity: MonitorStore.historyLength, format: { MonitorFmt.memory($0) }
                         ),
                         height: 140
                     )
-                    LiveStatsLine(values: { $0.store.processMemory[pid] ?? [] }, format: { MonitorFmt.bytes($0) })
+                    LiveStatsLine(values: { $0.store.processMemory[pid] ?? [] }, format: { MonitorFmt.memory($0) })
                 }
             }
             Card("Details") {
@@ -574,7 +574,7 @@ struct MonitorProcessDetailScreen: View {
             if let parent = shape.parent {
                 NavRow(
                     icon: "arrow.up.circle", title: "Parent: \(shape.parentName ?? "pid \(parent)")", subtitle: "pid \(parent)",
-                    liveValue: { _ in Self.sample(parent).map { Format.bytes($0.memory) } ?? "" }, liveSample: "000.0 GB",
+                    liveValue: { _ in Self.sample(parent).map { Format.memory($0.memory) } ?? "" }, liveSample: "000.0 GB",
                     tint: Theme.muted, route: .monitor(.processDetail(Int(parent)))
                 )
             }
@@ -582,7 +582,7 @@ struct MonitorProcessDetailScreen: View {
                 NavRow(
                     icon: "arrow.turn.down.right", title: name,
                     liveSubtitle: { _ in "pid \(child)\(Self.sample(child).map { " · \(MonitorFmt.psCPU($0.cpu)) CPU" } ?? "")" },
-                    liveValue: { _ in Self.sample(child).map { Format.bytes($0.memory) } ?? "" }, liveSample: "000.0 GB",
+                    liveValue: { _ in Self.sample(child).map { Format.memory($0.memory) } ?? "" }, liveSample: "000.0 GB",
                     tint: Theme.info, route: .monitor(.processDetail(Int(child)))
                 )
             }
@@ -616,10 +616,10 @@ struct MonitorProcessDetailScreen: View {
                         Text("Owned by \(shape.user ?? "another user"). Quitting needs administrator rights.")
                             .font(Type.text(11)).foregroundStyle(Theme.warning)
                         HStack(spacing: 10) {
-                            ConfirmButton(title: "Quit as Administrator", message: "macOS asks for your password once per session, then runs: kill -15 \(pid)", kind: .secondary, disabled: store.actionBusy) {
+                            ConfirmButton(title: "Quit as Administrator", message: "Runs kill -15 \(pid) as administrator.", kind: .secondary, disabled: store.actionBusy) {
                                 Task { await store.adminSignal(pid, force: false, name: name) }
                             }
-                            ConfirmButton(title: "Force Quit as Administrator", message: "macOS asks for your password once per session, then runs: kill -9 \(pid). Killing system daemons can destabilise macOS until they relaunch.", kind: .destructive, disabled: store.actionBusy) {
+                            ConfirmButton(title: "Force Quit as Administrator", message: "Runs kill -9 \(pid) as administrator. Killing a system daemon can destabilise macOS.", kind: .destructive, disabled: store.actionBusy) {
                                 Task { await store.adminSignal(pid, force: true, name: name) }
                             }
                         }

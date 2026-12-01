@@ -65,7 +65,7 @@ final class Updater: NSObject, ObservableObject {
     }
 
     private var baseURL: String {
-        ProcessInfo.processInfo.environment["MACLEAN_UPDATE_BASE"] ?? "https://github.com/\(Self.repo)/releases/latest/download"
+        ProcessInfo.processInfo.environment["MACLEAN_UPDATE_BASE"] ?? "https://raw.githubusercontent.com/\(Self.repo)/main/packaging/apple-silicon"
     }
 
     override init() {
@@ -89,7 +89,7 @@ final class Updater: NSObject, ObservableObject {
             guard adHoc else { return }
             UserDefaults.standard.set(true, forKey: key)
             try? await Task.sleep(nanoseconds: 8_000_000_000)
-            ToastCenter.shared.show("This copy is signed ad hoc: the next update switches to the local signing identity, so macOS may ask for permissions one last time.")
+            ToastCenter.shared.show("After the next update macOS may ask for permissions one last time.")
         }
     }
 
@@ -466,7 +466,7 @@ struct UpdateSheet: View {
         case .failed(let message):
             Text(message).font(Type.text(12)).foregroundStyle(Theme.danger)
         default:
-            Text("The update downloads from GitHub, is checked against its published SHA-256, and replaces this copy of MacLean. Your settings and history are kept.")
+            Text("Downloads from GitHub and replaces this copy. Settings and history are kept.")
                 .font(Type.text(11)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
         }
     }

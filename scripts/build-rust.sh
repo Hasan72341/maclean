@@ -1,13 +1,9 @@
 #!/usr/bin/env bash
-# Build release binaries of maclean and maclean-monitor into dist/.
-#
-# When both arm64 and x86_64 macOS targets are installed, the binaries are
-# built for each and merged with lipo, so dist/maclean runs natively on both
-# Apple silicon and Intel Macs. Otherwise a native release build is used.
+# Build the Apple silicon engine, monitor and administrator bridge into dist/.
 #
 # Usage:
 #   scripts/build-rust.sh            build into dist/
-#   scripts/build-rust.sh --debug    use the debug profile (native only)
+#   scripts/build-rust.sh --debug    use the debug profile
 #   scripts/build-rust.sh --check    report what would be built and exit
 set -euo pipefail
 
@@ -38,73 +34,22 @@ if ! command -v cargo > /dev/null 2>&1; then
     exit 1
 fi
 
-TARGETS=(aarch64-apple-darwin x86_64-apple-darwin)
-AVAILABLE=()
-for target in "${TARGETS[@]}"; do
-    if rustc --print target-list | grep -qx "$target"; then
-        if rustup target list --installed 2> /dev/null | grep -qx "$target"; then
-            AVAILABLE+=("$target")
-        fi
-    fi
-done
-
-if [[ "$PROFILE" == "debug" ]]; then
-    AVAILABLE=()
-fi
-
-plan="native"
-if [[ ${#AVAILABLE[@]} -eq 2 ]]; then
-    plan="universal (arm64 + x86_64)"
-fi
-
-echo "build-rust.sh: profile=${PROFILE} targets=${plan}"
+TARGET="aarch64-apple-darwin"
+echo "build-rust.sh: profile=${PROFILE} target=${TARGET}"
 
 if [[ $CHECK_ONLY -eq 1 ]]; then
-    for target in "${AVAILABLE[@]}"; do
-        echo "  ready: $target"
-    done
-    echo "  dist/$([ "$PROFILE" = "debug" ] && echo "debug" || echo "release")"
     exit 0
 fi
 
-mkdir -p "$DIST"
-if [[ "$PROFILE" == "debug" ]]; then
-    cargo build --manifest-path "$MANIFEST" --workspace
-    BIN_DIR="$ROOT/rust/target/debug"
-    for binary in maclean maclean-monitor; do
-        install -m 755 "$BIN_DIR/$binary" "$DIST/$binary"
-    done
-    install -m 755 "$BIN_DIR/libmaclean_admin.dylib" "$DIST/libmaclean_admin.dylib"
-else
-    if [[ ${#AVAILABLE[@]} -eq 2 ]]; then
-        for target in "${AVAILABLE[@]}"; do
-            cargo build --manifest-path "$MANIFEST" --release --target "$target" \
-                --bin maclean --bin maclean-monitor
-            cargo build --manifest-path "$MANIFEST" --release --target "$target" -p maclean-admin
-        done
-        for binary in maclean maclean-monitor; do
-            lipo -create \
-                "$ROOT/rust/target/aarch64-apple-darwin/release/$binary" \
-                "$ROOT/rust/target/x86_64-apple-darwin/release/$binary" \
-                -output "$DIST/$binary"
-        done
-        lipo -create \
-            "$ROOT/rust/target/aarch64-apple-darwin/release/libmaclean_admin.dylib" \
-            "$ROOT/rust/target/x86_64-apple-darwin/release/libmaclean_admin.dylib" \
-            -output "$DIST/libmaclean_admin.dylib"
-    else
-        cargo build --manifest-path "$MANIFEST" --release --bin maclean --bin maclean-monitor
-        cargo build --manifest-path "$MANIFEST" --release -p maclean-admin
-        for binary in maclean maclean-monitor; do
-            install -m 755 "$ROOT/rust/target/release/$binary" "$DIST/$binary"
-        done
-        install -m 755 "$ROOT/rust/target/release/libmaclean_admin.dylib" "$DIST/libmaclean_admin.dylib"
-    fi
+FLAGS=()
+if [[ "$PROFILE" == "release" ]]; then
+    FLAGS=(--release)
 fi
+cargo build --manifest-path "$MANIFEST" --workspace --target "$TARGET" ${FLAGS[@]+"${FLAGS[@]}"}
 
-for binary in maclean maclean-monitor; do
+mkdir -p "$DIST"
+BIN_DIR="$ROOT/rust/target/$TARGET/$PROFILE"
+for binary in maclean maclean-monitor libmaclean_admin.dylib; do
+    install -m 755 "$BIN_DIR/$binary" "$DIST/$binary"
     echo "build-rust.sh: dist/$binary"
-    file "$DIST/$binary" | sed 's/^/  /'
 done
-echo "build-rust.sh: dist/libmaclean_admin.dylib"
-file "$DIST/libmaclean_admin.dylib" | sed 's/^/  /'

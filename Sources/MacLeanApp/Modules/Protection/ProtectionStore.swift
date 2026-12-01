@@ -1,9 +1,31 @@
 import AppKit
+import Darwin
 import Foundation
 import MacLeanCore
 import SwiftUI
 
 // MARK: - Models
+
+struct PhotoDuplicateGroup: Identifiable {
+    struct ID: Hashable {
+        let hash: String
+        let keptPath: String
+    }
+
+    let group: DuplicateGroup
+    let id: ID
+
+    init?(_ group: DuplicateGroup) {
+        guard group.paths.count > 1, let keptPath = group.paths.min(by: Self.pathPrecedes) else { return nil }
+        self.group = group
+        id = ID(hash: group.hash, keptPath: keptPath)
+    }
+
+    // Match the engine's byte ordering so the preview names the same keeper.
+    static func pathPrecedes(_ lhs: String, _ rhs: String) -> Bool {
+        lhs.utf8.lexicographicallyPrecedes(rhs.utf8)
+    }
+}
 
 struct ProtectionProfile: Identifiable, Hashable, Sendable {
     let id: String
@@ -13,46 +35,41 @@ struct ProtectionProfile: Identifiable, Hashable, Sendable {
     let detail: String
     let needsPaths: Bool
 
-    /// What the engine runs this profile with.
-    func configuration(paths: [String]) -> ScanConfiguration {
-        EngineProtection.configuration(profile: id, paths: paths)
-    }
-
     static let all: [ProtectionProfile] = [
         ProtectionProfile(
             id: "fast", title: "Fast", icon: "hare",
             summary: "Launch items, known malware locations and quick disk checks.",
-            detail: "Checks persistence (LaunchAgents/Daemons, login items), the predefined malware paths and shallow disk locations. Depth 2, DMG inspection on, no archives or packages. Takes seconds.",
+            detail: "Launch items, login items, known malware paths and shallow disk checks. No archives. Takes seconds.",
             needsPaths: false
         ),
         ProtectionProfile(
             id: "default", title: "Default", icon: "shield",
             summary: "Adds browser extensions, cron jobs, profiles and running processes.",
-            detail: "Everything in Fast plus Safari extensions and homepage, cron jobs, configuration profiles and running processes. DMG and PKG inspection on, depth 3.",
+            detail: "Fast, plus Safari extensions, cron jobs, configuration profiles and running processes.",
             needsPaths: false
         ),
         ProtectionProfile(
             id: "smart", title: "Smart", icon: "wand.and.stars",
             summary: "Default detectors tuned for routine checks.",
-            detail: "Same detector set as Default, reported under the Smart mode. Recommended for regular scheduled checks.",
+            detail: "The same checks as Default. For regular scheduled scans.",
             needsPaths: false
         ),
         ProtectionProfile(
             id: "protected", title: "Protected", icon: "shield.lefthalf.filled",
             summary: "All detectors, archives, external drives and mail attachments.",
-            detail: "Enables every detector: security issues, privileged URLs, external drives, mail attachments and Chrome extensions. Archives, DMG and PKG files are inspected up to depth 5.",
+            detail: "Every detector, plus external drives, mail attachments and Chrome extensions. Looks inside archives, DMG and PKG files.",
             needsPaths: false
         ),
         ProtectionProfile(
             id: "protected-dirs", title: "Protected · Folders", icon: "folder.badge.gearshape",
             summary: "Deep inspection of folders you choose.",
-            detail: "Runs only the disk detector on the folders you add, with archive, DMG and PKG inspection, depth 5, and raised archive limits (ratio 1000, 30,000 files).",
+            detail: "Only the folders you add, looking inside archives, DMG and PKG files.",
             needsPaths: true
         ),
         ProtectionProfile(
             id: "paranoid", title: "Paranoid", icon: "exclamationmark.shield",
             summary: "Unlimited depth, nested archives and extended rules.",
-            detail: "Protected plus unlimited enumeration depth, archive nesting up to 20, 512 MB archive limit and extended corpus rules. Slowest and most thorough.",
+            detail: "Protected with no depth limit, nested archives and extended rules. Slowest.",
             needsPaths: false
         ),
     ]
@@ -127,6 +144,75 @@ extension ProtectionFinding {
     var protectionID: String { "\(severity.rawValue)|\(kind)|\(path)|\(title)" }
 }
 
+struct ProtectionFindingIndex {
+    struct Entry: Identifiable, Sendable {
+        let id: String
+        let finding: ProtectionFinding
+        let displayPath: String
+
+        init(id: String, finding: ProtectionFinding) {
+            self.id = id
+            self.finding = finding
+            displayPath = Format.abbreviated(finding.path)
+        }
+    }
+
+    let all: [Entry]
+    let byID: [String: ProtectionFinding]
+    private(set) var open: [Entry] = []
+    private(set) var bySeverity: [Severity: [Entry]] = [:]
+    private(set) var byKind: [String: [Entry]] = [:]
+
+    init(_ findings: [ProtectionFinding], excluding handled: Set<String> = []) {
+        var unique: [String: ProtectionFinding] = [:]
+        var entries: [Entry] = []
+        for finding in findings {
+            let id = finding.protectionID
+            guard unique[id] == nil else { continue }
+            unique[id] = finding
+            entries.append(Entry(id: id, finding: finding))
+        }
+        byID = unique
+        all = entries.sorted {
+            if $0.finding.severity != $1.finding.severity { return $0.finding.severity > $1.finding.severity }
+            return $0.finding.path < $1.finding.path
+        }
+        updateOpen(excluding: handled)
+    }
+
+    mutating func updateOpen(excluding handled: Set<String>) {
+        open = handled.isEmpty ? all : all.filter { !handled.contains($0.id) }
+        bySeverity = Dictionary(grouping: open, by: { $0.finding.severity })
+        byKind = Dictionary(grouping: open, by: { $0.finding.kind })
+    }
+}
+
+struct ProtectionFindingFile: Sendable {
+    /// Directories are probed for existence only. Their contents are measured on the detail page.
+    let bytes: Int64?
+    let label: String
+
+    static func read(_ findings: [ProtectionFindingIndex.Entry]) async -> [String: Self] {
+        let task = Task.detached(priority: .utility) {
+            var files: [String: Self] = [:]
+            for path in Set(findings.map { $0.finding.path }) {
+                guard !Task.isCancelled else { break }
+                var info = stat()
+                guard lstat(path, &info) == 0 else { continue }
+                let kind = info.st_mode & S_IFMT
+                let bytes: Int64? = kind == S_IFDIR ? nil : (kind == S_IFREG ? max(0, info.st_size) : 0)
+                files[path] = Self(bytes: bytes, label: bytes.map { Format.bytes($0) } ?? "Folder")
+            }
+            return files
+        }
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+}
+
 enum ProtectionUI {
     static func tint(_ severity: Severity) -> Color {
         switch severity {
@@ -146,6 +232,10 @@ enum ProtectionUI {
         return "x86_64"
         #endif
     }
+
+    /// The code slimming removes: the chips this Mac is not, named for people.
+    static var foreignCode: String { nativeArch == "arm64" ? "Intel code" : "Apple silicon code" }
+    static var foreignMacs: String { nativeArch == "arm64" ? "Intel Macs" : "Apple silicon Macs" }
 
     static func isRunning(_ bundleID: String) -> Bool {
         NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier == bundleID }
@@ -193,7 +283,20 @@ final class ProtectionStore: ObservableObject {
     @Published var folderPaths: [String] = []
 
     // Scan results
-    @Published private(set) var report: ProtectionReport?
+    @Published private(set) var report: ProtectionReport? {
+        didSet {
+            findingIndex = ProtectionFindingIndex(report?.findings ?? [], excluding: handledFindings)
+            findingReportRevision &+= 1
+            findingRevision &+= 1
+            findingFiles = nil
+            findingFilesLoadedAt = nil
+        }
+    }
+    private(set) var findingIndex = ProtectionFindingIndex([])
+    private(set) var findingReportRevision = 0
+    private(set) var findingRevision = 0
+    @Published private(set) var findingFiles: [String: ProtectionFindingFile]?
+    private var findingFilesLoadedAt: Date?
     @Published private(set) var reportDate: Date?
     @Published private(set) var reportProfile: String?
     @Published private(set) var scanState: LoadState = .idle
@@ -201,7 +304,38 @@ final class ProtectionStore: ObservableObject {
     @Published private(set) var scanProfile: String?
     @Published private(set) var lastDuration: TimeInterval?
     @Published private(set) var history: [ProtectionHistoryEntry] = []
-    @Published private(set) var handledFindings: Set<String> = []
+    @Published private(set) var handledFindings: Set<String> = [] {
+        didSet {
+            guard handledFindings != oldValue else { return }
+            findingIndex.updateOpen(excluding: handledFindings)
+            findingRevision &+= 1
+        }
+    }
+
+    @Published private var profileResponse: (paths: [String], result: Result<EngineProtection.Profiles, Error>)?
+
+    var profileDetails: EngineProtection.Profiles? {
+        guard profileResponse?.paths == folderPaths, case .success(let profiles)? = profileResponse?.result else { return nil }
+        return profiles
+    }
+
+    var profileError: String? {
+        guard profileResponse?.paths == folderPaths, case .failure(let error)? = profileResponse?.result else { return nil }
+        return error.localizedDescription
+    }
+
+    func loadProfiles() async {
+        guard profileDetails == nil else { return }
+        let paths = folderPaths
+        do {
+            let result = try await EngineProtection.profiles(paths: paths)
+            guard !Task.isCancelled, folderPaths == paths else { return }
+            profileResponse = (paths, .success(result))
+        } catch {
+            guard !Task.isCancelled, folderPaths == paths else { return }
+            profileResponse = (paths, .failure(error))
+        }
+    }
 
     // Quarantine
     @Published private(set) var quarantine: [ProtectionQuarantineEntry] = []
@@ -225,13 +359,25 @@ final class ProtectionStore: ObservableObject {
     @Published private(set) var deepDuration: TimeInterval?
     @Published private(set) var mail: MailTrashReport?
     @Published private(set) var mailState: LoadState = .idle
-    @Published private(set) var photos: PhotosDuplicateReport?
+    @Published private(set) var photos: PhotosDuplicateReport? {
+        didSet {
+            photoGroups = photos?.exactGroups.compactMap(PhotoDuplicateGroup.init) ?? []
+            if !photoSelection.isEmpty { photoSelection = [] }
+        }
+    }
+    private(set) var photoGroups: [PhotoDuplicateGroup] = []
+    @Published var photoSelection: Set<PhotoDuplicateGroup.ID> = []
     @Published private(set) var photosState: LoadState = .idle
     @Published var photosSimilar = false
     @Published private(set) var documents: DocumentVersionsReport?
     @Published private(set) var documentsState: LoadState = .idle
     @Published private(set) var stores: ProtectedStoreReport?
     @Published private(set) var storesState: LoadState = .idle
+    @Published private(set) var translations: TranslationReport?
+    @Published private(set) var translationsState: LoadState = .idle
+    /// Every removal this session not yet put back, merged, so Undo restores
+    /// all of them from the Trash and not only the latest.
+    @Published private(set) var lastTranslationRemoval: TranslationResult?
     @Published var busy = false
 
     private var supportDir: URL { MonitorDefaults.supportDirectory }
@@ -244,20 +390,23 @@ final class ProtectionStore: ObservableObject {
 
     // MARK: Derived
 
-    var findings: [ProtectionFinding] {
-        (report?.findings ?? []).sorted {
-            if $0.severity != $1.severity { return $0.severity > $1.severity }
-            return $0.path < $1.path
-        }
+    var openFindings: [ProtectionFindingIndex.Entry] { findingIndex.open }
+
+    func finding(_ id: String) -> ProtectionFinding? { findingIndex.byID[id] }
+
+    func count(_ severity: Severity) -> Int { findingIndex.bySeverity[severity]?.count ?? 0 }
+
+    var threatCount: Int { count(.medium) + count(.high) }
+
+    func loadFindingFiles() async {
+        guard !findingIndex.open.isEmpty else { return }
+        if let loaded = findingFilesLoadedAt, Date().timeIntervalSince(loaded) < 10 { return }
+        let revision = findingReportRevision
+        let files = await ProtectionFindingFile.read(findingIndex.all)
+        guard !Task.isCancelled, revision == findingReportRevision else { return }
+        findingFiles = files
+        findingFilesLoadedAt = Date()
     }
-
-    var openFindings: [ProtectionFinding] { findings.filter { !handledFindings.contains($0.protectionID) } }
-
-    func finding(_ id: String) -> ProtectionFinding? { report?.findings.first { $0.protectionID == id } }
-
-    func count(_ severity: Severity) -> Int { openFindings.filter { $0.severity == severity }.count }
-
-    var threatCount: Int { openFindings.filter { $0.severity >= .medium }.count }
 
     var alerts: [MonitorAlert] {
         let live = monitor.alerts
@@ -367,6 +516,7 @@ final class ProtectionStore: ObservableObject {
     // MARK: Quarantine
 
     func loadQuarantine() async {
+        guard !quarantineState.isLoading else { return }
         quarantineState = .loading("Reading quarantine…")
         do {
             let listed = try await EngineProtection.quarantine()
@@ -376,7 +526,7 @@ final class ProtectionStore: ObservableObject {
             }
             quarantineState = .loaded(Date())
         } catch {
-            quarantineState = .failed(error.localizedDescription)
+            quarantineState = Task.isCancelled ? .idle : .failed(error.localizedDescription)
         }
     }
 
@@ -385,17 +535,52 @@ final class ProtectionStore: ObservableObject {
     /// Quarantines a path; the engine takes only what is in home or /Applications.
     func quarantinePath(_ path: String, reason: String, findingID: String? = nil) async -> String? {
         do {
-            let record = try await EngineProtection.quarantine(path: path, reason: reason)
-            var summary = RemovalSummary()
-            summary.removed = 1
-            ActivityLog.shared.record("Protection", "Quarantined \(URL(fileURLWithPath: path).lastPathComponent)", summary, detail: record.quarantinedPath)
+            try await moveToQuarantine(path, reason: reason)
             if let findingID { markHandled(findingID) }
+            findingFiles?.removeValue(forKey: path)
             await loadQuarantine()
             return nil
         } catch {
             ToastCenter.shared.show("Quarantine failed: \(error.localizedDescription)", error: true)
             return error.localizedDescription
         }
+    }
+
+    func quarantineFindings(_ entries: [ProtectionFindingIndex.Entry]) async -> [(path: String, reason: String)] {
+        let revision = findingReportRevision
+        var handled: Set<String> = []
+        var moved: Set<String> = []
+        var failures: [(path: String, reason: String)] = []
+        var attempted: Set<String> = []
+        for entry in entries {
+            let finding = entry.finding
+            guard !finding.requiresRoot else { continue }
+            if attempted.insert(finding.path).inserted {
+                do {
+                    try await moveToQuarantine(finding.path, reason: "\(finding.severity.label): \(finding.title)")
+                    moved.insert(finding.path)
+                } catch {
+                    failures.append((finding.path, error.localizedDescription))
+                }
+            }
+            if moved.contains(finding.path) { handled.insert(entry.id) }
+        }
+        if !moved.isEmpty {
+            if let files = findingFiles { findingFiles = files.filter { !moved.contains($0.key) } }
+            if revision == findingReportRevision {
+                handledFindings.formUnion(handled)
+                persist()
+            }
+            await loadQuarantine()
+        }
+        return failures
+    }
+
+    private func moveToQuarantine(_ path: String, reason: String) async throws {
+        let record = try await EngineProtection.quarantine(path: path, reason: reason)
+        var summary = RemovalSummary()
+        summary.removed = 1
+        ActivityLog.shared.record("Protection", "Quarantined \(URL(fileURLWithPath: path).lastPathComponent)", summary, detail: record.quarantinedPath)
     }
 
     func restore(_ entry: ProtectionQuarantineEntry) async -> String? {
@@ -436,6 +621,7 @@ final class ProtectionStore: ObservableObject {
     // MARK: Rules
 
     func loadRules() async {
+        guard !rulesState.isLoading else { return }
         rulesState = .loading("Reading bundled YARA rules…")
         do {
             let listed = try await EngineProtection.ruleFiles()
@@ -447,7 +633,7 @@ final class ProtectionStore: ObservableObject {
         } catch {
             rulesDirectory = nil
             ruleFiles = []
-            rulesState = .failed(error.localizedDescription)
+            rulesState = Task.isCancelled ? .idle : .failed(error.localizedDescription)
         }
     }
 
@@ -455,6 +641,7 @@ final class ProtectionStore: ObservableObject {
 
     func loadCorpus(refresh: Bool = false) async {
         let source = corpusSource.trimmingCharacters(in: .whitespaces)
+        guard !corpusState.isLoading else { return }
         corpusState = .loading(refresh ? "Downloading corpus…" : "Reading corpus cache…")
         do {
             let status = try await EngineProtection.corpusStatus(source: source, refresh: refresh)
@@ -470,7 +657,7 @@ final class ProtectionStore: ObservableObject {
                 if refresh { ToastCenter.shared.show("Corpus refreshed") }
             }
         } catch {
-            corpusState = .failed(error.localizedDescription)
+            corpusState = Task.isCancelled ? .idle : .failed(error.localizedDescription)
         }
     }
 
@@ -490,7 +677,7 @@ final class ProtectionStore: ObservableObject {
     // MARK: Deep scan
 
     func runDeepScan() async {
-        guard !deepState.isLoading else { return }
+        guard ![deepState, mailState, photosState, documentsState, storesState].contains(where: \.isLoading) else { return }
         let started = Date()
         deepState = .loading("Scanning Mail, Photos, document versions and protected stores…")
         mailState = .loading("Scanning…"); photosState = .loading("Scanning…")
@@ -507,52 +694,65 @@ final class ProtectionStore: ObservableObject {
             deepState = .loaded(now)
         } catch {
             let now = Date()
-            mailState = .failed(error.localizedDescription)
-            photosState = .failed(error.localizedDescription)
-            documentsState = .failed(error.localizedDescription)
-            storesState = .failed(error.localizedDescription)
+            let state: LoadState = Task.isCancelled ? .idle : .failed(error.localizedDescription)
+            mailState = state
+            photosState = state
+            documentsState = state
+            storesState = state
             deepDuration = now.timeIntervalSince(started)
-            deepState = .failed(error.localizedDescription)
+            deepState = state
         }
     }
 
     func scanMail() async {
+        guard !mailState.isLoading else { return }
         mailState = .loading("Scanning Mail trash…")
         do {
             mail = try await RustBackend.mailTrash(includeJunk: false)
             mailState = .loaded(Date())
         } catch {
-            mailState = .failed(error.localizedDescription)
+            mailState = Task.isCancelled ? .idle : .failed(error.localizedDescription)
         }
     }
 
     func scanPhotos() async {
+        guard !photosState.isLoading else { return }
         photosState = .loading("Hashing Photos originals…")
         do {
             photos = try await RustBackend.photos(includeSimilar: photosSimilar)
             photosState = .loaded(Date())
         } catch {
-            photosState = .failed(error.localizedDescription)
+            photosState = Task.isCancelled ? .idle : .failed(error.localizedDescription)
         }
     }
 
+    var selectedPhotoGroups: [PhotoDuplicateGroup] {
+        photoGroups.filter { photoSelection.contains($0.id) }
+    }
+
+    func selectAllPhotoGroups() {
+        photoSelection = Set(photoGroups.map(\.id))
+    }
+
     func scanDocuments() async {
+        guard !documentsState.isLoading else { return }
         documentsState = .loading("Reading document versions…")
         do {
             documents = try await RustBackend.documentVersions()
             documentsState = .loaded(Date())
         } catch {
-            documentsState = .failed(error.localizedDescription)
+            documentsState = Task.isCancelled ? .idle : .failed(error.localizedDescription)
         }
     }
 
     func scanStores() async {
-        storesState = .loading("Measuring protected stores and universal binaries…")
+        guard !storesState.isLoading else { return }
+        storesState = .loading("Checking apps and protected stores… (a minute or two)")
         do {
             stores = try await RustBackend.protectedStores()
             storesState = .loaded(Date())
         } catch {
-            storesState = .failed(error.localizedDescription)
+            storesState = Task.isCancelled ? .idle : .failed(error.localizedDescription)
         }
     }
 
@@ -676,9 +876,135 @@ final class ProtectionStore: ObservableObject {
         summary.removed = result.thinned.count
         summary.bytes = bytes
         summary.failures = result.failed.map { ($0.path, $0.reason) }
+            + result.skipped.map { ($0.path, "left alone: \($0.reason)") }
         ActivityLog.shared.record("Protection", "Universal binaries thinned to \(arch)", summary, detail: result.backups.joined(separator: "\n"))
         await scanStores()
         return (summary, result)
+    }
+}
+
+// MARK: - Unused translations
+
+extension ProtectionStore {
+    func scanTranslations() async {
+        guard !translationsState.isLoading else { return }
+        translationsState = .loading("Reading app translations…")
+        do {
+            translations = try await RustBackend.translations()
+            translationsState = .loaded(Date())
+        } catch {
+            translationsState = Task.isCancelled ? .idle : .failed(error.localizedDescription)
+        }
+    }
+
+    /// Moves the unused translations of `apps` to the Trash and re-signs each
+    /// app. Apps owned by another user go through the administrator prompt
+    /// (Touch ID) in one run; the rest run as this user.
+    func removeTranslations(_ apps: [TranslationApp]) async -> RemovalSummary {
+        busy = true
+        defer { busy = false }
+        var combined = TranslationResult()
+        let plain = apps.filter(\.isReady).map(\.path)
+        let admin = apps.filter(\.needsAdmin).map(\.path)
+        if !plain.isEmpty {
+            do {
+                combined.merge(try await RustBackend.removeTranslations(apps: plain))
+            } catch {
+                let issue = HomebrewIssue.from(error, brew: false)
+                combined.failed += plain.map { DeepCleanFailure(path: $0, reason: "\(issue.message) \(issue.solution)") }
+            }
+        }
+        if !admin.isEmpty {
+            combined.merge(await Self.adminTranslations(RustBackend.translationArguments(apps: admin), paths: admin))
+        }
+        var summary = RemovalSummary()
+        summary.removed = combined.resigned.count
+        summary.bytes = combined.bytes
+        summary.failures = combined.failed.map { ($0.path, $0.reason) }
+        ActivityLog.shared.record("Protection", "Unused translations", summary, detail: combined.resigned.joined(separator: "\n"))
+        if !combined.moves.isEmpty {
+            var pending = lastTranslationRemoval ?? TranslationResult()
+            pending.merge(combined)
+            var seen = Set<String>()
+            pending.resigned = pending.resigned.filter { seen.insert($0).inserted }
+            lastTranslationRemoval = pending
+        }
+        await scanTranslations()
+        return summary
+    }
+
+    /// Puts every pending removal's folders back and re-signs those apps.
+    func undoTranslations() async -> RemovalSummary {
+        guard let last = lastTranslationRemoval else { return RemovalSummary() }
+        busy = true
+        defer { busy = false }
+        var summary = RemovalSummary()
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("maclean-translation-moves-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        do {
+            try JSONEncoder().encode(["moves": last.moves]).write(to: file, options: .atomic)
+        } catch {
+            summary.failures = [("translations", error.localizedDescription)]
+            return summary
+        }
+        // Folders going back into an app this user cannot write need admin rights.
+        let needsAdmin = last.moves.contains { !FileManager.default.isWritableFile(atPath: URL(fileURLWithPath: $0.from).deletingLastPathComponent().path) }
+        var result: TranslationResult
+        if needsAdmin {
+            result = await Self.adminTranslations(RustBackend.restoreArguments(movesFile: file), paths: last.resigned)
+        } else {
+            do {
+                result = try await RustBackend.restoreTranslations(movesFile: file)
+            } catch {
+                result = TranslationResult()
+                result.failed = [DeepCleanFailure(path: "translations", reason: error.localizedDescription)]
+            }
+        }
+        summary.removed = result.removed.count
+        summary.failures = result.failed.map { ($0.path, $0.reason) }
+        ActivityLog.shared.record("Protection", "Restored translations", summary, detail: result.resigned.joined(separator: "\n"))
+        // Keep what did not go back, so Undo can be tried again for it.
+        let restored = Set(result.removed)
+        let left = last.moves.filter { !restored.contains($0.from) }
+        if left.isEmpty {
+            lastTranslationRemoval = nil
+        } else {
+            var pending = last
+            pending.moves = left
+            pending.removed = left.map(\.from)
+            pending.resigned = last.resigned.filter { app in left.contains { $0.from.hasPrefix(app + "/") } }
+            pending.bytes = 0  // sizes are not kept per folder
+            pending.failed = []
+            lastTranslationRemoval = pending
+        }
+        await scanTranslations()
+        return summary
+    }
+
+    private static func adminTranslations(_ arguments: [String], paths: [String]) async -> TranslationResult {
+        let command = ([ProtectionUI.cliPath] + arguments).map(ProtectionUI.shellQuote).joined(separator: " ")
+        let output = await ProtectionUI.runAdmin(command)
+        if let data = output.stdout.data(using: .utf8),
+           let result = try? JSONDecoder().decode(TranslationResult.self, from: data) {
+            return result
+        }
+        let reason = output.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        var result = TranslationResult()
+        result.failed = paths.map {
+            DeepCleanFailure(path: $0, reason: reason.isEmpty ? "Administrator authorization did not complete (exit \(output.status))." : HomebrewIssue.from(reason, brew: false).message)
+        }
+        return result
+    }
+}
+
+extension TranslationResult {
+    mutating func merge(_ other: TranslationResult) {
+        planned += other.planned
+        removed += other.removed
+        resigned += other.resigned
+        moves += other.moves
+        bytes += other.bytes
+        failed += other.failed
     }
 }
 

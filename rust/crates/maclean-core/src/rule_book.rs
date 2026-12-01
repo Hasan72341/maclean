@@ -161,6 +161,11 @@ impl CustomRule {
             requires_root: false,
             scan_only: self.mode == CustomRuleMode::LargeFiles,
             origin: RuleOrigin::Custom,
+            owners: Vec::new(),
+            min_age_hours: None,
+            keep: None,
+            kept_if_holding: Vec::new(),
+            filter: None,
         }
     }
 }
@@ -334,6 +339,11 @@ impl RuleBook {
             } else {
                 RuleOrigin::Edited
             },
+            owners: rule.owners.clone(),
+            min_age_hours: rule.min_age_hours,
+            keep: rule.keep.clone(),
+            kept_if_holding: rule.kept_if_holding.clone(),
+            filter: rule.filter,
         }
     }
 

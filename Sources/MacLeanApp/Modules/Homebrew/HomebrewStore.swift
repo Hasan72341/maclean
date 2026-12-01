@@ -40,7 +40,9 @@ final class HomebrewStore: ObservableObject {
 
     @Published private(set) var busy: Set<String> = []
     @Published private(set) var lastOutput: String?
-    @Published private(set) var lastError: String?
+    /// The last failure of each kind of request, cleared when that request
+    /// next succeeds, so a panel shows its own error and not another's.
+    @Published private(set) var issues: [HomebrewOperation: HomebrewIssue] = [:]
 
     private var stream: FSEventStreamRef?
     private var refreshWork: DispatchWorkItem?
@@ -49,6 +51,11 @@ final class HomebrewStore: ObservableObject {
     var packages: [BrewPackage] { formulae + casks }
     var outdated: [BrewPackage] { outdatedPackages }
     var isInstalled: Bool { !brewVersion.isEmpty }
+    /// "Homebrew 6.0.9-94-g60d0bf8" read as "6.0.9".
+    var shortVersion: String {
+        let version = brewVersion.replacingOccurrences(of: "Homebrew ", with: "")
+        return String(version.split(separator: "-").first ?? Substring(version))
+    }
 
     private init() {
         restoreCache()
@@ -78,12 +85,11 @@ final class HomebrewStore: ObservableObject {
                 brewVersion = list.brewVersion
                 prefix = list.prefix
                 installedState = .loaded(Date())
-                lastError = nil
+                issues[.installed] = nil
                 saveCache()
                 startWatchingIfNeeded()
             } catch {
-                installedState = .failed(error.localizedDescription)
-                lastError = error.localizedDescription
+                installedState = .failed(fail(.installed, error).message)
             }
         }
     }
@@ -106,11 +112,10 @@ final class HomebrewStore: ObservableObject {
             do {
                 services = try await RustBackend.brewServices()
                 servicesState = .loaded(Date())
-                lastError = nil
+                issues[.services] = nil
                 saveCache()
             } catch {
-                servicesState = .failed(error.localizedDescription)
-                lastError = error.localizedDescription
+                servicesState = .failed(fail(.services, error).message)
             }
         }
     }
@@ -133,11 +138,10 @@ final class HomebrewStore: ObservableObject {
             do {
                 taps = try await RustBackend.brewTaps()
                 tapsState = .loaded(Date())
-                lastError = nil
+                issues[.taps] = nil
                 saveCache()
             } catch {
-                tapsState = .failed(error.localizedDescription)
-                lastError = error.localizedDescription
+                tapsState = .failed(fail(.taps, error).message)
             }
         }
     }
@@ -163,11 +167,10 @@ final class HomebrewStore: ObservableObject {
                 let list = try await RustBackend.brewOutdated()
                 outdatedPackages = list.formulae + list.casks
                 outdatedState = .loaded(Date())
-                lastError = nil
+                issues[.outdated] = nil
                 saveCache()
             } catch {
-                outdatedState = .failed(error.localizedDescription)
-                lastError = error.localizedDescription
+                outdatedState = .failed(fail(.outdated, error).message)
             }
         }
     }
@@ -184,10 +187,9 @@ final class HomebrewStore: ObservableObject {
             let result = try await RustBackend.brewSearch(trimmed)
             searchResults = result.formulae + result.casks
             searchState = .loaded(Date())
-            lastError = nil
+            issues[.search] = nil
         } catch {
-            searchState = .failed(error.localizedDescription)
-            lastError = error.localizedDescription
+            searchState = .failed(fail(.search, error).message)
         }
     }
 
@@ -281,15 +283,21 @@ final class HomebrewStore: ObservableObject {
         do {
             let action = try await work()
             lastOutput = action.output
-            lastError = nil
+            issues[.action] = nil
             var summary = RemovalSummary()
             summary.removed = action.apply ? 1 : 0
             ActivityLog.shared.record("Homebrew", action.command, summary, detail: action.output)
             ToastCenter.shared.show(action.apply ? "Homebrew: \(action.command)" : action.command)
         } catch {
-            lastError = error.localizedDescription
-            ToastCenter.shared.show(error.localizedDescription, error: true)
+            let issue = fail(.action, error)
+            ToastCenter.shared.show("\(issue.message) — \(issue.solution)", error: true)
         }
+    }
+
+    private func fail(_ operation: HomebrewOperation, _ error: Error) -> HomebrewIssue {
+        let issue = HomebrewIssue.from(error)
+        issues[operation] = issue
+        return issue
     }
 
     // MARK: - Disk cache
@@ -410,8 +418,15 @@ final class HomebrewStore: ObservableObject {
     }
 }
 
+/// The kinds of Homebrew request whose failures are kept apart.
+enum HomebrewOperation: Hashable {
+    case installed, services, taps, outdated, search
+    /// install, upgrade, services start/stop, taps, update, cleanup, doctor.
+    case action
+}
+
 private struct HomebrewCache: Codable {
-    static let currentVersion = 1
+    static let currentVersion = 2  // 2: packages carry on-disk sizes
 
     var version = HomebrewCache.currentVersion
     var installed: BrewList? = nil

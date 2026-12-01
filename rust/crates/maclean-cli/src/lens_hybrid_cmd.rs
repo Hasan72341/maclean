@@ -1,7 +1,10 @@
 use super::{
-    abbreviated, chown_path, color, home_directory, human_bytes, padded, print_json, render_lens,
-    stdout_is_tty, CliError, ParsedArgs,
+    abbreviated, chown_path, home_directory, human_bytes, padded, print_json, stdout_is_tty, CliError,
+    ParsedArgs,
 };
+use crate::analyze_view;
+use crate::tui::{self, Tone};
+use std::io::IsTerminal;
 use maclean_core::date::Date;
 use maclean_core::json;
 use maclean_core::lens::LensNode;
@@ -151,6 +154,30 @@ impl ProgressTimeline {
     }
 }
 
+/// Whether the result opens in the folder browser: plain text output on a
+/// terminal someone is typing at.
+fn interactive_view(args: &ParsedArgs) -> bool {
+    !args.has("--json")
+        && !args.has("--stream")
+        && !args.has("--no-input")
+        && !args.has("--verbose")
+        && !args.has("--trace")
+        && !args.has("--debug")
+        && args.last_value("--archive").is_none()
+        && tui::stdin_is_tty()
+        && stdout_is_tty()
+}
+
+/// The spinner shown while a folder is mapped. Whoever prints the result
+/// stops it first, so the two never share a line.
+static SCAN_SPINNER: Mutex<Option<tui::Spinner>> = Mutex::new(None);
+
+fn stop_scan_spinner() {
+    if let Ok(mut spinner) = SCAN_SPINNER.lock() {
+        spinner.take();
+    }
+}
+
 /// Keeps the progress readers alive for the duration of a command and stops
 /// them on every return path.
 struct ProgressThreads {
@@ -159,9 +186,43 @@ struct ProgressThreads {
 }
 
 impl ProgressThreads {
-    fn start(args: &ParsedArgs, progress: Arc<LensProgress>) -> ProgressThreads {
+    fn start(args: &ParsedArgs, progress: Arc<LensProgress>, label: &str) -> ProgressThreads {
         let stop = Arc::new(AtomicBool::new(false));
         let mut handles = Vec::new();
+
+        let quiet = args.has("--json")
+            || args.has("--stream")
+            || args.has("--verbose")
+            || args.has("--trace")
+            || args.has("--debug")
+            || args.last_value("--archive").is_some();
+        if !quiet && stdout_is_tty() && io::stderr().is_terminal() {
+            if let Ok(mut slot) = SCAN_SPINNER.lock() {
+                *slot = Some(tui::Spinner::start(&format!("Mapping {}…", label)));
+            }
+            let progress = Arc::clone(&progress);
+            let flag = Arc::clone(&stop);
+            let label = label.to_string();
+            handles.push(std::thread::spawn(move || {
+                while !flag.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(150));
+                    let snapshot = progress.snapshot();
+                    if snapshot.files > 0 {
+                        if let Ok(slot) = SCAN_SPINNER.lock() {
+                            if let Some(spinner) = slot.as_ref() {
+                                spinner.set_label(&format!(
+                                    "Mapping {} · {} files · {}",
+                                    label,
+                                    analyze_view::count(snapshot.files),
+                                    human_bytes(snapshot.bytes)
+                                ));
+                            }
+                        }
+                    }
+                }
+                stop_scan_spinner();
+            }));
+        }
 
         if args.has("--verbose") {
             let progress = Arc::clone(&progress);
@@ -321,14 +382,26 @@ pub fn lens_command(args: &ParsedArgs) -> Result<i32, CliError> {
     if args.has("--clear-cache") {
         let removed = lens_archive::clear();
         println!(
-            "Cleared {} lens snapshot(s) from {}.",
-            removed,
+            "Cleared {} from {}.",
+            crate::tui::amount(removed, "lens snapshot"),
             lens_archive::directory().display()
         );
         return Ok(0);
     }
 
     let home = home_directory();
+    // Mole's MO_ANALYZE_PATH names the folder when the command line does not.
+    let mut args = args.clone();
+    if args.positionals.is_empty() {
+        if let Some(path) = std::env::var("MO_ANALYZE_PATH").ok().filter(|path| !path.trim().is_empty()) {
+            args.positionals.push(path);
+        }
+    }
+    let args = &args;
+    if crate::mole_compat::entered_as_mole() && args.has("--json") && args.positionals.is_empty() {
+        print_json(&mole_overview_json(&home))?;
+        return Ok(0);
+    }
     let root = args
         .positionals
         .first()
@@ -389,7 +462,7 @@ pub fn lens_command(args: &ParsedArgs) -> Result<i32, CliError> {
     let options = LensOptions::default();
     let root_text = maclean_core::safety::standardized(&root.to_string_lossy());
     let progress = Arc::new(LensProgress::new());
-    let mut progress_threads = ProgressThreads::start(args, Arc::clone(&progress));
+    let mut progress_threads = ProgressThreads::start(args, Arc::clone(&progress), &abbreviated(&root_text, &home));
 
     let code = match mode {
         LensMode::Full => {
@@ -453,6 +526,10 @@ fn requested_mode(args: &ParsedArgs) -> Result<LensMode, CliError> {
             )),
         };
     }
+    // Mole's JSON has exact sizes only.
+    if crate::mole_compat::entered_as_mole() && args.has("--json") {
+        return Ok(LensMode::Full);
+    }
     if args.has("--fast") {
         return Ok(LensMode::Fast);
     }
@@ -496,7 +573,9 @@ fn run_default(
 
     let plan = lens_hybrid::plan(root, spotlight, spotlight_mode);
     print_plan_trace(&plan, trace);
-    let emit_preview = stream || (stdout_is_tty() && !args.has("--json"));
+    // The browser has its own progress line; a provisional tree above it
+    // would only be read twice.
+    let emit_preview = stream || (stdout_is_tty() && !args.has("--json") && !interactive_view(args));
 
     if stream {
         // Preview and exact share stdout, so the preview has to be written
@@ -863,7 +942,11 @@ fn acquire_exact(
         eprintln!("cache verification: {}", state);
         result = fresh;
     }
-    if let Some(report) = &cache_report {
+    // How the repeat-scan cache did is a diagnostic for logs and scripts; on
+    // a terminal it would land in the middle of the progress line.
+    let diagnostics =
+        args.has("--verbose") || args.has("--trace") || args.has("--debug") || !io::stderr().is_terminal();
+    if let Some(report) = cache_report.as_ref().filter(|_| diagnostics) {
         if !verify && report.outcome == CacheOutcome::Miss {
             eprintln!(
                 "lens cache: full scan ({})",
@@ -941,6 +1024,7 @@ fn finish_exact(
     options: &LensOptions,
     fallback: Option<&str>,
 ) -> Result<i32, CliError> {
+    stop_scan_spinner();
     if let Some(archive) = args.last_value("--archive") {
         if run.result.cancelled {
             return Err(CliError::new("cancelled", 130));
@@ -1026,6 +1110,10 @@ fn finish_exact(
         }
     }
 
+    if args.has("--json") && crate::mole_compat::entered_as_mole() {
+        print_json(&mole_json(&run.result.root))?;
+        return Ok(0);
+    }
     let node = run.result.root.node(depth);
     if args.has("--json") {
         match fallback {
@@ -1062,27 +1150,47 @@ fn finish_exact(
 
     if let Some(reason) = fallback {
         eprintln!(
-            "fast mode: Spotlight is not usable ({}); showing the exact walk instead.",
-            reason
+            "{}",
+            tui::hint(&format!("Fast mode: Spotlight is not usable ({}); showing the exact walk instead.", reason))
         );
     }
-    let unreadable = if run.result.root.unreadable > 0 {
-        format!(" · {} unreadable folders", run.result.root.unreadable)
+    let summary = exact_summary(&run.result);
+    if interactive_view(args) {
+        // r in the browser maps the folder again; the cache's journal means
+        // only what changed is read.
+        let label = abbreviated(root_text, home);
+        let mut rescan = || {
+            let progress = Arc::new(LensProgress::new());
+            let spinner = tui::Spinner::start(&format!("Mapping {} again…", label));
+            let fresh = run_and_measure_exact(args, Path::new(root_text), depth, &progress, options, None, false).ok();
+            spinner.stop();
+            fresh.filter(|run| !run.result.cancelled).map(|run| {
+                let summary = exact_summary(&run.result);
+                (run.result.root, summary)
+            })
+        };
+        analyze_view::browse(&run.result.root, home, &summary, &mut rescan)
+            .map_err(|error| CliError::new(format!("terminal error: {}", error), 1))?;
+    } else {
+        analyze_view::print_tree(&node, home, top, depth, &[summary]);
+    }
+    Ok(0)
+}
+
+/// "N files · N folders · 1.2s", and the folders that could not be read.
+fn exact_summary(result: &LensResult) -> String {
+    let unreadable = if result.root.unreadable > 0 {
+        format!(" · {} folders could not be read", analyze_view::count(result.root.unreadable))
     } else {
         String::new()
     };
-    let summary = format!(
-        "{} files · {} folders · {:.1}s{}",
-        node.files, run.result.root.folders, run.result.duration, unreadable
-    );
-    println!(
-        "{}  {}  {}",
-        color("1;36", &human_bytes(node.bytes)),
-        abbreviated(&node.path, home),
-        color("2", &format!("({})", summary))
-    );
-    render_lens(&node, top, depth, 1);
-    Ok(0)
+    format!(
+        "{} files · {} folders · {}{}",
+        analyze_view::count(result.root.files),
+        analyze_view::count(result.root.folders),
+        tui::elapsed(Duration::from_secs_f64(result.duration.max(0.0))),
+        unreadable
+    )
 }
 
 fn write_fast(
@@ -1118,30 +1226,21 @@ fn write_fast(
         println!("{}", text);
         return Ok(());
     }
-    println!(
-        "{}  {}  {}",
-        color("1;36", &human_bytes(outcome.node.bytes)),
-        abbreviated(&outcome.node.path, home),
-        color(
-            "2",
-            &format!(
-                "(fast mode · approximate · threshold {})",
+    stop_scan_spinner();
+    analyze_view::print_tree(
+        &outcome.node,
+        home,
+        top,
+        depth,
+        &[
+            format!(
+                "Fast mode: approximate, from Spotlight · {} files at or above {}",
+                analyze_view::count(outcome.covered_files),
                 human_bytes(outcome.threshold)
-            )
-        )
+            ),
+            tui::tone(Tone::Dim, "Totals are a lower bound; --mode full gives the exact map."),
+        ],
     );
-    println!(
-        "{}",
-        color(
-            "2",
-            &format!(
-                "fast mode: Spotlight preview, {} file(s) at or above {}. Totals are a lower bound; run --mode full for the exact map.",
-                outcome.covered_files,
-                human_bytes(outcome.threshold)
-            )
-        )
-    );
-    render_lens(&outcome.node, top, depth, 1);
     Ok(())
 }
 
@@ -1481,4 +1580,252 @@ fn format_seconds(value: Option<f64>) -> String {
     value
         .map(|seconds| format!("{:.3}", seconds))
         .unwrap_or_else(|| "-".to_string())
+}
+
+/// `mo analyze <path> --json` in Mole's shape: the folder's own entries,
+/// largest first, and the 20 largest files of 1 MiB or more anywhere below.
+fn mole_json(root: &maclean_core::lens_tree::LensItem) -> serde_json::Value {
+    fn status(item: &maclean_core::lens_tree::LensItem) -> &'static str {
+        if item.unreadable > 0 { "partial" } else { "complete" }
+    }
+    fn large_files<'a>(item: &'a maclean_core::lens_tree::LensItem, found: &mut Vec<&'a maclean_core::lens_tree::LensItem>) {
+        for child in &item.children {
+            if child.is_aggregate {
+                continue;
+            }
+            if child.is_directory && !child.is_package {
+                large_files(child, found);
+            } else if child.bytes >= 1 << 20 {
+                found.push(child);
+            }
+        }
+    }
+    let mut entries: Vec<&maclean_core::lens_tree::LensItem> = root.children.iter().filter(|child| !child.is_aggregate).collect();
+    entries.sort_by(|left, right| right.bytes.cmp(&left.bytes));
+    let mut files = Vec::new();
+    large_files(root, &mut files);
+    files.sort_by(|left, right| right.bytes.cmp(&left.bytes));
+    files.truncate(20);
+    let mut payload = serde_json::json!({
+        "scan_status": status(root),
+        "path": root.path,
+        "overview": false,
+        "entries": entries.iter().map(|entry| serde_json::json!({
+            "scan_status": status(entry),
+            "name": entry.name,
+            "path": entry.path,
+            "size": entry.bytes,
+            "is_dir": entry.is_directory,
+        })).collect::<Vec<_>>(),
+        "total_size": root.bytes,
+    });
+    if !files.is_empty() {
+        payload["large_files"] = serde_json::json!(files.iter().map(|file| serde_json::json!({
+            "name": file.name,
+            "path": file.path,
+            "size": file.bytes,
+        })).collect::<Vec<_>>());
+    }
+    if root.files > 0 {
+        payload["total_files"] = serde_json::json!(root.files);
+    }
+    payload
+}
+
+/// `mo analyze --json` with no path: Mole's machine-wide overview rows, each
+/// measured exactly. The home row does not count its Library twice.
+/// How an overview row is measured.
+#[derive(Clone, Copy, PartialEq)]
+enum OverviewSize {
+    Folder,
+    /// Home without ~/Library, which has its own row.
+    HomeWithoutLibrary,
+    /// Only what has not been modified for 90 days.
+    OldDownloads,
+    /// The space used on a mounted volume.
+    Volume,
+}
+
+/// One row of Mole's overview: name, path, how to size it, and whether it is
+/// one of the "hidden space" insights.
+fn overview_rows(home: &Path) -> Vec<(String, PathBuf, OverviewSize, bool)> {
+    let library = home.join("Library");
+    let mut rows = vec![
+        ("Home".to_string(), home.to_path_buf(), OverviewSize::HomeWithoutLibrary, false),
+        ("User Library".to_string(), library.clone(), OverviewSize::Folder, false),
+        ("Applications".to_string(), PathBuf::from("/Applications"), OverviewSize::Folder, false),
+        ("System Library".to_string(), PathBuf::from("/Library"), OverviewSize::Folder, false),
+    ];
+    rows.extend(mounted_volumes().into_iter().map(|path| {
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        (name, path, OverviewSize::Volume, false)
+    }));
+    // Places that fill up without anyone noticing.
+    let mut insights: Vec<(&str, PathBuf, OverviewSize)> = vec![
+        ("iOS Backups", library.join("Application Support/MobileSync/Backup"), OverviewSize::Folder),
+        ("Old Downloads (90d+)", home.join("Downloads"), OverviewSize::OldDownloads),
+        ("System Logs", library.join("Logs"), OverviewSize::Folder),
+        ("Homebrew Cache", library.join("Caches/Homebrew"), OverviewSize::Folder),
+        ("Xcode DerivedData", library.join("Developer/Xcode/DerivedData"), OverviewSize::Folder),
+        ("Xcode Simulators", library.join("Developer/CoreSimulator/Devices"), OverviewSize::Folder),
+        ("Xcode Archives", library.join("Developer/Xcode/Archives"), OverviewSize::Folder),
+        ("Spotify Cache", library.join("Application Support/Spotify/PersistentCache"), OverviewSize::Folder),
+        ("JetBrains Cache", library.join("Caches/JetBrains"), OverviewSize::Folder),
+        ("Docker Data", library.join("Containers/com.docker.docker/Data"), OverviewSize::Folder),
+        ("pip Cache", library.join("Caches/pip"), OverviewSize::Folder),
+        ("uv Cache", home.join(".cache/uv"), OverviewSize::Folder),
+        ("Gradle Cache", home.join(".gradle/caches"), OverviewSize::Folder),
+        ("CocoaPods Cache", library.join("Caches/CocoaPods"), OverviewSize::Folder),
+    ];
+    let group_containers = std::fs::read_dir(library.join("Group Containers")).into_iter().flatten().flatten();
+    if let Some(orbstack) = group_containers
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with("dev.orbstack"))
+        .map(|entry| entry.path().join("data"))
+        .find(|path| path.is_dir())
+    {
+        insights.push(("OrbStack Data", orbstack, OverviewSize::Folder));
+    }
+    rows.extend(
+        insights
+            .into_iter()
+            .filter(|(_, path, _)| path.is_dir())
+            .map(|(name, path, size)| (name.to_string(), path, size, true)),
+    );
+    rows
+}
+
+/// Local, writable disks mounted directly under /Volumes (not disk images
+/// that are read-only, network shares or hidden system mounts).
+fn mounted_volumes() -> Vec<PathBuf> {
+    let count = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
+    if count <= 0 {
+        return Vec::new();
+    }
+    let mut mounts: Vec<libc::statfs> = vec![unsafe { std::mem::zeroed() }; count as usize + 8];
+    let size = (mounts.len() * std::mem::size_of::<libc::statfs>()) as libc::c_int;
+    let count = unsafe { libc::getfsstat(mounts.as_mut_ptr(), size, libc::MNT_NOWAIT) };
+    let text = |raw: &[libc::c_char]| unsafe { std::ffi::CStr::from_ptr(raw.as_ptr()) }.to_string_lossy().into_owned();
+    let mut found: Vec<PathBuf> = Vec::new();
+    for mount in mounts.iter().take(count.max(0) as usize) {
+        let flags = mount.f_flags as i64;
+        let path = PathBuf::from(text(&mount.f_mntonname));
+        let local = flags & libc::MNT_LOCAL as i64 != 0;
+        let hidden = flags & (libc::MNT_RDONLY as i64 | libc::MNT_DONTBROWSE as i64) != 0;
+        if local && !hidden && text(&mount.f_mntfromname).starts_with("/dev/disk") && path.parent() == Some(Path::new("/Volumes")) && !found.contains(&path) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// Bytes in the top-level items of `folder` not modified for `days` days.
+fn old_items_size(folder: &Path, days: u64) -> i64 {
+    let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 86_400);
+    std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        .filter(|entry| entry.metadata().and_then(|metadata| metadata.modified()).map_or(false, |modified| modified < cutoff))
+        .map(|entry| maclean_core::file_sizer::measure(&entry.path()).bytes.max(0))
+        .sum()
+}
+
+fn overview_size(path: &Path, kind: OverviewSize) -> i64 {
+    match kind {
+        OverviewSize::Folder => maclean_core::file_sizer::measure(path).bytes,
+        OverviewSize::HomeWithoutLibrary => std::fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_name() != "Library")
+            .map(|entry| maclean_core::file_sizer::measure(&entry.path()).bytes.max(0))
+            .sum(),
+        OverviewSize::OldDownloads => old_items_size(path, 90),
+        OverviewSize::Volume => crate::status::disk(&path.to_string_lossy()).map_or(0, |disk| disk.used_bytes as i64),
+    }
+}
+
+/// `mo analyze --json` with no path: Mole's overview of where space goes
+/// (Home, the two Libraries, Applications, mounted volumes), then the
+/// insight rows Mole adds for places that quietly grow. Rows are measured in
+/// parallel; empty ones are left out, as Mole does.
+fn mole_overview_json(home: &Path) -> serde_json::Value {
+    let library = home.join("Library");
+    let rows = overview_rows(home);
+    let mut entries: Vec<(String, PathBuf, i64, bool, bool)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = rows
+            .iter()
+            .map(|(name, path, kind, insight)| {
+                scope.spawn(move || {
+                    let readable = std::fs::read_dir(path).is_ok();
+                    (name.clone(), path.clone(), overview_size(path, *kind), readable, *insight)
+                })
+            })
+            .collect();
+        handles.into_iter().filter_map(|handle| handle.join().ok()).collect()
+    });
+    entries.retain(|(_, _, size, readable, _)| *size > 0 || !*readable);
+    entries.sort_by(|left, right| right.2.cmp(&left.2));
+    // A row inside another measured row is already counted there; Home's
+    // figure leaves out ~/Library, so rows under it count with User Library.
+    let total: i64 = entries
+        .iter()
+        .filter(|(_, path, _, _, _)| {
+            !entries.iter().any(|(_, parent, size, _, _)| {
+                *size > 0 && parent != path && path.starts_with(parent) && !(parent.as_path() == home && path.starts_with(&library))
+            })
+        })
+        .map(|(_, _, size, _, _)| (*size).max(0))
+        .sum();
+    let partial = entries.iter().any(|(_, _, _, readable, _)| !readable);
+    serde_json::json!({
+        "scan_status": if partial { "partial" } else { "complete" },
+        "path": "/",
+        "overview": true,
+        "entries": entries.iter().map(|(name, path, size, readable, insight)| {
+            let mut entry = serde_json::json!({
+                "scan_status": if *readable { "complete" } else { "unavailable" },
+                "name": name,
+                "path": path.to_string_lossy(),
+                "size": size,
+                "is_dir": true,
+            });
+            if *insight {
+                entry["insight"] = serde_json::json!(true);
+            }
+            entry
+        }).collect::<Vec<_>>(),
+        "total_size": total,
+    })
+}
+
+#[cfg(test)]
+mod overview_tests {
+    use super::*;
+
+    /// Only the insights that exist are listed, flagged as insights, and Old
+    /// Downloads counts only what is 90 days old.
+    #[test]
+    fn insight_rows_and_old_downloads() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        std::fs::create_dir_all(home.join("Downloads")).unwrap();
+        std::fs::create_dir_all(home.join(".gradle/caches")).unwrap();
+        std::fs::write(home.join("Downloads/new.zip"), vec![0u8; 50_000]).unwrap();
+        let old = home.join("Downloads/old.zip");
+        std::fs::write(&old, vec![0u8; 80_000]).unwrap();
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(200 * 86_400);
+        std::fs::File::options().write(true).open(&old).unwrap().set_modified(long_ago).unwrap();
+
+        let rows = overview_rows(home);
+        let insight = |name: &str| rows.iter().find(|row| row.0 == name).map(|row| row.3);
+        assert_eq!(insight("Home"), Some(false));
+        assert_eq!(insight("Gradle Cache"), Some(true));
+        assert_eq!(insight("Old Downloads (90d+)"), Some(true));
+        assert_eq!(insight("iOS Backups"), None);
+
+        let size = old_items_size(&home.join("Downloads"), 90);
+        assert!(size >= 80_000 && size < 130_000, "{}", size);
+    }
 }

@@ -71,6 +71,31 @@ func runArtifacts(_ artifacts: [Artifact], args: ParsedArgs, home: URL) throws -
     )
 }
 
+func runDuplicateArtifacts(_ artifacts: [Artifact], groups: [DuplicateGroup], args: ParsedArgs, home: URL) throws -> ArtifactRun {
+    let apply = args.flags.contains("--apply")
+    let includeCaution = args.flags.contains("--include-caution")
+    if apply, !args.flags.contains("--yes") {
+        throw CLIError("--apply requires --yes. Run without --apply for a dry run.", code: 2)
+    }
+    var result = ArtifactCleanResult()
+    let cleaner = ArtifactCleaner(home: home)
+    for artifact in artifacts {
+        guard let group = groups.first(where: { $0.paths.contains(artifact.path) }),
+              let keeper = group.paths.first,
+              DuplicateScanner.isSafeToRemove(artifact.path, keeping: keeper, in: group) else {
+            result.failed.append(CleanFailure(path: artifact.path, reason: "the file or its remaining duplicate changed or is missing; scan again"))
+            continue
+        }
+        let one = cleaner.clean([artifact], apply: apply, permanent: args.flags.contains("--permanent"), includeCaution: includeCaution)
+        result.planned += one.planned
+        result.movedToTrash += one.movedToTrash
+        result.deleted += one.deleted
+        result.skipped += one.skipped
+        result.failed += one.failed
+    }
+    return ArtifactRun(apply: apply, includeCaution: includeCaution, result: result)
+}
+
 func artifactPayload(
     title: String,
     artifacts: [Artifact],
@@ -554,7 +579,7 @@ func duplicatesCommand(_ args: ParsedArgs) throws -> Int32 {
         group: "Duplicate",
         autoselect: true
     )
-    let run = try runArtifacts(artifacts, args: args, home: home)
+    let run = try runDuplicateArtifacts(artifacts, groups: groups, args: args, home: home)
     print("")
     if run.apply {
         print("\(color("1", "Cleaned \(run.result.movedToTrash.count + run.result.deleted.count) duplicate files"))")
@@ -563,6 +588,7 @@ func duplicatesCommand(_ args: ParsedArgs) throws -> Int32 {
         print("\(color("1", "Dry run:")) \(run.result.planned.count) duplicate files, \(humanBytes(run.result.planned.reduce(0) { $0 + $1.bytes })). Nothing was changed.")
         print(color("2", "Re-run with --apply --yes to move all but the first copy of each group to the Trash."))
     }
+    for failure in run.result.failed { print("  \(failure.path) — \(failure.reason)") }
     return run.result.failed.isEmpty ? 0 : 1
 }
 

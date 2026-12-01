@@ -136,6 +136,26 @@ enum Format {
         return formatter.string(fromByteCount: value)
     }
 
+    /// Memory as macOS shows it in About This Mac and Activity Monitor:
+    /// counted in 1024s, so 24 GB of RAM reads "24 GB", not "25.77 GB". Disk
+    /// and file sizes stay in 1000s, as Finder shows them (`bytes`).
+    static func memory(_ value: Int64) -> String {
+        let key = "maclean.memoryFormatter"
+        let storage = Thread.current.threadDictionary
+        if let formatter = storage[key] as? ByteCountFormatter {
+            return formatter.string(fromByteCount: value)
+        }
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .memory
+        formatter.allowsNonnumericFormatting = false
+        storage[key] = formatter
+        return formatter.string(fromByteCount: value)
+    }
+
+    static func memory(_ value: UInt64) -> String {
+        memory(Int64(clamping: value))
+    }
+
     /// A size setting given in MB: "500 MB", "1 GB", "2.5 GB".
     static func megabytes(_ mb: Int) -> String {
         guard mb >= 1000 else { return "\(mb) MB" }
@@ -175,6 +195,9 @@ struct MacLeanApp: App {
             RootShell()
                 .frame(minWidth: 760, minHeight: 520)
         }
+        // A file or link opened from outside goes to the window there is
+        // (see the app delegate), not to a second one made for it.
+        .handlesExternalEvents(matching: [])
         .windowStyle(.hiddenTitleBar)
         .defaultSize(WindowFitter.preferredSize())
         .commands {
@@ -208,7 +231,7 @@ struct MacLeanApp: App {
                 Button("Up One Screen") { QuickOpen.shared.close(); Navigator.shared.pop() }
                     .keyboardShortcut(.upArrow, modifiers: .command)
                 Divider()
-                // ⌘1 to ⌘8, in the order of the sidebar.
+                // Number shortcuts follow the sidebar order.
                 ForEach(Array(AppSection.allCases.enumerated()), id: \.element) { index, section in
                     Button(section.title) { QuickOpen.shared.close(); Navigator.shared.go(section) }
                         .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
@@ -231,6 +254,9 @@ final class MacLeanAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        RemovalPreference.initialize()
+        // The first Smart Scan screen then finds the rules already read.
+        EngineRules.warm()
         MainActor.assumeIsolated {
             let settings = MenuBarSettings.shared
             settings.applyActivationPolicy()
@@ -274,7 +300,7 @@ final class MacLeanAppDelegate: NSObject, NSApplicationDelegate {
             guard store.fullDiskAccessGranted != true else { return }
             let alert = NSAlert()
             alert.messageText = "MacLean needs Full Disk Access"
-            alert.informativeText = "Without it, scans skip Mail, Safari, Messages and other apps' data. You grant it once in System Settings; updates keep it."
+            alert.informativeText = "Without it, scans skip Mail, Safari, Messages and other apps' data."
             alert.addButton(withTitle: "Open Full Disk Access")
             alert.addButton(withTitle: "Not Now")
             alert.showsSuppressionButton = true

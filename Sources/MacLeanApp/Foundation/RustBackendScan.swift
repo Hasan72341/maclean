@@ -77,8 +77,18 @@ extension RustBackend {
 
             init(from decoder: Decoder) throws {
                 let value = try decoder.singleValueContainer()
-                if let count = try? value.decode(Int.self) { self = .count(count) } else { self = .list(try value.decode([JunkItem].self)) }
+                if let count = try? value.decode(Int.self) {
+                    self = .count(count)
+                } else {
+                    // An item in a shape this app does not know is left out;
+                    // the rest of the report stands.
+                    self = .list(try value.decode([Readable].self).compactMap(\.item))
+                }
             }
+        }
+        struct Readable: Decodable {
+            let item: JunkItem?
+            init(from decoder: Decoder) throws { item = try? JunkItem(from: decoder) }
         }
         guard let wire = try? makeDecoder().decode(Wire.self, from: data) else { return nil }
         let id = wire.ruleID ?? ""
@@ -102,6 +112,9 @@ extension RustBackend {
             case "symbolicLink": reason = .symbolicLink
             case "empty": reason = .empty
             case "belowMinimum": reason = .belowMinimum(wire.minimum ?? 0)
+            case "timeLimit": reason = .timeLimit
+            case "unreadable": reason = .unreadable
+            case "tooRecent": reason = .tooRecent
             default: return nil
             }
             return .event(.entrySkipped(ruleID: id, path: wire.path ?? "", reason: reason))

@@ -88,6 +88,7 @@ enum SettingsModule {
 // MARK: - Root
 
 struct SettingsHomeScreen: View {
+    @ObservedObject private var rules = RuleLab.shared
     @ObservedObject private var store = SettingsStore.shared
     @ObservedObject private var log = ActivityLog.shared
     // For the sampling interval, announced when it is changed.
@@ -114,7 +115,7 @@ struct SettingsHomeScreen: View {
 
             SectionHeader(title: "General")
             VStack(spacing: 8) {
-                NavRow(icon: "paintbrush", title: "General", subtitle: "Appearance and default removal mode", value: "\(store.appearance.title) · \(store.permanentDelete ? "Permanent" : "Trash")", route: .settings(.general))
+                NavRow(icon: "paintbrush", title: "General", subtitle: "Appearance and default removal mode", value: "\(store.appearance.title) · \(store.permanentDelete ? "Delete" : "Trash")", route: .settings(.general))
                 NavRow(icon: "waveform.path.ecg", title: "Monitoring", subtitle: "Sampling interval, pause and resume", value: store.monitorPaused ? "Paused" : SettingsMonitoringScreen.label(shape.intervalSeconds), route: .settings(.monitoring))
                 NavRow(icon: "menubar.rectangle", title: "Menu Bar & Background", subtitle: "Run in background, Dock icon, open at login, panel", value: MenuBarSettings.shared.showInDock ? (MenuBarSettings.shared.runInBackground ? "Background" : "Window only") : "Menu bar app", route: .settings(.menuBar))
                 NavRow(icon: "keyboard", title: "Keyboard Shortcuts", subtitle: "Navigation keys and section jumps", route: .settings(.shortcuts))
@@ -131,7 +132,7 @@ struct SettingsHomeScreen: View {
                 NavRow(icon: "gearshape.2", title: "Engine", subtitle: "CLI, rules, YARA, threat corpus", value: store.engineInfo.cliVersion.isEmpty ? nil : store.engineInfo.cliVersion, route: .settings(.engine))
                 NavRow(icon: "list.bullet.rectangle", title: "Cleanup Rules", subtitle: "Every rule the cleaner applies", value: Format.count(EngineRules.all.count), route: .settings(.rules))
                 NavRow(icon: "shield.checkered", title: "YARA Rules", subtitle: "Bundled signature-base rule files", value: Format.count(store.engineInfo.yaraRuleFiles.count), route: .settings(.yaraRules))
-                NavRow(icon: "terminal", title: "Command-Line Tool", subtitle: "Link maclean into /usr/local/bin", value: store.cliLink.exists ? "Installed" : "Not linked", route: .settings(.cliInstall))
+                NavRow(icon: "terminal", title: "Command-Line Tool", subtitle: "Link maclean (and the mc alias) into /usr/local/bin", value: store.cliLink.exists ? "Installed" : "Not linked", route: .settings(.cliInstall))
             }
 
             SectionHeader(title: "Data")

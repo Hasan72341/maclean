@@ -8,14 +8,17 @@ struct SpaceLensHomeScreen: View {
     @ObservedObject private var store = LensStore.shared
     @EnvironmentObject private var nav: Navigator
 
-    struct Place: Identifiable {
+    @State private var places: [Place] = []
+    @State private var disk: (total: Int64, available: Int64, physicalUsed: Int64)?
+
+    struct Place: Identifiable, Sendable {
         let title: String
         let path: String
         let icon: String
         var id: String { path }
     }
 
-    private var places: [Place] {
+    nonisolated private static func availablePlaces() -> [Place] {
         let home = SpacePaths.home
         var list = [
             Place(title: "Macintosh HD", path: "/", icon: "internaldrive"),
@@ -40,7 +43,6 @@ struct SpaceLensHomeScreen: View {
 
     var body: some View {
         let _ = store.revision
-        let disk = SpaceLensHomeScreen.volume("/")
         ScreenScaffold("Space Lens", subtitle: "Map every folder by size, drill in, and remove what you don't need") {
             Button("Choose Folder…") {
                 if let path = SpaceStore.shared.chooseFolders(multiple: false).first { nav.push(.space(.lens(path))) }
@@ -58,7 +60,7 @@ struct SpaceLensHomeScreen: View {
                                 KeyValueRow(key: "Found by last scan", value: Format.bytes(scanned.bytes))
                                 KeyValueRow(key: "Purgeable (counted as available)", value: Format.bytes(max(0, disk.physicalUsed - (disk.total - disk.available))))
                                 if scanned.bytes > disk.physicalUsed {
-                                    Text("Found more than the disk reports in use: APFS clones (copies that share blocks, e.g. VM images) are counted once per file, as du does.")
+                                    Text("More than the disk reports in use: files that share blocks are counted once each.")
                                         .font(Type.text(11)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                                 } else {
                                     KeyValueRow(key: "Outside scanned folders (snapshots, system)", value: Format.bytes(disk.physicalUsed - scanned.bytes))
@@ -122,11 +124,19 @@ struct SpaceLensHomeScreen: View {
                 }
             }
         }
+        .task {
+            let (availablePlaces, diskCapacity) = await engine(priority: .utility) {
+                (Self.availablePlaces(), Self.volume("/"))
+            }
+            guard !Task.isCancelled else { return }
+            places = availablePlaces
+            disk = diskCapacity
+        }
     }
 
     /// `available` matches Finder (purgeable space counts as free);
     /// `physicalUsed` is what is actually allocated on disk.
-    static func volume(_ path: String) -> (total: Int64, available: Int64, physicalUsed: Int64)? {
+    nonisolated static func volume(_ path: String) -> (total: Int64, available: Int64, physicalUsed: Int64)? {
         guard let values = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]),
               let total = values.volumeTotalCapacity else { return nil }
         let physicalFree = Int64(values.volumeAvailableCapacity ?? 0)
@@ -175,6 +185,7 @@ private struct LensPlaceTile: View {
 // MARK: - Lens explorer
 
 struct SpaceLensScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     @Environment(\.contentWidth) private var contentWidth
     private var lensChartHeight: CGFloat { min(440, max(280, contentWidth * 0.5)) }
     let path: String
@@ -328,8 +339,8 @@ struct SpaceLensScreen: View {
                 selectedCount: chosen.count,
                 totalCount: item.children.filter { !$0.isAggregate }.count,
                 selectedBytes: chosen.reduce(0) { $0 + $1.bytes },
-                actionTitle: "Move to Trash",
-                confirmMessage: "\(chosen.count) items (\(Format.bytes(chosen.reduce(0) { $0 + $1.bytes }))) move to the Trash. Protected folders are refused by the engine.",
+                actionTitle: settings.removal.actionTitle,
+                confirmMessage: "\(chosen.count) items (\(Format.bytes(chosen.reduce(0) { $0 + $1.bytes }))) \(settings.removal.verbPlural).",
                 busy: busy,
                 onSelectAll: { selection = Set(rows.filter { !$0.isAggregate && SpaceSafety.canRemove($0.path) }.map(\.path)); anchorPath = nil },
                 onSelectNone: { selection = []; anchorPath = nil },
@@ -396,7 +407,7 @@ struct SpaceLensScreen: View {
     private func remove(_ items: [LensItem]) {
         busy = true
         Task {
-            let summary = await store.remove(items, title: "Space Lens: moved to Trash")
+            let summary = await store.remove(items, title: "Space Lens: \(RemovalPreference.wording.doneShort)")
             failures = summary.failures
             selection.subtract(items.map(\.path))
             busy = false
@@ -656,7 +667,7 @@ struct LensScanProgress: View {
             Card("Throughput", trailing: "files per second") {
                 LiveChart(series: [.init(values: session.rateHistory, color: Theme.accent, label: "files/s")], capacity: 120, height: 120)
             }
-            Text(session.root == "/" ? (session.elevated ? "Scanning as administrator, so system folders are measured too. Folders macOS privacy-protects (Mail, Messages…) still need Full Disk Access; system volumes are counted once." : "Scanning the whole disk reads every folder you can access. Grant Full Disk Access for complete results; system volumes are counted once (APFS firmlinks are not double-counted).") : "Every folder is read once; afterwards drilling into any sub-folder is instant.")
+            Text(session.root == "/" ? (session.elevated ? "System folders are measured too. Mail, Messages and other protected folders still need Full Disk Access." : "Grant Full Disk Access for complete results.") : "Every folder is read once; opening a sub-folder afterwards is instant.")
                 .font(Type.text(11)).foregroundStyle(Theme.muted)
         }
     }
@@ -665,6 +676,7 @@ struct LensScanProgress: View {
 // MARK: - Largest files
 
 struct SpaceLensLargestScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     let path: String
     @ObservedObject private var store = LensStore.shared
     @EnvironmentObject private var nav: Navigator
@@ -691,7 +703,7 @@ struct SpaceLensLargestScreen: View {
             }
             SelectionBar(
                 selectedCount: chosen.count, totalCount: files.count, selectedBytes: chosen.reduce(0) { $0 + $1.bytes },
-                actionTitle: "Move to Trash", busy: busy,
+                actionTitle: settings.removal.actionTitle, busy: busy,
                 onSelectAll: { selection = Set(files.filter { SpaceSafety.canRemove($0.path) }.map(\.path)) },
                 onSelectNone: { selection = [] },
                 action: {
@@ -772,6 +784,7 @@ struct SpaceLensTypesScreen: View {
 // MARK: - File detail
 
 struct SpaceFileDetailScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     let path: String
     @ObservedObject private var store = SpaceStore.shared
     @EnvironmentObject private var nav: Navigator
@@ -835,8 +848,8 @@ struct SpaceFileDetailScreen: View {
                             RiskBadge(text: "Protected: \(reason)", tint: Theme.danger)
                         } else {
                             ConfirmButton(
-                                title: "Move to Trash",
-                                message: "\(f.name) (\(Format.bytes(f.bytes))) will be moved to the Trash. You can restore it from the Trash until it is emptied.",
+                                title: settings.removal.actionTitle,
+                                message: "\(f.name) (\(Format.bytes(f.bytes))) will be \(settings.removal.done). \(settings.permanentDelete ? "It cannot be recovered." : "You can restore it from the Trash until it is emptied.")",
                                 kind: .destructive
                             ) { trash(f) }
                         }
@@ -866,7 +879,7 @@ struct SpaceFileDetailScreen: View {
 
     private func trash(_ f: SpaceFile) {
         Task {
-            let summary = await store.trash([f], title: "Moved \(f.name) to Trash")
+            let summary = await store.trash([f], title: "\(f.name) \(RemovalPreference.wording.doneShort)")
             failures = summary.failures
             if summary.failures.isEmpty { nav.pop() }
         }
@@ -879,6 +892,7 @@ struct SpaceFileDetailScreen: View {
 /// The entries folded into a folder's "smaller items", measured on demand so
 /// they can be reviewed and removed one by one.
 struct SpaceLensSmallScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     let path: String
     @ObservedObject private var store = LensStore.shared
     @EnvironmentObject private var nav: Navigator
@@ -900,11 +914,11 @@ struct SpaceLensSmallScreen: View {
                 StatTile(label: "Total", value: Format.bytes(items.reduce(0) { $0 + $1.bytes }), tint: Theme.accent, icon: "internaldrive")
                 StatTile(label: "Largest", value: Format.bytes(items.first?.bytes ?? 0), detail: items.first?.name)
             }
-            Text("Space Lens keeps the biggest items of every folder in its map and groups the rest. They are listed and measured here so you can remove any of them.")
+            Text("The smaller items the map groups together.")
                 .font(Type.text(11)).foregroundStyle(Theme.muted)
             SelectionBar(
                 selectedCount: chosen.count, totalCount: items.count, selectedBytes: chosen.reduce(0) { $0 + $1.bytes },
-                actionTitle: "Move to Trash", busy: busy,
+                actionTitle: settings.removal.actionTitle, busy: busy,
                 onSelectAll: { selection = Set(items.filter { SpaceSafety.canRemove($0.path) }.map(\.path)) },
                 onSelectNone: { selection = [] },
                 action: {

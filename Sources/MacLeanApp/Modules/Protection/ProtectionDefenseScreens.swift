@@ -213,7 +213,7 @@ struct ProtectionRealtimeScreen: View {
             Card("Controls") {
                 HStack(spacing: 10) {
                     if !monitor.agentInstalled {
-                        ConfirmButton(title: "Install Agent", message: "Write a LaunchAgent to ~/Library/LaunchAgents and start it with launchctl? No administrator rights are needed.", disabled: installing) {
+                        ConfirmButton(title: "Install Agent", message: "Installs a background agent for your account. No administrator password is needed.", disabled: installing) {
                             installing = true
                             Task { await monitor.installAgent(); installing = false; await store.refreshRealtime() }
                         }

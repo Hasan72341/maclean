@@ -76,6 +76,10 @@ struct AppsStateGate<Content: View>: View {
     var emptyIcon: String = "checkmark.circle"
     var emptyTitle: String = "Nothing found"
     var emptyMessage: String? = nil
+    var errorDetails: String? = nil
+    var errorSolution: String? = nil
+    var errorSolutionTitle: String? = nil
+    var errorSolutionAction: (() -> Void)? = nil
     let retry: () -> Void
     @ViewBuilder var content: () -> Content
 
@@ -86,7 +90,14 @@ struct AppsStateGate<Content: View>: View {
         case .loading(let text) where isEmpty:
             LoadingPanel(text: text)
         case .failed(let message) where isEmpty:
-            ErrorPanel(message: message, retry: retry)
+            ErrorPanel(
+                message: message,
+                solution: errorSolution,
+                details: errorDetails,
+                solutionTitle: errorSolutionTitle,
+                solutionAction: errorSolutionAction,
+                retry: retry
+            )
         default:
             if isEmpty {
                 EmptyPanel(icon: emptyIcon, title: emptyTitle, message: emptyMessage)
@@ -127,6 +138,7 @@ struct AppsCopyBox: View {
 
 /// Failed root-owned paths: run with the admin prompt, or copy the sudo commands.
 struct AppsAdminPanel: View {
+    @ObservedObject private var settings = SettingsStore.shared
     let paths: [String]
     var outcomeKey: String? = nil
     @ObservedObject private var store = AppsStore.shared
@@ -136,7 +148,7 @@ struct AppsAdminPanel: View {
         let eligible = paths.filter(AppsAdmin.isEligible)
         if !eligible.isEmpty {
             Card("Needs administrator rights", trailing: "\(eligible.count) item\(eligible.count == 1 ? "" : "s")") {
-                Text("These items are owned by root. MacLean can move them to your Trash after one macOS administrator prompt (asked once per session), or you can run the commands yourself in Terminal.")
+                Text("Owned by root, so removing them takes your administrator password.")
                     .font(Type.text(12)).foregroundStyle(Theme.muted)
                 ForEach(eligible, id: \.self) { path in
                     HStack {
@@ -148,8 +160,8 @@ struct AppsAdminPanel: View {
                 }
                 HStack {
                     ConfirmButton(
-                        title: "Move to Trash as Administrator",
-                        message: "macOS asks for your password once per session. \(eligible.count) root-owned item(s) will be moved to your Trash.",
+                        title: settings.removal.adminActionTitle,
+                        message: "\(eligible.count) root-owned item(s) will be \(settings.removal.done).",
                         kind: .destructive,
                         disabled: busy
                     ) {
@@ -161,7 +173,7 @@ struct AppsAdminPanel: View {
                     }
                     if busy { ProgressView().controlSize(.small) }
                 }
-                AppsCopyBox(title: "Terminal commands", text: AppsAdmin.sudoText(for: eligible))
+                AppsCopyBox(title: "Terminal commands", text: AppsAdmin.sudoText(for: eligible, permanent: settings.permanentDelete))
                 if let output = store.lastAdminOutput {
                     AppsCopyBox(title: "Last administrator output", text: output)
                 }

@@ -3,10 +3,16 @@ import Foundation
 
 public enum Location: Sendable {
     case home(String)
+    /// Several places under the home folder; a name ending in `*` matches
+    /// every entry of its folder that starts with it.
+    case homeEach([String])
     case absolute(String)
     case volumeTrashes
     case containerCaches
     case containerSubpath(String)
+    /// A developer tool's own cleanup, by the engine's name for it. The
+    /// engine runs the tool; this scanner has no folder to read for it.
+    case tool(String)
 }
 
 public enum RuleMode: Sendable {
@@ -82,6 +88,15 @@ public struct RuleRoots: Sendable {
         switch rule.location {
         case .home(let relative):
             return [home.appendingPathComponent(relative)]
+        case .homeEach(let relatives):
+            return relatives.flatMap { relative -> [URL] in
+                guard relative.hasSuffix("*") else { return [home.appendingPathComponent(relative)] }
+                let pattern = home.appendingPathComponent(String(relative.dropLast()))
+                let folder = pattern.deletingLastPathComponent()
+                let start = pattern.lastPathComponent
+                let names = (try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []
+                return names.filter { $0.hasPrefix(start) }.sorted().map { folder.appendingPathComponent($0) }
+            }
         case .absolute(let path):
             guard includeSystemPaths else { return [] }
             return [URL(fileURLWithPath: (path as NSString).expandingTildeInPath)]
@@ -105,6 +120,8 @@ public struct RuleRoots: Sendable {
             return containerRoots(fileManager: fileManager).map {
                 $0.appendingPathComponent(relative)
             }
+        case .tool:
+            return []
         }
     }
 

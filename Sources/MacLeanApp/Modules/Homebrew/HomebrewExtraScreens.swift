@@ -6,18 +6,19 @@ struct HomebrewAppUpdatesScreen: View {
     @EnvironmentObject private var nav: Navigator
 
     var body: some View {
-        ScreenScaffold("App Updates", subtitle: "Third-party apps with updates from Sparkle, the App Store or Homebrew") {
-            RefreshLine(state: store.state) { store.load(force: true) }
+        ScreenScaffold("App Updates", subtitle: "From Sparkle, the App Store or Homebrew") {
+            RefreshLine(state: store.state, showsError: false) { store.load(force: true) }
         } content: {
-            if let error = store.lastError {
-                ErrorPanel(message: error) { store.load(force: true) }
-            }
             AppsStateGate(
                 state: store.state,
                 isEmpty: store.updates.isEmpty,
                 emptyIcon: "arrow.down.circle",
                 emptyTitle: "No third-party updates",
                 emptyMessage: "Checked Sparkle feeds, App Store lookups and Homebrew casks.",
+                errorDetails: store.lastErrorDetails,
+                errorSolution: store.lastIssue?.solution,
+                errorSolutionTitle: HomebrewIssueActionRunner.title(store.lastIssue),
+                errorSolutionAction: { HomebrewIssueActionRunner.run(store.lastIssue, store: HomebrewStore.shared, nav: nav) },
                 retry: { store.load(force: true) }
             ) {
                 LazyVStack(spacing: 2) {
@@ -57,6 +58,9 @@ private struct HomebrewAppUpdateRow: View {
                     Text("\(update.currentVersion ?? "—") → \(update.latestVersion ?? "newer")")
                         .font(Type.mono(10))
                         .foregroundStyle(Theme.warning)
+                    if let bytes = update.bytes {
+                        Text(Format.bytes(bytes)).font(Type.mono(9)).foregroundStyle(Theme.muted)
+                    }
                 }
             }
             Spacer()

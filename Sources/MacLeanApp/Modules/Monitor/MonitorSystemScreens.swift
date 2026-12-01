@@ -127,7 +127,7 @@ struct MonitorThermalScreen: View {
     var body: some View {
         let facts = shape.facts
         let booted = Format.date(boot)
-        ScreenScaffold("Thermal & Uptime", subtitle: "ProcessInfo thermal state, pmset thermal report and uptime") {
+        ScreenScaffold("Thermal & Uptime", subtitle: "Temperatures, fans and power") {
             TileGrid {
                 LiveStatTile(
                     label: "Thermal state", icon: "thermometer.medium", tint: MonitorFmt.thermalTint(facts.thermal),
@@ -143,6 +143,7 @@ struct MonitorThermalScreen: View {
                     )
                 }
             }
+            MonitorReadingsCards(store: store)
             Card("Thermal state history", trailing: "0 nominal · 1 fair · 2 serious · 3 critical") {
                 LiveChartView(
                     spec: LiveChartSpec(
@@ -186,7 +187,53 @@ struct MonitorThermalScreen: View {
             }
             NavRow(icon: "flame", title: "What is heating the Mac?", subtitle: "Top CPU processes", route: .monitor(.topCPU))
         }
-        .task { await store.loadThermalReport() }
+        .task {
+            await store.loadThermalReport()
+            await store.loadReadings()
+        }
+    }
+}
+
+/// Temperatures, power and every sensor, from the engine's `status`.
+private struct MonitorReadingsCards: View {
+    @ObservedObject var store: MonitorStore
+
+    private static func celsius(_ value: Double) -> String {
+        value > 0 ? String(format: "%.0f °C", value) : "not reported"
+    }
+
+    var body: some View {
+        Card("Temperatures & power", trailing: "SMC and HID sensors") {
+            VStack(alignment: .leading, spacing: 2) {
+                RefreshLine(state: store.readingsState) { Task { await store.loadReadings(force: true) } }
+                if let readings = store.readings {
+                    let thermal = readings.thermal
+                    KeyValueRow(key: "CPU", value: Self.celsius(thermal.cpuCelsius))
+                    KeyValueRow(key: "GPU", value: Self.celsius(thermal.gpuCelsius))
+                    KeyValueRow(key: "Battery", value: Self.celsius(thermal.batteryCelsius))
+                    KeyValueRow(key: "Power draw", value: thermal.systemWatts > 0 ? String(format: "%.1f W", thermal.systemWatts) : "not reported")
+                    if thermal.adapterWatts > 0 {
+                        KeyValueRow(key: "Power adapter", value: String(format: "%.0f W", thermal.adapterWatts))
+                    }
+                    if thermal.batteryWatts > 0.5 {
+                        KeyValueRow(key: "Battery giving", value: String(format: "%.1f W", thermal.batteryWatts))
+                    }
+                    KeyValueRow(
+                        key: thermal.fanRpm.count == 1 ? "Fan" : "Fans",
+                        value: thermal.fanRpm.isEmpty ? "none (fanless)" : thermal.fanRpm.map { String(format: "%.0f rpm", $0) }.joined(separator: " · ")
+                    )
+                }
+            }
+        }
+        if let sensors = store.readings?.sensors, !sensors.isEmpty {
+            Card("Sensors", trailing: "\(sensors.count) temperature sensors") {
+                VStack(spacing: 2) {
+                    ForEach(sensors, id: \.name) { sensor in
+                        KeyValueRow(key: sensor.name, value: String(format: "%.1f °C", sensor.celsius), mono: true)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -199,7 +246,7 @@ struct MonitorAssertionsScreen: View {
     var body: some View {
         let report = store.assertions
         let active = report.systemWide.filter { $0.value > 0 }
-        ScreenScaffold("Sleep Blockers", subtitle: "Power assertions from pmset -g assertions", actions: {
+        ScreenScaffold("Sleep Blockers", subtitle: "What is keeping this Mac awake", actions: {
             RefreshLine(state: store.assertionsState) { Task { await store.loadAssertions(force: true) } }
         }) {
             TileGrid {
@@ -249,15 +296,30 @@ struct MonitorAssertionsScreen: View {
 struct MonitorSystemInfoScreen: View {
     @ObservedObject private var store = MonitorStore.shared
 
+    /// "10 cores · integrated": Apple silicon and Intel graphics are part of
+    /// the chip, anything else is a separate card.
+    static func gpuKind(_ gpu: HardwareReadings.GPU) -> String {
+        let parts = [
+            gpu.cores > 0 ? "\(gpu.cores) cores" : nil,
+            gpu.integrated ? "integrated" : (gpu.memory == "dedicated" ? "dedicated" : nil),
+        ].compactMap { $0 }
+        return parts.isEmpty ? "—" : parts.joined(separator: " · ")
+    }
+
     var body: some View {
-        ScreenScaffold("System Info", subtitle: "sysctl and system_profiler", actions: {
-            RefreshLine(state: store.systemInfoState) { Task { await store.loadSystemInfo(force: true) } }
+        ScreenScaffold("System Info", subtitle: "Hardware and macOS details", actions: {
+            RefreshLine(state: store.systemInfoState) {
+                Task {
+                    await store.loadSystemInfo(force: true)
+                    await store.loadReadings(force: true)
+                }
+            }
         }) {
             if let info = store.systemInfo {
                 TileGrid {
                     StatTile(label: "Model", value: info.marketingName ?? info.model, detail: info.model, icon: "desktopcomputer")
                     StatTile(label: "Chip", value: info.chip, detail: info.architecture, icon: "cpu")
-                    StatTile(label: "Memory", value: Format.bytes(info.memory), icon: "memorychip")
+                    StatTile(label: "Memory", value: Format.memory(info.memory), icon: "memorychip")
                     StatTile(label: "Cores", value: "\(info.physicalCores)", detail: "\(info.logicalCores) logical", icon: "square.grid.3x3")
                     StatTile(label: "macOS", value: info.osVersion, icon: "apple.logo")
                     LiveStatTile(
@@ -279,7 +341,7 @@ struct MonitorSystemInfoScreen: View {
                         KeyValueRow(key: "Logical cores", value: "\(info.logicalCores)")
                         if let p = info.performanceCores { KeyValueRow(key: "Performance cores", value: "\(p)") }
                         if let e = info.efficiencyCores { KeyValueRow(key: "Efficiency cores", value: "\(e)") }
-                        KeyValueRow(key: "Memory", value: "\(Format.bytes(info.memory)) (\(CountFormat.string(info.memory)) B)")
+                        KeyValueRow(key: "Memory", value: "\(Format.memory(info.memory)) (\(CountFormat.string(info.memory)) B)")
                         KeyValueRow(key: "Page size", value: "\(Format.count(info.pageSize)) bytes")
                         KeyValueRow(key: "Firmware", value: info.firmware ?? "—", mono: true)
                     }
@@ -295,11 +357,55 @@ struct MonitorSystemInfoScreen: View {
                         KeyValueRow(key: "User", value: NSUserName())
                     }
                 }
+                if let readings = store.readings {
+                    if !readings.gpus.isEmpty {
+                        Card("Graphics") {
+                            VStack(spacing: 2) {
+                                ForEach(readings.gpus, id: \.name) { gpu in
+                                    KeyValueRow(key: gpu.name, value: Self.gpuKind(gpu))
+                                    switch gpu.memory {
+                                    case "unified":
+                                        KeyValueRow(key: "Memory", value: "Unified · \(Format.memory(gpu.memoryTotalBytes)), shared with the CPU")
+                                    case "shared":
+                                        KeyValueRow(key: "Memory", value: "Shared with the CPU · \(Format.memory(gpu.memoryTotalBytes)) RAM")
+                                    case "dedicated" where gpu.memoryTotalBytes > 0:
+                                        KeyValueRow(key: "Memory", value: "\(Format.memory(gpu.memoryTotalBytes)) VRAM")
+                                    default:
+                                        EmptyView()
+                                    }
+                                    KeyValueRow(key: "Utilization", value: "\(Int(gpu.usagePercent.rounded()))%")
+                                    KeyValueRow(key: "Memory in use", value: gpu.memoryAllocatedBytes > 0
+                                        ? "\(Format.memory(gpu.memoryUsedBytes)) · \(Format.memory(gpu.memoryAllocatedBytes)) set aside"
+                                        : Format.memory(gpu.memoryUsedBytes))
+                                }
+                                if readings.thermal.gpuCelsius > 0 {
+                                    KeyValueRow(key: "Temperature", value: String(format: "%.0f °C", readings.thermal.gpuCelsius))
+                                }
+                            }
+                        }
+                    }
+                    Card("Bluetooth", trailing: readings.bluetooth.isEmpty ? nil : "\(readings.bluetooth.filter(\.connected).count) of \(readings.bluetooth.count) connected") {
+                        VStack(spacing: 2) {
+                            if readings.bluetooth.isEmpty {
+                                Text("No paired devices.").font(Type.text(12)).foregroundStyle(Theme.muted)
+                            }
+                            ForEach(readings.bluetooth, id: \.name) { device in
+                                KeyValueRow(
+                                    key: device.kind.isEmpty ? device.name : "\(device.name) · \(device.kind)",
+                                    value: device.connected ? (device.battery.isEmpty ? "connected" : "connected · \(device.battery)") : "not connected"
+                                )
+                            }
+                        }
+                    }
+                    Card("Network proxy") {
+                        KeyValueRow(key: "Proxy", value: readings.proxy.enabled ? "\(readings.proxy.kind) \(readings.proxy.host)" : "none")
+                    }
+                }
                 HStack(spacing: 10) {
                     Button("Copy summary") {
                         let text = """
                         \(info.marketingName ?? info.model) (\(info.model))
-                        \(info.chip) · \(info.physicalCores) cores · \(Format.bytes(info.memory))
+                        \(info.chip) · \(info.physicalCores) cores · \(Format.memory(info.memory))
                         \(info.osVersion) · \(info.kernel ?? "")
                         """
                         NSPasteboard.general.clearContents()
@@ -319,10 +425,13 @@ struct MonitorSystemInfoScreen: View {
             } else if case .failed(let message) = store.systemInfoState {
                 ErrorPanel(message: message) { Task { await store.loadSystemInfo(force: true) } }
             } else {
-                LoadingPanel(text: "Reading hardware and software profile…", detail: "system_profiler can take a few seconds")
+                LoadingPanel(text: "Reading hardware and software profile…", detail: "Takes a few seconds")
             }
         }
-        .task { await store.loadSystemInfo() }
+        .task {
+            await store.loadSystemInfo()
+            await store.loadReadings()
+        }
     }
 }
 
@@ -415,7 +524,7 @@ struct MonitorSamplingScreen: View {
                                 .buttonStyle(EditorialButtonStyle(kind: interval == value ? .primary : .secondary))
                         }
                     }
-                    Text("Faster sampling makes graphs smoother but costs a little CPU. Processes are re-read every third sample with ps.")
+                    Text("Faster sampling costs more CPU.")
                         .font(Type.text(11)).foregroundStyle(Theme.muted)
                 }
             }
@@ -432,7 +541,7 @@ struct MonitorSamplingScreen: View {
             Card("Session peaks") {
                 VStack(spacing: 2) {
                     LiveKeyValueRow(key: "CPU") { MonitorFmt.cpu1($0.store.peakCPU) }
-                    LiveKeyValueRow(key: "Memory used") { Format.bytes($0.store.peakMemory) }
+                    LiveKeyValueRow(key: "Memory used") { Format.memory($0.store.peakMemory) }
                     LiveKeyValueRow(key: "Download") { Format.rate($0.store.peakRx) }
                     LiveKeyValueRow(key: "Upload") { Format.rate($0.store.peakTx) }
                 }

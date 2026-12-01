@@ -90,7 +90,7 @@ struct SpaceOverviewScreen: View {
                             }
                         }
                     } else if store.breakdownState.isLoading {
-                        LoadingPanel(text: "Measuring home folders", detail: "Each folder is sized in parallel")
+                        LoadingPanel(text: "Measuring home folders")
                     }
                 }
             }
@@ -100,29 +100,29 @@ struct SpaceOverviewScreen: View {
                 NavRow(icon: "circle.hexagongrid", title: "Space Lens", subtitle: "Browse folders by size", value: Format.bytes(measuredTotal), route: .space(.lensHome))
                 NavRow(icon: "doc.badge.clock", title: "Large & Old Files", subtitle: "Files over \(Format.megabytes(store.largeMinMB))",
                        value: store.largeState.loadedAt == nil ? nil : bytesOf(store.filteredLarge), route: .space(.largeOldFiles))
-                NavRow(icon: "square.on.square", title: "Duplicates", subtitle: "Identical files by content hash",
+                NavRow(icon: "square.on.square", title: "Duplicates", subtitle: "Identical files",
                        value: store.dupState.loadedAt == nil ? nil : Format.bytes(store.duplicates.reduce(0) { $0 + $1.wastedBytes }), route: .space(.duplicates))
                 NavRow(icon: "photo.stack", title: "Similar Images", subtitle: "Near-identical photos",
                        value: store.similarState.loadedAt == nil ? nil : "\(store.similar.count) groups", route: .space(.similarImages))
-                NavRow(icon: "chart.bar.doc.horizontal", title: "File Types", subtitle: "Video, audio, images, documents…",
+                NavRow(icon: "chart.bar.doc.horizontal", title: "File Types", subtitle: "Video, audio, images…",
                        value: store.typeReport.map { Format.bytes($0.totalBytes) }, route: .space(.fileTypes))
                 NavRow(icon: "arrow.down.circle", title: "Downloads", subtitle: "By type and age",
                        value: store.downloadsState.loadedAt == nil ? nil : bytesOf(store.downloads), route: .space(.downloads))
-                NavRow(icon: "archivebox", title: "Archives & Installers", subtitle: "zip, dmg, pkg, tar, rar, 7z",
+                NavRow(icon: "archivebox", title: "Archives & Installers", subtitle: "zip, dmg, pkg, tar…",
                        value: store.archivesState.loadedAt == nil ? nil : bytesOf(store.archives), route: .space(.archives))
                 NavRow(icon: "opticaldiscdrive", title: "Disk Images", subtitle: "Unused dmg / iso",
                        value: store.diskImagesState.loadedAt == nil ? nil : Format.bytes(store.diskImages.reduce(0) { $0 + $1.bytes }), route: .space(.diskImages))
-                NavRow(icon: "hammer", title: "Project Build Files", subtitle: "node_modules, target, .build, Pods…",
+                NavRow(icon: "hammer", title: "Project Build Files", subtitle: "node_modules, target…",
                        value: store.projectArtifactsState.loadedAt == nil ? nil : Format.bytes(store.projectArtifacts.reduce(0) { $0 + $1.bytes }), route: .space(.projectArtifacts))
-                NavRow(icon: "folder.badge.minus", title: "Empty Folders", subtitle: "Folders with nothing inside",
+                NavRow(icon: "folder.badge.minus", title: "Empty Folders", subtitle: "Nothing inside",
                        value: store.emptyState.loadedAt == nil ? nil : Format.count(store.emptyFolders.count), route: .space(.emptyFolders))
-                NavRow(icon: "icloud", title: "Cloud Storage", subtitle: "iCloud, Dropbox, Drive, OneDrive",
+                NavRow(icon: "icloud", title: "Cloud Storage", subtitle: "iCloud, Dropbox, Drive",
                        value: store.cloud.map { Format.bytes($0.locations.reduce(0) { $0 + $1.bytes }) }, route: .space(.cloud))
                 NavRow(icon: "paperclip", title: "Mail Attachments", subtitle: "Downloaded attachments",
                        value: store.mailState.loadedAt == nil ? nil : Format.bytes(store.mail.reduce(0) { $0 + $1.bytes }), route: .space(.mailAttachments))
                 NavRow(icon: "trash", title: "Trash", subtitle: "Review and empty",
                        value: trashValue, route: .space(.trash))
-                NavRow(icon: "externaldrive.connected.to.line.below", title: "Volumes", subtitle: "Mounted disks and capacity",
+                NavRow(icon: "externaldrive.connected.to.line.below", title: "Volumes", subtitle: "Mounted disks",
                        value: store.volumesState.loadedAt == nil ? nil : "\(store.volumes.count)", route: .space(.volumes))
                 NavRow(
                     icon: "waveform.path.ecg", title: "Disk Activity", subtitle: "Live read/write throughput",

@@ -5,6 +5,7 @@ import SwiftUI
 // MARK: - Saved application state
 
 struct PrivacySavedStateScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     @ObservedObject private var store = PrivacyStore.shared
     @EnvironmentObject private var nav: Navigator
     @State private var picked: Set<String> = []
@@ -21,7 +22,7 @@ struct PrivacySavedStateScreen: View {
         }
         let chosen = all.filter { picked.contains($0.path) }
         let total = all.reduce(0) { $0 + $1.bytes }
-        return ScreenScaffold("Saved App State", subtitle: "Snapshots macOS keeps to reopen windows, which can include document contents and text you typed.") {
+        return ScreenScaffold("Saved App State", subtitle: "Window snapshots macOS keeps, which can hold text you typed") {
             SearchField(text: $query, prompt: "Filter apps")
         } content: {
             RefreshLine(state: store.savedStateState) { Task { await store.loadSavedStates() } }
@@ -60,8 +61,8 @@ struct PrivacySavedStateScreen: View {
                     selectedCount: chosen.count,
                     totalCount: all.count,
                     selectedBytes: chosen.reduce(0) { $0 + $1.bytes },
-                    actionTitle: "Move to Trash",
-                    confirmMessage: "Selected apps will reopen without their previous windows. Folders are moved to the Trash.",
+                    actionTitle: settings.removal.actionTitle,
+                    confirmMessage: "Selected apps will reopen without their previous windows. Folders are \(settings.removal.done).",
                     busy: store.busy,
                     onSelectAll: { picked = Set(visible.map(\.path)) },
                     onSelectNone: { picked = [] },
@@ -78,6 +79,7 @@ struct PrivacySavedStateScreen: View {
 }
 
 struct PrivacySavedStateDetailScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     let path: String
     @ObservedObject private var store = PrivacyStore.shared
     @EnvironmentObject private var nav: Navigator
@@ -101,7 +103,7 @@ struct PrivacySavedStateDetailScreen: View {
                         BarRow(label: entry.element.name, value: Double(entry.element.bytes), total: peak, valueText: Format.bytes(entry.element.bytes), tint: Theme.info)
                     }
                 }
-                ConfirmButton(title: "Move to Trash", message: "\(item.appName ?? item.bundleID) will reopen without its previous windows.", disabled: store.busy) {
+                ConfirmButton(title: settings.removal.actionTitle, message: "\(item.appName ?? item.bundleID) will reopen without its previous windows. Its saved state is \(settings.removal.done).", disabled: store.busy) {
                     Task { await store.trashSavedStates([item]) }
                 }
             } else {
@@ -125,7 +127,7 @@ struct PrivacyQuarantineScreen: View {
     var body: some View {
         let report = store.quarantine
         let events = (report?.events ?? []).filter { query.isEmpty || $0.origin.localizedCaseInsensitiveContains(query) || $0.dataURL.localizedCaseInsensitiveContains(query) || $0.agent.localizedCaseInsensitiveContains(query) }
-        ScreenScaffold("Download History", subtitle: "macOS logs the origin of every downloaded file in LaunchServices' QuarantineEventsV2 database.") {
+        ScreenScaffold("Download History", subtitle: "macOS records where every download came from") {
             SearchField(text: $query, prompt: "Filter URLs")
         } content: {
             RefreshLine(state: store.quarantineState) { Task { await store.loadQuarantine() } }
@@ -157,7 +159,7 @@ struct PrivacyQuarantineScreen: View {
                         }
                     }
                 }
-                ConfirmButton(title: "Clear Download History", message: "Deletes all \(Format.count(report.count)) rows from LSQuarantineEvent with sqlite3. Downloaded files and their quarantine flags are not changed.", disabled: report.count == 0 || store.busy) {
+                ConfirmButton(title: "Clear Download History", message: "Deletes all \(Format.count(report.count)) records. The downloaded files are not changed.", disabled: report.count == 0 || store.busy) {
                     Task { await store.clearQuarantine() }
                 }
                 PrivacyQuarantineList(events: Array(events.prefix(150)), title: "Recent downloads")
@@ -224,7 +226,7 @@ struct PrivacyShellHistoryScreen: View {
         let missing = store.shellFiles.filter { !$0.exists }
         let chosen = files.filter { picked.contains($0.path) }
         let peak = Double(files.map(\.lines).max() ?? 1)
-        ScreenScaffold("Shell History", subtitle: "Commands typed in terminals and REPLs. These can contain tokens and passwords passed on the command line.") {
+        ScreenScaffold("Shell History", subtitle: "Commands you typed, which can hold tokens and passwords") {
             EmptyView()
         } content: {
             RefreshLine(state: store.shellState) { Task { await store.loadShell() } }
@@ -256,7 +258,7 @@ struct PrivacyShellHistoryScreen: View {
                         )
                     }
                 }
-                Text("Open shells keep history in memory and write it back on exit. Close terminal windows (or run `history -p` / `fc -p`) after clearing.")
+                Text("Open shells write their history back on exit: close terminal windows after clearing.")
                     .font(Type.text(11)).foregroundStyle(Theme.muted)
                 SelectionBar(
                     selectedCount: chosen.count,
@@ -317,7 +319,7 @@ struct PrivacyShellFileScreen: View {
                 LoadingPanel(text: "Analysing history…")
             }
             if let file, file.exists {
-                ConfirmButton(title: "Clear \(file.name)", message: "Truncates \(Format.abbreviated(file.path)) (\(Format.count(file.lines)) lines) to zero bytes. This cannot be undone.", disabled: store.busy) {
+                ConfirmButton(title: "Clear \(file.name)", message: "Empties \(Format.abbreviated(file.path)) (\(Format.count(file.lines)) lines). This cannot be undone.", disabled: store.busy) {
                     Task { await store.truncateHistory([file]) }
                 }
             }
@@ -337,7 +339,7 @@ struct PrivacyClipboardScreen: View {
     var body: some View {
         let total = store.pasteboardTypes.reduce(0) { $0 + $1.bytes }
         let peak = Double(store.pasteboardTypes.map(\.bytes).max() ?? 1)
-        ScreenScaffold("Clipboard", subtitle: "What is on the general pasteboard right now. Any app can read it.") {
+        ScreenScaffold("Clipboard", subtitle: "What is on the clipboard now. Any app can read it.") {
             ConfirmButton(title: "Clear Clipboard", message: "Empties the general pasteboard (\(store.pasteboardTypes.count) types, \(Format.bytes(Int64(total)))).", disabled: store.pasteboardTypes.isEmpty) {
                 store.clearPasteboard()
             }
@@ -390,7 +392,7 @@ struct PrivacyWifiScreen: View {
         let report = store.wifi
         let networks = (report?.networks ?? []).filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }
         let chosen = (report?.networks ?? []).filter { picked.contains($0) }
-        ScreenScaffold("Wi-Fi Networks", subtitle: "Networks this Mac rejoins automatically. Their names reveal places you have been.") {
+        ScreenScaffold("Wi-Fi Networks", subtitle: "Networks this Mac rejoins. Their names show where you have been.") {
             SearchField(text: $query, prompt: "Filter networks")
         } content: {
             RefreshLine(state: store.wifiState) { Task { await store.loadWifi() } }
@@ -430,7 +432,7 @@ struct PrivacyWifiScreen: View {
                     totalCount: report.networks.count,
                     selectedBytes: 0,
                     actionTitle: "Forget Networks",
-                    confirmMessage: "macOS will ask for an administrator password. Forgotten networks need their password again to rejoin.",
+                    confirmMessage: "Forgotten networks need their password again to rejoin. Needs your administrator password.",
                     busy: store.busy,
                     onSelectAll: { picked = Set(networks) },
                     onSelectNone: { picked = [] },
@@ -455,7 +457,7 @@ struct PrivacyQuickLookScreen: View {
 
     var body: some View {
         let report = store.quickLook
-        ScreenScaffold("Quick Look Cache", subtitle: "Thumbnails of files you previewed stay cached even after the files are deleted.") {
+        ScreenScaffold("Quick Look Cache", subtitle: "Previews stay cached after the files are deleted") {
             ConfirmButton(title: "Reset Cache", message: "Runs qlmanage -r cache. Thumbnails are regenerated on demand.", disabled: store.busy) {
                 Task { await store.resetQuickLook() }
             }
@@ -505,7 +507,7 @@ struct PrivacyResultScreen: View {
                     KeyValueRow(key: "Action", value: result.title)
                     KeyValueRow(key: "When", value: Format.date(result.date))
                     if !result.detail.isEmpty { KeyValueRow(key: "Details", value: result.detail) }
-                    KeyValueRow(key: "Destination", value: store.permanent ? "Deleted permanently" : "Trash (where applicable)")
+                    KeyValueRow(key: "Destination", value: result.permanent ? "Deleted permanently" : "Trash (where applicable)")
                 }
                 FailureList(failures: result.failures.map { ($0.path, $0.reason) })
                 if result.failures.contains(where: { $0.reason.localizedCaseInsensitiveContains("permission") || $0.reason.localizedCaseInsensitiveContains("operation not permitted") }) {

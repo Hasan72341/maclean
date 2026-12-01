@@ -109,7 +109,7 @@ struct MonitorDiskIOScreen: View {
     }
 
     var body: some View {
-        ScreenScaffold("Disk Activity", subtitle: "Block storage throughput from IOKit") {
+        ScreenScaffold("Disk Activity", subtitle: "Read and write throughput") {
             TileGrid {
                 LiveStatTile(label: "Read now", tint: Theme.info, value: { Format.rate($0.s.disk.readPerSec) }, history: { $0.monitor.diskReadHistory })
                 LiveStatTile(label: "Write now", tint: Theme.warning, value: { Format.rate($0.s.disk.writePerSec) }, history: { $0.monitor.diskWriteHistory })
@@ -166,7 +166,7 @@ struct MonitorVolumesScreen: View {
     var body: some View {
         let total = store.volumes.reduce(0) { $0 + $1.total }
         let free = store.volumes.reduce(0) { $0 + $1.available }
-        ScreenScaffold("Volumes", subtitle: "Mounted, visible volumes", actions: {
+        ScreenScaffold("Volumes", subtitle: "Mounted disks", actions: {
             RefreshLine(state: store.volumesState) { Task { await store.loadVolumes(force: true) } }
         }) {
             TileGrid {

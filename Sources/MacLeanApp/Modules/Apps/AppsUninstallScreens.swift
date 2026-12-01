@@ -2,6 +2,7 @@ import MacLeanCore
 import SwiftUI
 
 struct AppsUninstallPlanScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     let path: String
     @ObservedObject private var store = AppsStore.shared
     @EnvironmentObject private var nav: Navigator
@@ -16,7 +17,7 @@ struct AppsUninstallPlanScreen: View {
         let plan = store.plans[path] ?? []
         let chosen = plan.filter { selected.contains($0.path) }
         let isRunning = store.isRunning(path)
-        ScreenScaffold("Uninstall \(app?.name ?? AppsNames.appName(path))", subtitle: "Everything the engine found for this app. Review, then move it to the Trash.") {
+        ScreenScaffold("Uninstall \(app?.name ?? AppsNames.appName(path))", subtitle: "What it has on this Mac") {
             RefreshLine(state: store.planStates[path] ?? .idle) {
                 initialized = false
                 store.loadPlan(path, force: true)
@@ -39,7 +40,7 @@ struct AppsUninstallPlanScreen: View {
 
                 if isRunning {
                     Card("\(app.name) is running") {
-                        Text("Uninstalling a running app can leave it in a broken state and it may recreate files. Quit it first, or enable Force (same as maclean uninstall --force).")
+                        Text("A running app can recreate its files. Quit it first, or force the uninstall.")
                             .font(Type.text(12)).foregroundStyle(Theme.muted)
                         HStack {
                             Button("Quit \(app.name)") { store.quit(appPath: path, force: false) }.buttonStyle(EditorialButtonStyle(kind: .secondary))
@@ -81,7 +82,7 @@ struct AppsUninstallPlanScreen: View {
                     totalCount: plan.count,
                     selectedBytes: chosen.reduce(0) { $0 + $1.bytes },
                     actionTitle: "Uninstall",
-                    confirmMessage: "\(chosen.count) item(s) move to the Trash. Each path is re-validated by ArtifactCleaner (allowed root, no symlinks, same file identity). Root-owned items will be offered for administrator removal afterwards.",
+                    confirmMessage: "\(chosen.count) item(s) \(settings.removal.verbPlural). Root-owned items are offered separately afterwards.",
                     busy: busy || store.busyPaths.contains(path),
                     onSelectAll: { selected = Set(plan.map(\.path)) },
                     onSelectNone: { selected = [] },
@@ -147,7 +148,9 @@ struct AppsUninstallResultScreen: View {
                 }
                 HStack {
                     Button("Back to Applications") { nav.popToRoot() }.buttonStyle(EditorialButtonStyle(kind: .primary))
-                    Button("Open Trash") { EngineActions.open(AppsScan.home.appendingPathComponent(".Trash").path) }.buttonStyle(EditorialButtonStyle(kind: .secondary))
+                    if !outcome.summary.trashMoves.isEmpty {
+                        Button("Open Trash") { EngineActions.open(AppsScan.home.appendingPathComponent(".Trash").path) }.buttonStyle(EditorialButtonStyle(kind: .secondary))
+                    }
                     Button("Scan leftovers") { nav.push(.apps(.orphans)) }.buttonStyle(EditorialButtonStyle(kind: .secondary))
                 }
             } else {
@@ -165,7 +168,7 @@ struct AppsOutcomeView: View {
         let ok = outcome.summary.failures.isEmpty
         TileGrid {
             StatTile(label: "Removed", value: Format.count(outcome.summary.removed), unit: "items", tint: Theme.success, icon: "checkmark.circle")
-            StatTile(label: "Freed", value: Format.bytes(outcome.summary.bytes), detail: "moved to the Trash", tint: Theme.accent, icon: "arrow.3.trianglepath")
+            StatTile(label: "Freed", value: Format.bytes(outcome.summary.bytes), detail: RemovalWording(permanent: outcome.permanent).done, tint: Theme.accent, icon: "arrow.3.trianglepath")
             StatTile(label: "Failed", value: Format.count(outcome.summary.failures.count), tint: ok ? Theme.ink : Theme.danger, icon: "exclamationmark.triangle")
             StatTile(label: "When", value: outcome.date.formatted(date: .omitted, time: .shortened), detail: Format.relative(outcome.date), icon: "clock")
         }
@@ -192,6 +195,7 @@ struct AppsOutcomeView: View {
 // MARK: - Reset
 
 struct AppsResetScreen: View {
+    @ObservedObject private var settings = SettingsStore.shared
     let path: String
     @ObservedObject private var store = AppsStore.shared
     @State private var selected: Set<String> = []
@@ -206,7 +210,7 @@ struct AppsResetScreen: View {
         let app = store.app(path)
         let plan = (store.plans[path] ?? []).filter { !Self.excluded.contains($0.group) }
         let chosen = plan.filter { selected.contains($0.path) }
-        ScreenScaffold("Reset \(app?.name ?? AppsNames.appName(path))", subtitle: "Return the app to a first-launch state. The app itself stays installed.") {
+        ScreenScaffold("Reset \(app?.name ?? AppsNames.appName(path))", subtitle: "Removes its data. The app stays installed.") {
             RefreshLine(state: store.planStates[path] ?? .idle) {
                 initialized = false
                 store.loadPlan(path, force: true)
@@ -220,15 +224,13 @@ struct AppsResetScreen: View {
             }
             if store.isRunning(path) {
                 Card("\(app?.name ?? "The app") is running") {
-                    Text("Quit it before resetting, otherwise it will rewrite its preferences and caches on exit.")
+                    Text("Quit it first, or it rewrites its preferences and caches on exit.")
                         .font(Type.text(12)).foregroundStyle(Theme.muted)
                     Button("Quit") { store.quit(appPath: path, force: false) }.buttonStyle(EditorialButtonStyle(kind: .secondary))
                 }
             }
-            Card("What reset removes") {
-                Text("Caches, preferences, saved window state, sandbox containers, web storage and logs are selected by default. Application Support and group containers can hold documents or accounts, so they start unselected.")
-                    .font(Type.text(12)).foregroundStyle(Theme.muted)
-            }
+            Text("Application Support and group containers start unselected: they can hold documents or accounts.")
+                .font(Type.text(11)).foregroundStyle(Theme.muted)
             if showResult, let outcome = store.outcomes[path] {
                 AppsOutcomeView(outcome: outcome, key: path)
             }
@@ -244,7 +246,7 @@ struct AppsResetScreen: View {
                 totalCount: plan.count,
                 selectedBytes: chosen.reduce(0) { $0 + $1.bytes },
                 actionTitle: "Reset App",
-                confirmMessage: "Selected app data moves to the Trash. The application bundle is not touched.",
+                confirmMessage: "Selected app data \(settings.removal.verbSingular). The application bundle is not touched.",
                 busy: busy,
                 onSelectAll: { selected = Set(plan.map(\.path)) },
                 onSelectNone: { selected = [] },

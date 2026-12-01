@@ -137,6 +137,23 @@ maclean_identity() {
   maclean_identity_sha
 }
 
+# macOS only registers sandboxed app extensions. Written to a file on demand so
+# install.sh (run as `curl | bash`) needs nothing beside it.
+maclean_appex_entitlements() {
+  local file="${TMPDIR:-/tmp}/maclean-appex.entitlements"
+  cat > "$file" <<'ENTITLEMENTS'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.app-sandbox</key>
+  <true/>
+</dict>
+</plist>
+ENTITLEMENTS
+  printf '%s\n' "$file"
+}
+
 # Signs every nested executable, then the bundle, with stable identifiers so each
 # helper's designated requirement is stable too. The bundle's own main executable
 # is sealed by the bundle signing and gets the bundle id as its identifier.
@@ -174,7 +191,8 @@ maclean_sign_app() {
         status=1
       fi
     done < <(find "$appex/Contents" -type f -print0 2>/dev/null)
-    if ! codesign --force --keychain "$MACLEAN_KEYCHAIN" --sign "$sha" --identifier "$appex_id" "$appex" >/dev/null 2>&1; then
+    if ! codesign --force --keychain "$MACLEAN_KEYCHAIN" --sign "$sha" --identifier "$appex_id" \
+         --entitlements "$(maclean_appex_entitlements)" "$appex" >/dev/null 2>&1; then
       maclean_sign_say "Could not sign $appex"
       status=1
     fi
@@ -236,6 +254,11 @@ maclean_sign_app_or_adhoc() {
   maclean_sign_say "macOS will treat this install as a new app, so permissions must be granted again."
   find "$app/Contents/Resources/bin" "$app/Contents/MacOS" -type f -perm +111 \
     -exec codesign --force --sign - {} \; >/dev/null 2>&1
+  local appex
+  for appex in "$app"/Contents/PlugIns/*.appex; do
+    [[ -d "$appex" ]] || continue
+    codesign --force --sign - --entitlements "$(maclean_appex_entitlements)" "$appex" >/dev/null 2>&1
+  done
   codesign --force --sign - "$app" >/dev/null 2>&1
   return 0
 }

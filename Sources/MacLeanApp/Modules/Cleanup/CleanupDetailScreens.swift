@@ -7,6 +7,7 @@ import SwiftUI
 struct CleanupItemDetailScreen: View {
     let path: String
     @ObservedObject private var store = CleanupStore.shared
+    @ObservedObject private var settings = SettingsStore.shared
     @EnvironmentObject private var nav: Navigator
     @State private var measured: SizeInfo?
     @State private var childQuery = ""
@@ -19,8 +20,8 @@ struct CleanupItemDetailScreen: View {
                 if let item {
                     if store.cleaning { ProgressView().controlSize(.small) }
                     ConfirmButton(
-                        title: store.settings.permanent ? "Delete" : "Clean",
-                        message: "\(Format.abbreviated(path)) (\(Format.bytes(item.bytes))). " + store.confirmMessage,
+                        title: settings.permanentDelete ? "Delete" : "Clean",
+                        message: "\(Format.abbreviated(path)) (\(item.sizeText)). " + store.confirmMessage,
                         disabled: store.cleaning
                     ) {
                         Task {
@@ -55,7 +56,7 @@ struct CleanupItemDetailScreen: View {
     private func content(_ item: JunkItem) -> some View {
         let rule = EngineRules.rule(id: item.ruleID)
         TileGrid {
-            StatTile(label: "Size", value: Format.bytes(item.bytes), tint: CleanupText.tint(item.category), icon: item.isDirectory ? "folder" : "doc")
+            StatTile(label: "Size", value: item.sizeText, tint: CleanupText.tint(item.category), icon: item.isDirectory ? "folder" : "doc")
             StatTile(label: "Files", value: Format.count(item.files))
             StatTile(label: "Modified", value: Format.relative(item.modified), detail: Format.date(item.modified))
             StatTile(label: "Risk", value: item.risk == .safe ? "Safe" : "Review", tint: item.risk == .safe ? Theme.success : Theme.warning)
@@ -148,7 +149,7 @@ struct CleanupResultScreen: View {
             Button("Rescan") { store.scan(); nav.popToRoot() }.buttonStyle(EditorialButtonStyle(kind: .secondary))
         } content: {
             if store.cleaning {
-                LoadingPanel(text: "Cleaning", detail: "The engine validates every path before removing it")
+                LoadingPanel(text: "Cleaning")
             } else if let run = store.lastClean {
                 TileGrid {
                     StatTile(label: "Freed", value: Format.bytes(run.bytes), tint: Theme.success, icon: "checkmark.circle")
@@ -172,7 +173,7 @@ struct CleanupResultScreen: View {
                             HStack {
                                 Text(Format.abbreviated(item.path)).font(Type.mono(10)).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.middle)
                                 Spacer()
-                                Text(Format.bytes(item.bytes)).font(Type.mono(11, weight: .semibold)).monospacedDigit()
+                                Text(item.sizeText).font(Type.mono(11, weight: .semibold)).monospacedDigit()
                             }
                         }
                     }
@@ -195,11 +196,12 @@ struct CleanupResultScreen: View {
 
 struct CleanupRootScreen: View {
     @ObservedObject private var store = CleanupStore.shared
+    @ObservedObject private var settings = SettingsStore.shared
     @EnvironmentObject private var nav: Navigator
 
     var body: some View {
         let cliPath = CLI.locate()?.path ?? "maclean"
-        ScreenScaffold("Administrator Items", subtitle: "Shared system locations the engine only cleans as root") {
+        ScreenScaffold("Administrator Items", subtitle: "System locations cleaned only as administrator") {
             RefreshLine(state: store.rootState) { Task { await store.loadRootEstimates() } }
         } content: {
             let readable = store.rootEstimates.filter(\.readable)
@@ -224,7 +226,7 @@ struct CleanupRootScreen: View {
                 }
             }
             Card("Run as administrator") {
-                Text("These rules are skipped by in-app scans. The command below runs the engine as root for the \(store.rootCategories.map(\.title).joined(separator: " and ")) categories. As root, home-relative rules apply to the root account (/var/root), and caution items in those categories are included. Run the dry run first and read the plan.")
+                Text("In-app scans skip these rules. Run the dry run first: as root, caution items in \(store.rootCategories.map(\.title).joined(separator: " and ")) are included.")
                     .font(Type.text(11)).foregroundStyle(Theme.muted)
                 commandRow("Dry run", "sudo " + store.rootCommand(cliPath: cliPath, apply: false))
                 commandRow("Apply", "sudo " + store.rootCommand(cliPath: cliPath, apply: true))
@@ -232,7 +234,7 @@ struct CleanupRootScreen: View {
                     Button("Dry Run with Password…") { Task { await store.runAdmin(apply: false) } }
                         .buttonStyle(EditorialButtonStyle(kind: .secondary))
                         .disabled(store.adminRunning)
-                    ConfirmButton(title: "Clean as Administrator…", message: "macOS asks for your password once per session, then the engine cleans the protected locations as root. " + (store.settings.permanent ? "Permanent delete is ON." : "Items move to root's Trash."), kind: .destructive, disabled: store.adminRunning) {
+                    ConfirmButton(title: "Clean as Administrator…", message: "Cleans the system locations as root. " + (settings.permanentDelete ? "Items are deleted permanently." : "Items move to root's Trash."), kind: .destructive, disabled: store.adminRunning) {
                         Task { await store.runAdmin(apply: true) }
                     }
                     if store.adminRunning { ProgressView().controlSize(.small) }

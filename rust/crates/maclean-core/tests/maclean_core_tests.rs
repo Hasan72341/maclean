@@ -64,8 +64,15 @@ fn browser_caches_are_separate_from_user_caches() {
     assert!(system.items.is_empty());
 
     let browser = scanner(&box_home.home).scan(Some(&categories(&[JunkCategory::Browser])), 0);
-    assert_eq!(browser.items.len(), 1);
-    assert_eq!(browser.items[0].rule_id, "chrome-cache");
+    // While Chrome runs, its cache waits for a later clean.
+    let chrome = rules::rule("chrome-cache").unwrap();
+    let open = maclean_core::in_use::InUse::now().unwrap().running_owner(&chrome.owners);
+    if open.is_some() {
+        assert!(browser.items.is_empty());
+    } else {
+        assert_eq!(browser.items.len(), 1);
+        assert_eq!(browser.items[0].rule_id, "chrome-cache");
+    }
 }
 
 #[test]
@@ -175,6 +182,7 @@ fn item(rule_id: &str) -> JunkItem {
         modified: None,
         device: None,
         inode: None,
+        partial: false,
     }
 }
 
@@ -249,6 +257,7 @@ fn cleaner_refuses_paths_outside_rule_roots() {
         modified: None,
         device: None,
         inode: None,
+        partial: false,
     };
 
     let result = Cleaner::new(box_home.home.clone(), false).clean(
@@ -740,4 +749,189 @@ fn cloud_scanner_reports_local_cloud_folder() {
         .large_files
         .iter()
         .any(|file| file.path.ends_with("Dropbox/big.bin")));
+}
+
+#[test]
+fn cleanup_history_is_never_listed_as_logs() {
+    common::init();
+    let box_home = Sandbox::new();
+    write(&box_home.home, "Library/Logs/mole/operations.log", 100);
+    write(&box_home.home, "Library/Logs/maclean/deletions.log", 100);
+    write(&box_home.home, "Library/Logs/com.example.app/old.log", 100);
+    let report = scanner(&box_home.home).scan(Some(&categories(&[JunkCategory::System])), 0);
+    let logs: Vec<&str> = report.items.iter().filter(|item| item.rule_id == "user-logs").map(|item| item.path.as_str()).collect();
+    assert!(logs.iter().any(|path| path.ends_with("com.example.app")), "{:?}", logs);
+    assert!(!logs.iter().any(|path| path.ends_with("/mole") || path.ends_with("/maclean")), "{:?}", logs);
+}
+
+/// Cloud and Office caches are their own group, as Mole's "Cloud & Office"
+/// section, and are not listed again under User caches.
+#[test]
+fn cloud_and_office_caches_are_one_group_listed_once() {
+    common::init();
+    let box_home = Sandbox::new();
+    write(&box_home.home, "Library/Caches/com.microsoft.Word/a.bin", 100);
+    write(&box_home.home, "Library/Caches/com.dropbox.alpha/b.bin", 100);
+    write(&box_home.home, "Library/Caches/com.example.app/c.bin", 100);
+    let report = scanner(&box_home.home).scan(Some(&categories(&[JunkCategory::System])), 0);
+    let rule_of = |suffix: &str| {
+        let found: Vec<&str> = report.items.iter().filter(|item| item.path.ends_with(suffix)).map(|item| item.rule_id.as_str()).collect();
+        found
+    };
+    assert_eq!(rule_of("com.microsoft.Word"), vec![rules::CLOUD_OFFICE_RULE]);
+    assert_eq!(rule_of("com.dropbox.alpha"), vec![rules::CLOUD_OFFICE_RULE]);
+    assert_eq!(rule_of("com.example.app"), vec!["user-caches"]);
+}
+
+/// MOLE_CLOUD_OFFICE_SECTION_BUDGET_SEC bounds that group's scan: once it
+/// has run out, the remaining caches are left out rather than measured.
+#[test]
+fn the_cloud_and_office_budget_stops_the_scan() {
+    common::init();
+    let box_home = Sandbox::new();
+    write(&box_home.home, "Library/Caches/com.microsoft.Excel/a.bin", 100);
+    std::env::set_var("MOLE_CLOUD_OFFICE_SECTION_BUDGET_SEC", "0.000001");
+    let report = scanner(&box_home.home).scan(Some(&categories(&[JunkCategory::System])), 0);
+    std::env::remove_var("MOLE_CLOUD_OFFICE_SECTION_BUDGET_SEC");
+    assert!(!report.items.iter().any(|item| item.path.ends_with("com.microsoft.Excel")), "{:?}", report.items);
+    assert_eq!(report.timed_out, vec!["Cloud & Office caches".to_string()]);
+}
+
+/// A cache with a file open in it is left for a later clean; the idle one
+/// beside it is removed.
+#[test]
+fn a_cache_in_use_is_left_and_an_idle_one_is_cleaned() {
+    common::init();
+    let box_home = Sandbox::new();
+    write(&box_home.home, "Library/Caches/com.example.held/live.sqlite", 100);
+    write(&box_home.home, "Library/Caches/com.example.idle/blob.bin", 100);
+    let held = box_home.home.join("Library/Caches/com.example.held/live.sqlite");
+    let _open = std::fs::File::open(&held).unwrap();
+    let report = scanner(&box_home.home).scan(Some(&categories(&[JunkCategory::System])), 0);
+    assert_eq!(report.items.len(), 2);
+
+    let result = Cleaner::new(box_home.home.clone(), false).clean(
+        &report.items,
+        &CleanOptions { apply: true, permanent: true, ..CleanOptions::default() },
+    );
+
+    assert_eq!(result.deleted.len(), 1, "{:?}", result.skipped);
+    assert!(result.deleted[0].path.ends_with("com.example.idle"));
+    assert_eq!(result.skipped.len(), 1);
+    assert!(result.skipped[0].reason.contains("in use by"), "{}", result.skipped[0].reason);
+    assert!(held.exists());
+}
+
+fn owned_rule(owners: Vec<String>, min_age_hours: Option<u32>) -> rules::JunkRule {
+    let mut rule = rules::rule("user-caches").unwrap();
+    rule.id = "test-owned".to_string();
+    rule.location = rules::Location::Home("Library/Application Support/OwnedProbe/Cache".to_string());
+    rule.excludes = Vec::new();
+    rule.owners = owners;
+    rule.min_age_hours = min_age_hours;
+    rule
+}
+
+fn scan_with_rule(home: &Path, rule: rules::JunkRule) -> ScanReport {
+    scanner(home).scan_with(maclean_core::scanner::ScanOptions {
+        categories: None,
+        min_bytes: 0,
+        rules: Some(vec![rule]),
+        observer: None,
+        is_cancelled: None,
+    })
+}
+
+/// A rule whose owner is running lists nothing; once it quits, it does.
+#[test]
+fn a_rule_waits_while_its_owner_runs() {
+    common::init();
+    let box_home = Sandbox::new();
+    write(&box_home.home, "Library/Application Support/OwnedProbe/Cache/blob.bin", 100);
+    let program = box_home.home.join("maclean-owner-probe");
+    std::fs::copy("/bin/sleep", &program).unwrap();
+    let mut child = std::process::Command::new(&program).arg("30").spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let while_running = scan_with_rule(&box_home.home, owned_rule(vec!["maclean-owner-probe".into()], None));
+    let _ = child.kill();
+    let _ = child.wait();
+    let after = scan_with_rule(&box_home.home, owned_rule(vec!["maclean-owner-probe".into()], None));
+    assert!(while_running.items.is_empty());
+    assert_eq!(after.items.len(), 1);
+}
+
+/// Items newer than the rule's minimum age are kept.
+#[test]
+fn a_rule_keeps_recent_items() {
+    common::init();
+    let box_home = Sandbox::new();
+    write(&box_home.home, "Library/Application Support/OwnedProbe/Cache/new.bin", 100);
+    write(&box_home.home, "Library/Application Support/OwnedProbe/Cache/old.bin", 100);
+    set_mtime(
+        &box_home.home.join("Library/Application Support/OwnedProbe/Cache/old.bin"),
+        Date { secs: Date::now().secs - 40 * 86_400, ..Date::now() },
+    );
+    let report = scan_with_rule(&box_home.home, owned_rule(Vec::new(), Some(30 * 24)));
+    let names: Vec<&str> = report.items.iter().map(|item| item.path.rsplit('/').next().unwrap()).collect();
+    assert_eq!(names, vec!["old.bin"]);
+}
+
+/// The per-app rules list what they name; what Mole keeps stays unlisted:
+/// Spotify's offline music, Poetry's interpreters, pnpm's running packages,
+/// Codex's sign-in, a staged app update, Homebrew's index and the wallpaper
+/// on screen.
+#[test]
+fn app_rules_list_their_places_and_leave_what_must_stay() {
+    common::init();
+    let box_home = Sandbox::new();
+    let home = &box_home.home;
+    for (path, bytes) in [
+        (".npm/_logs/debug.log", 100),
+        (".cache/typescript/5.4/x.d.ts", 100),
+        ("Library/Group Containers/ABCDE.com.example.shared/Library/Logs/x.log", 100),
+        ("Library/Group Containers/group.com.apple.notes/Logs/keep.log", 100),
+        ("Library/Application Support/SomeElectronApp/Code Cache/js/a", 100),
+        ("Library/Application Support/SomeElectronApp/Local Storage/leveldb/keep", 100),
+        ("Library/Logs/DiagnosticReports/x.ips", 100),
+        ("Library/Caches/com.spotify.client/Storage/song", 100),
+        ("Library/Caches/pypoetry/virtualenvs/proj/bin/python", 100),
+        ("Library/Caches/pypoetry/artifacts/ab/pkg.whl", 100),
+        ("Library/Caches/pnpm/dlx/abc/node_modules/x", 100),
+        ("Library/Caches/Codex/Local Storage/leveldb/keep", 100),
+        ("Library/Caches/Codex/Default/Cache/data_0", 100),
+        ("Library/Caches/com.example.updating/org.sparkle-project.Sparkle/Installation/u.zip", 100),
+        ("Library/Caches/com.example.plain/cache.db", 100),
+        ("Library/Caches/Homebrew/api/formula.jws.json", 100),
+        ("Library/Caches/Homebrew/downloads/x.tar.gz", 100),
+        ("Library/Containers/com.apple.wallpaper.agent/Data/Library/Caches/com.apple.wallpaper.caches/r.bmp", 100),
+    ] {
+        write(home, path, bytes);
+    }
+    let report = scanner(home).scan(None, 0);
+    let listed = |rule: &str, tail: &str| report.items.iter().any(|item| item.rule_id == rule && item.path.ends_with(tail));
+    let anywhere = |tail: &str| report.items.iter().any(|item| item.path.ends_with(tail) || item.path.contains(&format!("{}/", tail)));
+    assert!(listed("npm-logs", ".npm/_logs/debug.log"));
+    assert!(listed("frontend-tool-caches", ".cache/typescript/5.4"));
+    assert!(listed("group-container-logs", "Library/Logs/x.log"));
+    assert!(listed("app-chromium-caches", "SomeElectronApp/Code Cache/js"));
+    assert!(listed("user-diagnostic-reports", "DiagnosticReports/x.ips"));
+    assert!(listed("poetry-cache", "pypoetry/artifacts/ab"));
+    assert!(listed("user-caches", "Library/Caches/com.example.plain"));
+    assert!(listed("homebrew-cache", "Homebrew/downloads"));
+    for kept in [
+        "group.com.apple.notes",
+        "SomeElectronApp/Local Storage",
+        "com.spotify.client",
+        "pypoetry/virtualenvs",
+        "pnpm/dlx",
+        "Codex/Local Storage",
+        "com.example.updating",
+        "Homebrew/api",
+        "com.apple.wallpaper.caches",
+    ] {
+        assert!(!anywhere(kept), "{} was listed", kept);
+    }
+    let ids: Vec<&str> = report.items.iter().map(|item| item.path.as_str()).collect();
+    let unique: HashSet<&str> = ids.iter().copied().collect();
+    assert_eq!(ids.len(), unique.len(), "an item was listed twice");
 }

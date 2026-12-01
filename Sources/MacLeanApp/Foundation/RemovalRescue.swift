@@ -42,6 +42,9 @@ final class RemovalRescue: ObservableObject {
     @Published private(set) var stage: Stage = .offer
     @Published private(set) var items: [Item] = []
     @Published private(set) var removedByAdmin: [String] = []
+    /// Whether what was removed as administrator went to the Trash, as the
+    /// engine reported it; nil before anything was.
+    @Published private(set) var adminTrashed: Bool?
     @Published private(set) var note: String?
 
     var elevatable: [Item] { items.filter { $0.verdict == .elevate && !$0.adminTried } }
@@ -83,6 +86,7 @@ final class RemovalRescue: ObservableObject {
         self.title = title
         items = fresh
         removedByAdmin = []
+        adminTrashed = nil
         note = nil
         stage = elevatable.isEmpty ? .done : .offer
         isPresented = true
@@ -135,7 +139,10 @@ final class RemovalRescue: ObservableObject {
         ActivityLog.shared.add(ActivityEntry(module: module, title: "\(title) (administrator)", items: summary.removed, bytes: 0, failures: summary.failures.count, detail: outcome.results.map { "\($0.ok ? "OK" : "FAIL") \($0.path) — \($0.message)" }.joined(separator: "\n")))
         if !outcome.removed.isEmpty {
             NotificationCenter.default.post(name: .macleanAdminRemoved, object: outcome.removed)
-            ToastCenter.shared.show("Moved \(outcome.removed.count) item\(outcome.removed.count == 1 ? "" : "s") to the Trash as administrator")
+            let trashed = Self.trashed(outcome)
+            adminTrashed = trashed
+            let count = "\(outcome.removed.count) item\(outcome.removed.count == 1 ? "" : "s")"
+            ToastCenter.shared.show(trashed ? "Moved \(count) to the Trash as administrator" : "Deleted \(count) permanently as administrator")
         }
         stage = items.isEmpty ? .done : (elevatable.isEmpty ? .done : .offer)
         if items.isEmpty { note = "Everything was removed." }
@@ -143,6 +150,15 @@ final class RemovalRescue: ObservableObject {
 
     func dismiss() {
         isPresented = false
+    }
+
+    /// Whether the engine says it moved what it removed to the Trash; when it
+    /// does not say, the mode in Settings → General.
+    static func trashed(_ outcome: RustBackend.RescueOutcome) -> Bool {
+        let done = outcome.results.filter(\.ok).map { $0.message.lowercased() }
+        if done.contains(where: { $0.contains("trash") }) { return true }
+        if done.contains(where: { $0.contains("deleted") }) { return false }
+        return !RemovalPreference.permanent
     }
 
     func copy(_ text: String) {
@@ -156,6 +172,7 @@ final class RemovalRescue: ObservableObject {
 
 struct RemovalRescueSheet: View {
     @ObservedObject private var rescue = RemovalRescue.shared
+    @ObservedObject private var settings = SettingsStore.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -209,11 +226,14 @@ struct RemovalRescueSheet: View {
         switch rescue.stage {
         case .offer:
             let e = rescue.elevatable.count
-            return "\(rescue.title). \(e) of them can be retried with administrator rights: macOS asks for your password once per session, and the items go to your Trash."
+            return "\(rescue.title). \(e) of them can be retried as administrator; they \(settings.removal.permanent ? "are deleted permanently" : "go to your Trash")."
         case .running:
             return "Authorizing as administrator…"
         case .done:
-            if rescue.items.isEmpty { return "\(rescue.removedByAdmin.count) item(s) were moved to the Trash with administrator rights." }
+            if rescue.items.isEmpty {
+                let how = (rescue.adminTrashed ?? !settings.permanentDelete) ? "moved to the Trash" : "deleted permanently"
+                return "\(rescue.removedByAdmin.count) item(s) were \(how) with administrator rights."
+            }
             return "Here are the exact paths, so you can remove them yourself in Finder or Terminal."
         }
     }
@@ -236,8 +256,8 @@ struct RemovalRescueSheet: View {
             .frame(maxHeight: 110)
             .background(RoundedRectangle(cornerRadius: 8).fill(Theme.canvas))
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.line))
-            Text("Check each path before running these commands: they delete permanently. Items MacLean refused (system files, protected folders) are not included.")
-                .font(Type.text(10)).foregroundStyle(Theme.muted)
+            Text("These commands delete permanently: check each path first.")
+                .font(Type.text(10)).foregroundStyle(Theme.danger)
         }
     }
 

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import XCTest
 
 @testable import MacLeanApp
@@ -69,7 +70,9 @@ final class NavigationTests: XCTestCase {
     }
 
     func testAScreenThatExistsInSeveralSectionsIsOfferedInEach() {
-        XCTAssertEqual(Array(found("tra").prefix(3)), ["Cleanup/Trash Bins", "Space & Files/Trash", "Protection/Mail Trash"])
+        // "tra" also starts Unused Translations; both Trash screens still lead.
+        XCTAssertEqual(Array(found("tra").prefix(2)), ["Cleanup/Trash Bins", "Space & Files/Trash"])
+        XCTAssertTrue(found("tra").prefix(4).contains("Protection/Mail Trash"))
         XCTAssertEqual(Array(found("trash").prefix(3)), ["Space & Files/Trash", "Cleanup/Trash Bins", "Protection/Mail Trash"], "the very name typed comes first")
         let login = found("login")
         XCTAssertEqual(login.first, "Performance/Login Items")
@@ -122,6 +125,24 @@ final class NavigationTests: XCTestCase {
     }
 
     // MARK: Back, forward and up
+
+    @MainActor
+    func testCrossSectionMovesPublishOnceAndIgnoreRepeatedDestination() {
+        let nav = Navigator()
+        var updates = 0
+        let observation = nav.objectWillChange.sink { updates += 1 }
+        defer { observation.cancel() }
+
+        nav.go(.protection, .protection(.profiles))
+        XCTAssertEqual(updates, 1)
+        nav.go(.protection, .protection(.profiles))
+        XCTAssertEqual(updates, 1)
+        nav.back()
+        XCTAssertEqual(updates, 2)
+        nav.forward()
+        XCTAssertEqual(updates, 3)
+        XCTAssertEqual(nav.location, .init(section: .protection, path: [.protection(.profiles)]))
+    }
 
     @MainActor
     func testBackReturnsToWhereTheWindowWasEvenInAnotherSection() {
@@ -261,5 +282,74 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(NavigationGestures.direction(button: 3), -1)
         XCTAssertEqual(NavigationGestures.direction(button: 4), 1)
         XCTAssertEqual(NavigationGestures.direction(button: 2), 0, "the middle button is nobody's")
+    }
+
+    // MARK: Trackpad
+
+    func testASidewaysScrollBecomesASwipeBack() {
+        var swipe = SwipeTracker()
+        var asked: [Int] = []
+        // The page pulled to the right: back, as in Safari.
+        for _ in 0 ..< 3 { swipe.add(dx: 4, dy: 0.5) { asked.append($0); return true } }
+        XCTAssertEqual(swipe.verdict, .undecided, "a few points are not yet a swipe")
+        swipe.add(dx: 6, dy: 0) { asked.append($0); return true }
+        XCTAssertEqual(swipe.verdict, .swiping(-1))
+        XCTAssertEqual(asked, [-1], "asked once whether there is a way back")
+        XCTAssertFalse(swipe.armed)
+        XCTAssertLessThan(swipe.progress, 0.1)
+
+        swipe.add(dx: 60, dy: 3) { _ in XCTFail("decided already"); return false }
+        XCTAssertEqual(swipe.progress, 0.6, accuracy: 0.1)
+        XCTAssertFalse(swipe.armed)
+        swipe.add(dx: 60, dy: 0) { _ in true }
+        XCTAssertTrue(swipe.armed, "far enough: letting go now goes back")
+        XCTAssertEqual(swipe.progress, 1)
+
+        // Going back the other way before letting go calls it off.
+        swipe.add(dx: -90, dy: 0) { _ in true }
+        XCTAssertFalse(swipe.armed)
+        swipe.add(dx: -80, dy: 0) { _ in true }
+        XCTAssertEqual(swipe.progress, 0)
+        XCTAssertEqual(swipe.verdict, .swiping(-1), "and does not turn into a swipe forward")
+    }
+
+    func testTheOtherWayIsForward() {
+        var swipe = SwipeTracker()
+        swipe.add(dx: -20, dy: 1) { _ in true }
+        XCTAssertEqual(swipe.verdict, .swiping(1))
+        swipe.add(dx: -130, dy: 0) { _ in true }
+        XCTAssertTrue(swipe.armed)
+    }
+
+    func testScrollingAPageIsNotASwipe() {
+        var down = SwipeTracker()
+        for _ in 0 ..< 40 { down.add(dx: 1, dy: -9) { _ in XCTFail("a scroll down asks nothing"); return true } }
+        XCTAssertEqual(down.verdict, .scrolling)
+        XCTAssertEqual(down.progress, 0)
+
+        // Slanted: more sideways than down, but not clearly sideways.
+        var slanted = SwipeTracker()
+        slanted.add(dx: 15, dy: 10) { _ in XCTFail("a slanted scroll asks nothing"); return true }
+        XCTAssertEqual(slanted.verdict, .scrolling)
+
+        // A scroll that began as the page's stays the page's, wherever it goes next.
+        down.add(dx: 300, dy: 0) { _ in true }
+        XCTAssertEqual(down.verdict, .scrolling)
+        XCTAssertFalse(down.armed)
+    }
+
+    func testVerticalTrackpadTravelDoesNotCancelOutBeforeSwipeClassification() {
+        var tracker = SwipeTracker()
+        tracker.add(dx: 8, dy: -6) { _ in XCTFail("still inside the gesture threshold"); return true }
+        tracker.add(dx: 8, dy: 6) { _ in XCTFail("vertical travel keeps the gesture with the scroll view"); return true }
+        XCTAssertEqual(tracker.verdict, .scrolling)
+    }
+
+    func testNoSwipeWhereThereIsNowhereToGoOrSomethingScrollsSideways() {
+        var swipe = SwipeTracker()
+        swipe.add(dx: 30, dy: 0) { _ in false }
+        XCTAssertEqual(swipe.verdict, .scrolling)
+        swipe.add(dx: 200, dy: 0) { _ in true }
+        XCTAssertFalse(swipe.armed, "it is the wide table's scroll until the fingers lift")
     }
 }
