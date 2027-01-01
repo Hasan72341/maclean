@@ -144,15 +144,16 @@ struct ScreenEntrance: ViewModifier {
         content
             .offset(y: arrived || reduceMotion || !rises ? 0 : 5)
             .opacity(arrived ? 1 : 0.86)
+            // Only the page's own views. `withAnimation` would animate the window's size too: one
+            // resized meanwhile (by a window manager, say) grew with every layout until macOS 26 stopped the app.
+            .animation(.easeOut(duration: reduceMotion ? 0.10 : 0.16), value: arrived)
             .task {
                 guard !arrived else { return }
                 // Let the replacement lay out before animating its layer.
                 // SwiftUI cancels this task if another destination replaces it.
                 do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
                 guard !Task.isCancelled else { return }
-                withAnimation(.easeOut(duration: reduceMotion ? 0.10 : 0.16)) {
-                    arrived = true
-                }
+                arrived = true
             }
     }
 }
