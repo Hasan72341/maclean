@@ -65,6 +65,19 @@ maclean_is_macho() {
   [[ -f "$1" ]] && file -b "$1" 2>/dev/null | grep -q 'Mach-O'
 }
 
+# Signs with the identity: maclean_codesign <sha> [codesign options] <path>.
+# macOS 15 and 26 only find an identity in a keychain that is on the search list,
+# even when `--keychain` names it. The list is read from the home folder, so
+# codesign gets one of its own there and the user's list stays as it is.
+maclean_codesign() {
+  local sha="$1" home="$MACLEAN_SIGN_DIR/home"
+  shift
+  codesign --force --keychain "$MACLEAN_KEYCHAIN" --sign "$sha" "$@" >/dev/null 2>&1 && return 0
+  mkdir -p "$home/Library/Preferences" &&
+    HOME="$home" security list-keychains -d user -s "$MACLEAN_KEYCHAIN" >/dev/null 2>&1 || return 1
+  HOME="$home" codesign --force --keychain "$MACLEAN_KEYCHAIN" --sign "$sha" "$@" >/dev/null 2>&1
+}
+
 # Succeeds when the keychain holds a certificate whose private key codesign can
 # actually use. The certificate is untrusted on purpose, so `find-identity -v`
 # reports nothing; a throwaway copy is signed instead to be sure.
@@ -78,7 +91,7 @@ maclean_identity_works() {
   [[ -n "$sha" ]] || return 1
   probe="$(mktemp "${TMPDIR:-/tmp}/maclean-sign-probe.XXXXXX")" || return 1
   if cp /bin/echo "$probe" 2>/dev/null &&
-     codesign --force --keychain "$MACLEAN_KEYCHAIN" --sign "$sha" "$probe" >/dev/null 2>&1; then
+     maclean_codesign "$sha" "$probe" >/dev/null 2>&1; then
     status=0
   else
     status=1
@@ -185,7 +198,7 @@ maclean_sign_app() {
       maclean_is_macho "$file" || continue
       [[ "$(basename "$file")" == "$main" ]] && continue
       helper="$bundle_id.helper.$(basename "$file")"
-      if ! codesign --force --keychain "$MACLEAN_KEYCHAIN" --sign "$sha" --identifier "$helper" "$file" >/dev/null 2>&1; then
+      if ! maclean_codesign "$sha" --identifier "$helper" "$file" >/dev/null 2>&1; then
         maclean_sign_say "Could not sign $file"
         status=1
       fi
@@ -200,18 +213,18 @@ maclean_sign_app() {
     while IFS= read -r -d '' file; do
       maclean_is_macho "$file" || continue
       helper="$appex_id.helper.$(basename "$file")"
-      if ! codesign --force --keychain "$MACLEAN_KEYCHAIN" --sign "$sha" --identifier "$helper" "$file" >/dev/null 2>&1; then
+      if ! maclean_codesign "$sha" --identifier "$helper" "$file" >/dev/null 2>&1; then
         maclean_sign_say "Could not sign $file"
         status=1
       fi
     done < <(find "$appex/Contents" -type f -print0 2>/dev/null)
-    if ! codesign --force --keychain "$MACLEAN_KEYCHAIN" --sign "$sha" --identifier "$appex_id" \
+    if ! maclean_codesign "$sha" --identifier "$appex_id" \
          --entitlements "$(maclean_appex_entitlements)" "$appex" >/dev/null 2>&1; then
       maclean_sign_say "Could not sign $appex"
       status=1
     fi
   done
-  if ! codesign --force --keychain "$MACLEAN_KEYCHAIN" --sign "$sha" --identifier "$bundle_id" "$app" >/dev/null 2>&1; then
+  if ! maclean_codesign "$sha" --identifier "$bundle_id" "$app" >/dev/null 2>&1; then
     maclean_sign_say "Could not sign $app"
     return 1
   fi
