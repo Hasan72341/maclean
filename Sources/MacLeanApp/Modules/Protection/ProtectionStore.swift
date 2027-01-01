@@ -38,38 +38,38 @@ struct ProtectionProfile: Identifiable, Hashable, Sendable {
     static let all: [ProtectionProfile] = [
         ProtectionProfile(
             id: "fast", title: "Fast", icon: "hare",
-            summary: "Launch items, known malware locations and quick disk checks.",
-            detail: "Launch items, login items, known malware paths and shallow disk checks. No archives. Takes seconds.",
+            summary: "The places malware usually hides.",
+            detail: "Checks the places malware usually hides. Takes seconds.",
             needsPaths: false
         ),
         ProtectionProfile(
             id: "default", title: "Default", icon: "shield",
-            summary: "Adds browser extensions, cron jobs, profiles and running processes.",
-            detail: "Fast, plus Safari extensions, cron jobs, configuration profiles and running processes.",
+            summary: "Adds browser extensions and what is running now.",
+            detail: "Fast, plus Safari extensions, scheduled tasks and everything running now.",
             needsPaths: false
         ),
         ProtectionProfile(
             id: "smart", title: "Smart", icon: "wand.and.stars",
-            summary: "Default detectors tuned for routine checks.",
-            detail: "The same checks as Default. For regular scheduled scans.",
+            summary: "Best for regular checks.",
+            detail: "The same checks as Default. Best for regular scans.",
             needsPaths: false
         ),
         ProtectionProfile(
             id: "protected", title: "Protected", icon: "shield.lefthalf.filled",
-            summary: "All detectors, archives, external drives and mail attachments.",
-            detail: "Every detector, plus external drives, mail attachments and Chrome extensions. Looks inside archives, DMG and PKG files.",
+            summary: "Everything, with archives, external drives and mail attachments.",
+            detail: "Every check, plus external drives, mail attachments and Chrome extensions. Looks inside archives, DMG and PKG files.",
             needsPaths: false
         ),
         ProtectionProfile(
             id: "protected-dirs", title: "Protected · Folders", icon: "folder.badge.gearshape",
-            summary: "Deep inspection of folders you choose.",
+            summary: "A close look at folders you choose.",
             detail: "Only the folders you add, looking inside archives, DMG and PKG files.",
             needsPaths: true
         ),
         ProtectionProfile(
             id: "paranoid", title: "Paranoid", icon: "exclamationmark.shield",
-            summary: "Unlimited depth, nested archives and extended rules.",
-            detail: "Protected with no depth limit, nested archives and extended rules. Slowest.",
+            summary: "Looks in every folder and every archive. Slowest.",
+            detail: "Protected, but it opens every folder and every archive inside an archive. Slowest.",
             needsPaths: false
         ),
     ]
@@ -97,15 +97,6 @@ struct ProtectionQuarantineEntry: Identifiable, Sendable {
     let present: Bool
     let originalOccupied: Bool
     var id: String { record.id.uuidString }
-}
-
-struct ProtectionRuleFile: Identifiable, Sendable, Hashable {
-    let name: String
-    let path: String
-    let bytes: Int64
-    let modified: Date?
-    let rules: [String]
-    var id: String { name }
 }
 
 struct ProtectionCorpusMeta: Codable, Sendable {
@@ -312,31 +303,6 @@ final class ProtectionStore: ObservableObject {
         }
     }
 
-    @Published private var profileResponse: (paths: [String], result: Result<EngineProtection.Profiles, Error>)?
-
-    var profileDetails: EngineProtection.Profiles? {
-        guard profileResponse?.paths == folderPaths, case .success(let profiles)? = profileResponse?.result else { return nil }
-        return profiles
-    }
-
-    var profileError: String? {
-        guard profileResponse?.paths == folderPaths, case .failure(let error)? = profileResponse?.result else { return nil }
-        return error.localizedDescription
-    }
-
-    func loadProfiles() async {
-        guard profileDetails == nil else { return }
-        let paths = folderPaths
-        do {
-            let result = try await EngineProtection.profiles(paths: paths)
-            guard !Task.isCancelled, folderPaths == paths else { return }
-            profileResponse = (paths, .success(result))
-        } catch {
-            guard !Task.isCancelled, folderPaths == paths else { return }
-            profileResponse = (paths, .failure(error))
-        }
-    }
-
     // Quarantine
     @Published private(set) var quarantine: [ProtectionQuarantineEntry] = []
     @Published private(set) var quarantineState: LoadState = .idle
@@ -344,9 +310,6 @@ final class ProtectionStore: ObservableObject {
     @Published private(set) var quarantineRoot: String?
 
     // Rules + corpus
-    @Published private(set) var ruleFiles: [ProtectionRuleFile] = []
-    @Published private(set) var rulesDirectory: String?
-    @Published private(set) var rulesState: LoadState = .idle
     @Published private(set) var corpus: ProtectionCorpusStatus?
     @Published private(set) var corpusState: LoadState = .idle
 
@@ -356,7 +319,6 @@ final class ProtectionStore: ObservableObject {
 
     // Deep scan stores
     @Published private(set) var deepState: LoadState = .idle
-    @Published private(set) var deepDuration: TimeInterval?
     @Published private(set) var mail: MailTrashReport?
     @Published private(set) var mailState: LoadState = .idle
     @Published private(set) var photos: PhotosDuplicateReport? {
@@ -371,6 +333,9 @@ final class ProtectionStore: ObservableObject {
     @Published var photosSimilar = false
     @Published private(set) var documents: DocumentVersionsReport?
     @Published private(set) var documentsState: LoadState = .idle
+    /// Deleted users, system caches and logs: `stores` without the apps.
+    @Published private(set) var folders: ProtectedStoreReport?
+    @Published private(set) var foldersState: LoadState = .idle
     @Published private(set) var stores: ProtectedStoreReport?
     @Published private(set) var storesState: LoadState = .idle
     @Published private(set) var translations: TranslationReport?
@@ -414,8 +379,6 @@ final class ProtectionStore: ObservableObject {
     }
 
     var quarantineBytes: Int64 { quarantine.reduce(0) { $0 + $1.bytes } }
-
-    var totalRuleCount: Int { ruleFiles.reduce(0) { $0 + $1.rules.count } }
 
     // MARK: Persistence
 
@@ -620,29 +583,12 @@ final class ProtectionStore: ObservableObject {
 
     // MARK: Rules
 
-    func loadRules() async {
-        guard !rulesState.isLoading else { return }
-        rulesState = .loading("Reading bundled YARA rules…")
-        do {
-            let listed = try await EngineProtection.ruleFiles()
-            rulesDirectory = listed.directory
-            ruleFiles = listed.files.map {
-                ProtectionRuleFile(name: $0.name, path: $0.path, bytes: $0.bytes, modified: $0.modified, rules: $0.rules)
-            }
-            rulesState = listed.directory == nil ? .failed("Bundled rules were not found in the app bundle.") : .loaded(Date())
-        } catch {
-            rulesDirectory = nil
-            ruleFiles = []
-            rulesState = Task.isCancelled ? .idle : .failed(error.localizedDescription)
-        }
-    }
-
     // MARK: Corpus
 
     func loadCorpus(refresh: Bool = false) async {
         let source = corpusSource.trimmingCharacters(in: .whitespaces)
         guard !corpusState.isLoading else { return }
-        corpusState = .loading(refresh ? "Downloading corpus…" : "Reading corpus cache…")
+        corpusState = .loading(refresh ? "Updating…" : "Checking…")
         do {
             let status = try await EngineProtection.corpusStatus(source: source, refresh: refresh)
             corpus = ProtectionCorpusStatus(
@@ -654,7 +600,7 @@ final class ProtectionStore: ObservableObject {
                 corpusState = .failed(error)
             } else {
                 corpusState = .loaded(Date())
-                if refresh { ToastCenter.shared.show("Corpus refreshed") }
+                if refresh { ToastCenter.shared.show("Virus database is up to date") }
             }
         } catch {
             corpusState = Task.isCancelled ? .idle : .failed(error.localizedDescription)
@@ -676,31 +622,28 @@ final class ProtectionStore: ObservableObject {
 
     // MARK: Deep scan
 
+    /// Everything Deep Clean shows. The parts run side by side, and each is
+    /// shown as soon as it is known.
     func runDeepScan() async {
-        guard ![deepState, mailState, photosState, documentsState, storesState].contains(where: \.isLoading) else { return }
-        let started = Date()
-        deepState = .loading("Scanning Mail, Photos, document versions and protected stores…")
-        mailState = .loading("Scanning…"); photosState = .loading("Scanning…")
-        documentsState = .loading("Scanning…"); storesState = .loading("Scanning…")
-        let similar = photosSimilar
+        guard !deepState.isLoading else { return }
+        deepState = .loading("Scanning…")
+        async let mail: Void = scanMail()
+        async let photos: Void = scanPhotos()
+        async let documents: Void = scanDocuments()
+        async let folders: Void = scanFolders()
+        _ = await (mail, photos, documents, folders)
+        deepState = Task.isCancelled ? .idle : .loaded(Date())
+    }
+
+    /// Deleted users, system caches and logs.
+    func scanFolders() async {
+        guard !foldersState.isLoading else { return }
+        foldersState = .loading("Measuring system folders…")
         do {
-            let report = try await RustBackend.deep(includeSimilar: similar)
-            let now = Date()
-            mail = report.mailTrash; mailState = .loaded(now)
-            photos = report.photos; photosState = .loaded(now)
-            documents = report.documentVersions; documentsState = .loaded(now)
-            stores = report.protectedStores; storesState = .loaded(now)
-            deepDuration = now.timeIntervalSince(started)
-            deepState = .loaded(now)
+            folders = try await RustBackend.protectedStores(apps: false)
+            foldersState = .loaded(Date())
         } catch {
-            let now = Date()
-            let state: LoadState = Task.isCancelled ? .idle : .failed(error.localizedDescription)
-            mailState = state
-            photosState = state
-            documentsState = state
-            storesState = state
-            deepDuration = now.timeIntervalSince(started)
-            deepState = state
+            foldersState = Task.isCancelled ? .idle : .failed(error.localizedDescription)
         }
     }
 
@@ -717,7 +660,7 @@ final class ProtectionStore: ObservableObject {
 
     func scanPhotos() async {
         guard !photosState.isLoading else { return }
-        photosState = .loading("Hashing Photos originals…")
+        photosState = .loading("Comparing photos…")
         do {
             photos = try await RustBackend.photos(includeSimilar: photosSimilar)
             photosState = .loaded(Date())
@@ -747,7 +690,7 @@ final class ProtectionStore: ObservableObject {
 
     func scanStores() async {
         guard !storesState.isLoading else { return }
-        storesState = .loading("Checking apps and protected stores… (a minute or two)")
+        storesState = .loading("Checking apps… (a minute or two)")
         do {
             stores = try await RustBackend.protectedStores()
             storesState = .loaded(Date())
@@ -847,8 +790,8 @@ final class ProtectionStore: ObservableObject {
         if output.status == 0 || !output.stdout.isEmpty,
            let data = output.stdout.data(using: .utf8),
            let result = try? JSONDecoder().decode(DeepCleanResult.self, from: data) {
-            await scanStores()
-            let remaining = Set((kind == "deleted-user" ? stores?.deletedUsers : stores?.systemCaches)?.map(\.path) ?? [])
+            await scanFolders()
+            let remaining = Set((kind == "deleted-user" ? folders?.deletedUsers : folders?.systemCaches)?.map(\.path) ?? [])
             let after = items.filter { remaining.contains($0.path) }.reduce(Int64(0)) { $0 + $1.bytes }
             summary = ProtectionUI.summary(result, bytes: max(0, before - after))
         } else {

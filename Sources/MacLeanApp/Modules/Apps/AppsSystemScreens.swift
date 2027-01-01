@@ -37,13 +37,13 @@ struct AppsRunningScreen: View {
                     history: { _ in AppsStore.shared.runningMemoryHistory }
                 )
                 LiveStatTile(
-                    label: "App CPU", icon: "cpu", tint: Theme.warning,
+                    label: "App CPU", icon: "cpu", tint: Theme.look,
                     value: { _ in String(format: "%.1f%%", Self.totals().cpu) },
                     history: { _ in AppsStore.shared.runningCPUHistory }
                 )
                 StatTile(label: "Intel (Rosetta)", value: Format.count(store.running.filter { $0.arch == "x86_64" }.count), detail: "translated processes", icon: "cpu.fill")
             }
-            Card("Live usage", trailing: "last \(SystemMonitor.historyLength) samples") {
+            Card("Live usage") {
                 LiveChartView(
                     spec: LiveChartSpec(
                         series: [.init(label: "Memory", color: { _ in Theme.info }, values: { _ in AppsStore.shared.runningMemoryHistory })],
@@ -128,35 +128,35 @@ struct AppsRunningRow: View {
                     Text(app.name).font(Type.text(13, weight: .medium)).foregroundStyle(Theme.ink)
                     if app.isActive { RiskBadge(text: "front", tint: Theme.success) }
                     if app.isHidden { RiskBadge(text: "hidden", tint: Theme.muted) }
-                    if app.arch == "x86_64" { RiskBadge(text: "Intel", tint: Theme.warning) }
+                    if app.arch == "x86_64" { RiskBadge(text: "Intel", tint: Theme.look) }
                 }
-                Text("pid \(app.pid) · \(app.bundleID ?? "—") · up \(app.launched.map { Format.duration(Date().timeIntervalSince($0)) } ?? "—")")
+                Text("Open for \(app.launched.map { Format.duration(Date().timeIntervalSince($0)) } ?? "—")")
                     .font(Type.mono(10)).foregroundStyle(Theme.muted).lineLimit(1)
             }
             Spacer()
             LiveSlot(content: .spark(tint: { _ in Theme.info }, values: { _ in AppsStore.shared.pidMemory[pid] ?? [] }))
                 .frame(width: 80, height: 20)
             VStack(alignment: .trailing, spacing: 2) {
-                LiveText(.mono(12, weight: .semibold), align: .trailing, label: "Memory") { _ in
+                LiveText(.number(12, weight: .semibold), align: .trailing, label: "Memory") { _ in
                     Format.memory(AppsStore.shared.figures[pid]?.memory ?? 0)
                 }
-                LiveText(.mono(10), color: { _ in Theme.muted }, align: .trailing, label: "CPU") { _ in
+                LiveText(.number(10), color: { _ in Theme.muted }, align: .trailing, label: "CPU") { _ in
                     String(format: "%.1f%% CPU", AppsStore.shared.figures[pid]?.cpu ?? 0)
                 }
             }
             .frame(width: 90, alignment: .trailing)
             Button("Quit") { store.quit(pid: app.pid, force: false) }.buttonStyle(EditorialButtonStyle(kind: .ghost))
-            ConfirmButton(title: "Force Quit", message: "Unsaved work in \(app.name) will be lost.", kind: .inlineDanger) {
+            ConfirmButton(title: "Force Quit", message: "Unsaved work in \(app.name) will be lost.", kind: .inline) {
                 store.quit(pid: app.pid, force: true)
             }
             if let path = app.path, path.hasSuffix(".app") {
-                Button { nav.push(.apps(.appDetail(path))) } label: { Image(systemName: "chevron.right") }.buttonStyle(.plain).foregroundStyle(Theme.faint)
+                Button { nav.push(.apps(.appDetail(path))) } label: { Image(systemName: "chevron.right") }.buttonStyle(IconButtonStyle()).foregroundStyle(Theme.faint).help("Details").accessibilityLabel("Details of \(app.name)")
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.canvas))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.line, lineWidth: 1))
+        .background(Box().fill(Theme.canvas))
+        .overlay(Box().stroke(Theme.line, lineWidth: 1))
     }
 }
 
@@ -182,14 +182,14 @@ struct AppsLoginItemsScreen: View {
             }
         }()
         let chosen = all.filter { selected.contains($0.item.path) }
-        ScreenScaffold("Launch Items", subtitle: "Agents and daemons, matched to the apps that own them") {
+        ScreenScaffold("Startup Items by App", subtitle: "What each app starts in the background") {
             RefreshLine(state: store.launchState) { store.loadLaunchItems(force: true) }
         } content: {
             TileGrid {
                 StatTile(label: "Launch items", value: Format.count(all.count), icon: "power")
                 StatTile(label: "Belong to apps", value: Format.count(all.filter { $0.appPath != nil }.count), tint: Theme.info, icon: "link")
-                StatTile(label: "No installed app", value: Format.count(all.filter { $0.appPath == nil }.count), detail: "possible leftovers", tint: Theme.warning, icon: "questionmark.app")
-                StatTile(label: "Broken", value: Format.count(all.filter(\.item.broken).count), detail: "program missing", tint: Theme.danger, icon: "exclamationmark.triangle")
+                StatTile(label: "No installed app", value: Format.count(all.filter { $0.appPath == nil }.count), detail: "possible leftovers", tint: Theme.look, icon: "questionmark.app")
+                StatTile(label: "Broken", value: Format.count(all.filter(\.item.broken).count), detail: "program missing", tint: Theme.failures(all.filter(\.item.broken).count), icon: "exclamationmark.triangle")
             }
             Picker("Show", selection: $filter) {
                 Text("All").tag(0)
@@ -271,7 +271,7 @@ struct AppsUpdatesScreen: View {
         } content: {
             TileGrid {
                 StatTile(label: "macOS", value: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)", detail: ProcessInfo.processInfo.operatingSystemVersionString, icon: "apple.logo")
-                StatTile(label: "Pending", value: store.updatesState.loadedAt == nil ? "…" : Format.count(pending.count), unit: "updates", tint: pending.isEmpty ? Theme.success : Theme.warning, icon: "arrow.down.circle")
+                StatTile(label: "Pending", value: store.updatesState.loadedAt == nil ? "…" : Format.count(pending.count), unit: "updates", tint: pending.isEmpty ? Theme.success : Theme.look, icon: "laptopcomputer.and.arrow.down")
                 StatTile(label: "Installed history", value: Format.count(store.updateHistory.count), unit: "entries", icon: "clock.arrow.circlepath")
                 StatTile(label: "Checked", value: Format.relative(store.updatesState.loadedAt), icon: "checkmark.seal")
             }
@@ -309,7 +309,7 @@ struct AppsUpdatesScreen: View {
             if !store.updateHistory.isEmpty {
                 Card("Installation history", trailing: "most recent \(min(40, store.updateHistory.count))") {
                     ForEach(Array(store.updateHistory.suffix(40).reversed().enumerated()), id: \.offset) { item in
-                        Text(item.element).font(Type.mono(10)).foregroundStyle(Theme.muted).lineLimit(1)
+                        Text(item.element).font(Type.number(10)).foregroundStyle(Theme.muted).lineLimit(1)
                     }
                 }
             }

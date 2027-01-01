@@ -37,50 +37,12 @@ struct PrivacyCleanOptions: View {
     }
 }
 
+/// Says so when an action failed. What the system printed stays out of sight.
 struct PrivacyCommandCard: View {
     let output: PrivacyCommandOutput
 
     var body: some View {
-        Card(output.title, trailing: output.status == 0 ? "exit 0 · \(Format.relative(output.date))" : "exit \(output.status)") {
-            PrivacyCopyBlock(text: output.command)
-            if !output.output.isEmpty {
-                Text(output.output)
-                    .font(Type.mono(10))
-                    .foregroundStyle(output.status == 0 ? Theme.muted : Theme.danger)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                Text(output.status == 0 ? "Completed with no output." : "Failed with no output.")
-                    .font(Type.text(11)).foregroundStyle(output.status == 0 ? Theme.success : Theme.danger)
-            }
-        }
-    }
-}
-
-struct PrivacyCopyBlock: View {
-    let text: String
-
-    var body: some View {
-        HStack(alignment: .top) {
-            Text(text)
-                .font(Type.mono(10))
-                .foregroundStyle(Theme.ink)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
-                ToastCenter.shared.show("Copied command")
-            } label: {
-                Image(systemName: "doc.on.doc")
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(Theme.accent)
-            .help("Copy")
-        }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Theme.paper))
-        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.line))
+        if output.status != 0 { ErrorPanel(message: "\(output.title) didn't work. Please try again.") }
     }
 }
 

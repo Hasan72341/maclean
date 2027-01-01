@@ -25,8 +25,6 @@ enum MonitorRoute: Hashable {
     case thermal
     case powerAssertions
     case systemInfo
-    case activityLog
-    case samplingSettings
 }
 
 enum MonitorModule {
@@ -61,8 +59,6 @@ enum MonitorModule {
         case .thermal: MonitorThermalScreen()
         case .powerAssertions: MonitorAssertionsScreen()
         case .systemInfo: MonitorSystemInfoScreen()
-        case .activityLog: MonitorActivityScreen()
-        case .samplingSettings: MonitorSamplingScreen()
         }
     }
 
@@ -91,8 +87,6 @@ enum MonitorModule {
         case .thermal: return "Thermal & Uptime"
         case .powerAssertions: return "Sleep Blockers"
         case .systemInfo: return "System Info"
-        case .activityLog: return "Activity"
-        case .samplingSettings: return "Sampling"
         }
     }
 }
@@ -110,23 +104,18 @@ enum MonitorFmt {
     static func average(_ values: [Double]) -> Double { values.isEmpty ? 0 : values.reduce(0, +) / Double(values.count) }
 
     static func tint(forFraction value: Double) -> Color {
-        if value >= 0.85 { return Theme.danger }
-        if value >= 0.6 { return Theme.warning }
-        return Theme.success
+        Theme.load(value)
     }
 
     static func healthTint(_ score: Int) -> Color {
-        if score >= 80 { return Theme.success }
-        if score >= 55 { return Theme.warning }
-        return Theme.danger
+        Theme.health(score)
     }
 
     static func thermalTint(_ state: ProcessInfo.ThermalState) -> Color {
         switch state {
         case .nominal: return Theme.success
         case .fair: return Theme.info
-        case .serious: return Theme.warning
-        case .critical: return Theme.danger
+        case .serious, .critical: return Theme.danger
         @unknown default: return Theme.muted
         }
     }
@@ -160,7 +149,7 @@ struct MonitorLink<Content: View>: View {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(hovering ? Theme.accent : Theme.faint)
-                        .padding(10)
+                        .padding(7)
                 }
                 .contentShape(Rectangle())
         }
@@ -210,51 +199,12 @@ struct MonitorRankedProcessBar: View {
     }
 }
 
+/// Says so when an action failed. What the system printed stays out of sight.
 struct MonitorCommandCard: View {
     let output: MonitorCommandOutput
 
     var body: some View {
-        Card(output.title, trailing: output.status == 0 ? "exit 0" : "exit \(output.status)") {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text(output.command).font(Type.mono(10)).foregroundStyle(Theme.muted).textSelection(.enabled)
-                    Spacer()
-                    Button("Copy") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(output.command, forType: .string)
-                    }
-                    .buttonStyle(EditorialButtonStyle(kind: .inline))
-                }
-                ScrollView(.horizontal) {
-                    Text(output.output.isEmpty ? "(no output)" : output.output)
-                        .font(Type.mono(10))
-                        .foregroundStyle(output.status == 0 ? Theme.ink : Theme.danger)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                Text(Format.date(output.date)).font(Type.mono(9)).foregroundStyle(Theme.faint)
-            }
-        }
-    }
-}
-
-struct MonitorCopyCommand: View {
-    let command: String
-
-    var body: some View {
-        HStack {
-            Text(command).font(Type.mono(11)).foregroundStyle(Theme.ink).textSelection(.enabled)
-            Spacer()
-            Button("Copy") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(command, forType: .string)
-                ToastCenter.shared.show("Copied: \(command)")
-            }
-            .buttonStyle(EditorialButtonStyle(kind: .inline))
-        }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.paper))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.line))
+        if output.status != 0 { ErrorPanel(message: "\(output.title) didn't work. Please try again.") }
     }
 }
 

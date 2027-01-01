@@ -32,20 +32,76 @@ final class NavigationTests: XCTestCase {
 
     func testEveryIconIsASymbolTheSystemHas() {
         for destination in NavCatalog.all {
-            XCTAssertNotNil(
-                NSImage(systemSymbolName: destination.icon, accessibilityDescription: nil),
+            XCTAssertTrue(Glyph.exists(destination.icon),
                 "\(destination.title): no symbol named \(destination.icon)"
             )
         }
     }
 
-    func testEverySectionListsAHandfulOfPagesInTheSidebar() {
+    func testEverySectionHasAHandfulOfTabs() {
         for section in AppSection.allCases {
             let pinned = NavCatalog.pinned(in: section)
             XCTAssertGreaterThanOrEqual(pinned.count, 5, section.title)
-            XCTAssertLessThanOrEqual(pinned.count, 8, "\(section.title): a list to read at a glance, not another menu")
+            XCTAssertLessThanOrEqual(pinned.count, 7, "\(section.title): a list to read at a glance, not another menu")
             XCTAssertTrue(pinned.allSatisfy { $0.section == section && $0.route != nil })
         }
+    }
+
+    func testTabsThatDoNotFitGoOnInTheNextLine() {
+        let tabs = Array(repeating: CGSize(width: 100, height: 28), count: 5)
+        let wide = WrapRow.arrange(tabs, width: 1_000, spacing: 2, lineSpacing: 4)
+        XCTAssertEqual(wide.size, CGSize(width: 508, height: 28))
+        let narrow = WrapRow.arrange(tabs, width: 210, spacing: 2, lineSpacing: 4)
+        XCTAssertEqual(narrow.origins.map(\.y), [0, 0, 32, 32, 64], "every tab stays in sight")
+        XCTAssertLessThanOrEqual(narrow.size.width, 210)
+        XCTAssertEqual(WrapRow.arrange(tabs, width: 50, spacing: 2, lineSpacing: 4).origins.map(\.x), [0, 0, 0, 0, 0])
+    }
+
+    func testAPageBelongsToATabOfItsOwnSection() {
+        for page in NavCatalog.all {
+            guard let under = page.under else { continue }
+            XCTAssertFalse(page.pinned, page.title)
+            let tab = NavCatalog.destination(for: under)
+            XCTAssertEqual(tab?.section, page.section, page.title)
+            XCTAssertEqual(tab?.pinned, true, page.title)
+        }
+    }
+
+    func testTheTabOfAScreenIsThePageItWasOpenedFromOrBelongsTo() {
+        func tab(_ section: AppSection, _ path: Route...) -> String? {
+            SectionTabs.current(in: .init(section: section, path: path))?.title
+        }
+        XCTAssertNil(tab(.dashboard))
+        XCTAssertEqual(tab(.dashboard, .monitor(.processList), .monitor(.processDetail(1))), "Processes")
+        XCTAssertNil(tab(.dashboard, .monitor(.processDetail(1))))
+        XCTAssertEqual(tab(.dashboard, .monitor(.cores)), "CPU", "found by name")
+        XCTAssertEqual(tab(.dashboard, .monitor(.memoryOverview), .monitor(.processUsers)), "Memory", "where it was opened from comes first")
+        XCTAssertEqual(tab(.cleanup, .protection(.mailTrash), .protection(.mailbox("x"))), "Deep Clean")
+    }
+
+    func testProtectionIsAboutThreatsAndCleanupHasWhatCanBeCleaned() {
+        for route: ProtectionRoute in [.deepScan, .mailTrash, .photosDuplicates, .photoLibraries, .documentVersions, .deletedUsers, .systemCaches] {
+            XCTAssertEqual(NavCatalog.destination(for: .protection(route))?.section, .cleanup, "\(route)")
+        }
+    }
+
+    func testAThingHasOnePage() {
+        // Each of these used to be in two or three sections.
+        for title in ["Memory", "History", "Volumes", "Battery", "Sleep Blockers", "Login Items", "Trash Bins"] {
+            XCTAssertEqual(NavCatalog.all.filter { $0.title == title }.count, 1, title)
+        }
+        XCTAssertFalse(NavCatalog.all.contains { ["Trash", "CPU Load", "Energy", "Launch Items", "Activity", "Update Speed"].contains($0.title) })
+    }
+
+    @MainActor
+    func testGoingBackShowsAPageWhereItWasLeft() {
+        let nav = Navigator()
+        nav.push(.cleanup(.rulesCatalog))
+        XCTAssertFalse(nav.returning, "a page just opened starts at its top")
+        nav.back()
+        XCTAssertTrue(nav.returning)
+        nav.go(.space)
+        XCTAssertFalse(nav.returning)
     }
 
     // MARK: Search
@@ -60,29 +116,29 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(found("wifi").first, "Privacy/Wi-Fi Networks", "typed without its hyphen")
         XCTAssertEqual(found("wi-fi").first, "Privacy/Wi-Fi Networks")
         XCTAssertEqual(found("fda").first, "Settings/Full Disk Access", "by its initials")
-        XCTAssertEqual(found("space lens").first, "Space & Files/Space Lens")
-        XCTAssertEqual(found("lens").first, "Space & Files/Space Lens")
+        XCTAssertEqual(found("space lens").first, "Storage/Space Lens")
+        XCTAssertEqual(found("lens").first, "Storage/Space Lens")
         XCTAssertEqual(found("uninstall").first, "Applications/Applications", "by what it is for")
         XCTAssertEqual(found("SHORTCUTS").first, "Settings/Keyboard Shortcuts", "whatever the case")
-        XCTAssertEqual(found("  duplicates ").first, "Space & Files/Duplicates")
+        XCTAssertEqual(found("  duplicates ").first, "Storage/Duplicates")
         XCTAssertEqual(found("virus").first, "Protection/Protection")
-        XCTAssertEqual(found("malware").first, "Protection/Malware Corpus", "a name comes before another word for a screen")
+        XCTAssertEqual(found("malware").first, "Protection/Protection", "by what it is for")
     }
 
     func testAScreenThatExistsInSeveralSectionsIsOfferedInEach() {
-        // "tra" also starts Unused Translations; both Trash screens still lead.
-        XCTAssertEqual(Array(found("tra").prefix(2)), ["Cleanup/Trash Bins", "Space & Files/Trash"])
-        XCTAssertTrue(found("tra").prefix(4).contains("Protection/Mail Trash"))
-        XCTAssertEqual(Array(found("trash").prefix(3)), ["Space & Files/Trash", "Cleanup/Trash Bins", "Protection/Mail Trash"], "the very name typed comes first")
+        XCTAssertEqual(found("tra").first, "Cleanup/Trash Bins")
+        XCTAssertTrue(found("tra").prefix(4).contains("Cleanup/Mail Trash"))
+        XCTAssertEqual(Array(found("trash").prefix(2)), ["Cleanup/Trash Bins", "Cleanup/Mail Trash"])
         let login = found("login")
         XCTAssertEqual(login.first, "Performance/Login Items")
-        XCTAssertTrue(login.contains("Applications/Launch Items"), "found by another name for it")
+        XCTAssertTrue(login.contains("Performance/Startup Items"), "found by another name for it")
     }
 
     func testTheNameComesBeforeAKeywordAndASectionBeforeItsPages() {
         let memory = found("memory")
-        XCTAssertEqual(Array(memory.prefix(2)), ["Dashboard/Memory", "Performance/Memory"])
-        XCTAssertLessThan(memory.firstIndex(of: "Dashboard/Memory Pressure")!, memory.firstIndex(of: "Performance/Free Up RAM")!)
+        XCTAssertEqual(memory.first, "Monitor/Memory")
+        XCTAssertFalse(memory.contains("Performance/Memory"), "one page for memory")
+        XCTAssertLessThan(memory.firstIndex(of: "Monitor/Memory Pressure")!, memory.firstIndex(of: "Performance/Free Up RAM")!)
         let protection = found("protection")
         XCTAssertEqual(protection.first, "Protection/Protection")
         XCTAssertTrue(protection.contains("Protection/Findings"), "a section's name lists what is in it")
@@ -150,7 +206,7 @@ final class NavigationTests: XCTestCase {
         XCTAssertFalse(nav.canGoBack)
         XCTAssertFalse(nav.canGoForward)
         nav.back()
-        XCTAssertEqual(nav.location, .init(section: .dashboard))
+        XCTAssertEqual(nav.location, .init(section: .home))
 
         nav.push(.monitor(.cpuOverview))
         nav.go(.space, .space(.duplicates))
@@ -158,10 +214,10 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(nav.history.count, 3)
 
         nav.back()
-        XCTAssertEqual(nav.location, .init(section: .dashboard, path: [.monitor(.cpuOverview)]))
+        XCTAssertEqual(nav.location, .init(section: .dashboard, path: [.monitor(.cpuOverview)]), "a page opens in the section it belongs to")
         XCTAssertEqual(nav.forwardTarget?.title, "Duplicates")
         nav.back()
-        XCTAssertEqual(nav.location, .init(section: .dashboard))
+        XCTAssertEqual(nav.location, .init(section: .home))
         XCTAssertFalse(nav.canGoBack)
 
         nav.forward()
@@ -175,13 +231,13 @@ final class NavigationTests: XCTestCase {
     @MainActor
     func testASectionPickedInTheSidebarIsAPlaceToComeBackFrom() {
         let nav = Navigator()
-        nav.push(.monitor(.memoryOverview))
+        nav.push(.cleanup(.rulesCatalog))
         nav.section = .apps
         XCTAssertEqual(nav.history.count, 3)
         nav.section = .apps
         XCTAssertEqual(nav.history.count, 3, "the same place again is no move")
-        nav.section = .dashboard
-        XCTAssertEqual(nav.path, [.monitor(.memoryOverview)], "a section is shown where it was left")
+        nav.section = .home
+        XCTAssertEqual(nav.path, [.cleanup(.rulesCatalog)], "a section is shown where it was left")
         XCTAssertEqual(nav.backTarget, .init(section: .apps))
     }
 
@@ -194,25 +250,25 @@ final class NavigationTests: XCTestCase {
         nav.back()
         nav.go(.settings)
         XCTAssertFalse(nav.canGoForward)
-        XCTAssertEqual(nav.history, [.init(section: .dashboard), .init(section: .settings)])
+        XCTAssertEqual(nav.history, [.init(section: .home), .init(section: .settings)])
     }
 
     @MainActor
     func testGoingUpToTheScreenThisOneWasOpenedFromIsAStepBack() {
         let nav = Navigator()
-        nav.push(.apps(.allApps))
-        nav.push(.apps(.unusedApps))
+        nav.push(.cleanup(.scanResults))
+        nav.push(.cleanup(.rulesCatalog))
         XCTAssertTrue(nav.canGoUp)
         nav.pop()
-        XCTAssertEqual(nav.path, [.apps(.allApps)])
+        XCTAssertEqual(nav.path, [.cleanup(.scanResults)])
         XCTAssertEqual(nav.history.count, 3)
-        XCTAssertEqual(nav.backTarget, .init(section: .dashboard), "not back into the screen just left")
-        XCTAssertEqual(nav.forwardTarget?.title, Route.apps(.unusedApps).title)
+        XCTAssertEqual(nav.backTarget, .init(section: .home), "not back into the screen just left")
+        XCTAssertEqual(nav.forwardTarget?.title, Route.cleanup(.rulesCatalog).title)
         nav.popToRoot()
         XCTAssertFalse(nav.canGoBack)
         XCTAssertFalse(nav.canGoUp)
         nav.pop()
-        XCTAssertEqual(nav.location, .init(section: .dashboard))
+        XCTAssertEqual(nav.location, .init(section: .home))
     }
 
     @MainActor
@@ -272,7 +328,7 @@ final class NavigationTests: XCTestCase {
         nav.go(.dashboard, .monitor(.cpuOverview))
         nav.go(.space, .space(.lens("/")))
         nav.go(.settings)
-        XCTAssertEqual(nav.recents().map(\.title), ["CPU", "Duplicates", "Dashboard"], "a folder in Space Lens has no name to list")
+        XCTAssertEqual(nav.recents().map(\.title), ["CPU", "Duplicates", "Cleanup"], "a folder in Space Lens has no name to list")
         XCTAssertEqual(nav.recents(limit: 1).map(\.title), ["CPU"])
     }
 

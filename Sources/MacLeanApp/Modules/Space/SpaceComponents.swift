@@ -97,8 +97,8 @@ struct SpaceFileList: View {
                         Divider().opacity(0.4)
                     }
                 }
-                .background(RoundedRectangle(cornerRadius: 10).fill(Theme.canvas))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line))
+                .background(Box().fill(Theme.canvas))
+                .overlay(Box().stroke(Theme.line))
                 if shown.count > limit {
                     Button("Show \(min(400, shown.count - limit)) more (\(Format.count(shown.count - limit)) hidden)") { limit += 400 }
                         .buttonStyle(EditorialButtonStyle(kind: .inline))
@@ -121,7 +121,7 @@ struct SpaceFileList: View {
 
     private func row(_ file: SpaceFile) -> some View {
         let refusal = SpaceSafety.refusal(file.path)
-        let b = refusal != nil ? ("Protected", Theme.danger) : badge?(file)
+        let b = refusal != nil ? ("Protected", Theme.look) : badge?(file)
         return CheckRow(
             isOn: Binding(
                 get: { selection.contains(file.path) },
@@ -134,7 +134,7 @@ struct SpaceFileList: View {
             subtitle: detail?(file) ?? defaultDetail(file),
             value: showSizes ? Format.bytes(file.bytes) : nil,
             badge: b?.0,
-            badgeTint: b?.1 ?? Theme.warning,
+            badgeTint: b?.1 ?? Theme.look,
             selectable: refusal == nil,
             onOpen: {
                 nav.push(.space(file.isDirectory ? .lens(file.path) : .fileDetail(file.path)))
@@ -179,7 +179,7 @@ struct SpaceProgressPanel: View {
                     Text(title).font(Type.text(13, weight: .semibold)).foregroundStyle(Theme.ink)
                     if let info {
                         Text("\(Format.count(info.scanned)) items scanned · \(Format.count(info.matched)) found")
-                            .font(Type.mono(11, weight: .semibold)).foregroundStyle(Theme.accent).monospacedDigit()
+                            .font(Type.number(11, weight: .semibold)).foregroundStyle(Theme.accent).monospacedDigit()
                         if !info.current.isEmpty {
                             Text(Format.abbreviated(info.current)).font(Type.mono(10)).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
                         }
@@ -223,7 +223,7 @@ struct SpaceRootPicker: View {
                             }
                             .font(Type.text(11, weight: .medium))
                             .padding(.horizontal, 9).padding(.vertical, 5)
-                            .background(Capsule().fill(on ? Theme.accent.opacity(0.15) : Theme.line.opacity(0.4)))
+                            .background(Box().fill(on ? Theme.accent.opacity(0.15) : Theme.line.opacity(0.4)))
                             .foregroundStyle(on ? Theme.accent : Theme.ink)
                         }
                         .buttonStyle(.plain)
@@ -246,7 +246,7 @@ struct SpaceRootPicker: View {
                         Text(Format.abbreviated(path)).font(Type.mono(11)).lineLimit(1).truncationMode(.middle)
                         Spacer()
                         Button { roots.removeAll { $0 == path } } label: { Image(systemName: "xmark.circle") }
-                            .buttonStyle(.plain).foregroundStyle(Theme.muted)
+                            .buttonStyle(IconButtonStyle()).foregroundStyle(Theme.muted).help("Remove").accessibilityLabel("Remove \(Format.abbreviated(path))")
                     }
                 }
             }
@@ -263,14 +263,14 @@ struct SpaceChips<T: Hashable>: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Text(label.uppercased()).font(Type.label).tracking(1).foregroundStyle(Theme.muted)
+            Text(label).font(Type.label).foregroundStyle(Theme.muted)
             ForEach(Array(options.enumerated()), id: \.offset) { item in
                 let on = item.element.0 == value
                 Button { value = item.element.0 } label: {
                     Text(item.element.1)
                         .font(Type.text(11, weight: .medium))
                         .padding(.horizontal, 9).padding(.vertical, 4)
-                        .background(Capsule().fill(on ? Theme.ink : Theme.line.opacity(0.4)))
+                        .background(Box().fill(on ? Theme.ink : Theme.line.opacity(0.4)))
                         .foregroundStyle(on ? Theme.paper : Theme.ink)
                 }
                 .buttonStyle(.plain)
@@ -338,13 +338,13 @@ struct SpaceTreemap: View {
     private func block(_ item: SpaceTreemapItem, _ rect: CGRect) -> some View {
         let inner = rect.insetBy(dx: 1.5, dy: 1.5)
         return ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 6)
+            Box()
                 .fill(item.color.opacity(hovered == item.id ? 0.55 : 0.32))
-            RoundedRectangle(cornerRadius: 6).stroke(item.color.opacity(0.6), lineWidth: 1)
+            Box().stroke(item.color.opacity(0.6), lineWidth: 1)
             if inner.width > 60 && inner.height > 30 {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.label).font(Type.text(11, weight: .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
-                    Text(Format.bytes(item.bytes)).font(Type.mono(10)).foregroundStyle(Theme.muted)
+                    Text(Format.bytes(item.bytes)).font(Type.number(10)).foregroundStyle(Theme.muted)
                 }
                 .padding(6)
             }
@@ -353,13 +353,13 @@ struct SpaceTreemap: View {
         .offset(x: inner.minX, y: inner.minY)
         .contentShape(Rectangle())
         .onHover { hovered = $0 ? item.id : (hovered == item.id ? nil : hovered) }
-        .onTapGesture { item.action?() }
+        .actsAsButton("\(item.label), \(Format.bytes(item.bytes))") { item.action?() }
         .help("\(item.label) — \(Format.bytes(item.bytes))")
     }
 }
 
 enum SpacePalette {
-    static let colors: [Color] = [Theme.accent, Theme.info, Theme.success, Theme.warning, Theme.plum, Theme.danger, Theme.sand, Theme.muted]
+    static let colors: [Color] = Theme.ramp
     static func color(_ index: Int) -> Color { colors[index % colors.count] }
 }
 
@@ -372,10 +372,10 @@ struct SpaceThumbnail: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 8).fill(Theme.line.opacity(0.4))
+            Box().fill(Theme.line.opacity(0.4))
             if let image {
                 Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .clipShape(Box())
             } else {
                 Image(systemName: "photo").foregroundStyle(Theme.faint)
             }

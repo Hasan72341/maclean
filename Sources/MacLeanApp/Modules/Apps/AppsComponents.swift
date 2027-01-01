@@ -34,38 +34,42 @@ struct AppsAppRow: View {
                         .foregroundStyle(isOn.wrappedValue ? Theme.accent : Theme.faint)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Select \(app.name)")
+                .accessibilityValue(isOn.wrappedValue ? "Selected" : "Not selected")
             }
             AppsIcon(path: app.path, size: 28)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(app.name).font(Type.text(13, weight: .medium)).foregroundStyle(Theme.ink).lineLimit(1)
                     if let version = app.version {
-                        Text(version).font(Type.mono(10)).foregroundStyle(Theme.faint).lineLimit(1)
+                        Text(version).font(Type.number(10)).foregroundStyle(Theme.faint).lineLimit(1)
                     }
                     if let badge { RiskBadge(text: badge, tint: badgeTint) }
                 }
-                Text(app.bundleID ?? Format.abbreviated(app.path))
-                    .font(Type.mono(10)).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
+                Text(app.vendor)
+                    .font(Type.text(11)).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 2) {
-                Text(Format.bytes(app.bytes)).font(Type.mono(12, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
+                Text(Format.bytes(app.bytes)).font(Type.number(12, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
                 Text(trailing ?? "Used \(Format.relative(app.lastUsed))")
                     .font(Type.text(10)).foregroundStyle(Theme.faint).lineLimit(1)
             }
             if hovering {
                 Button { EngineActions.reveal(app.path) } label: { Image(systemName: "magnifyingglass") }
-                    .buttonStyle(.plain).foregroundStyle(Theme.muted).help("Reveal in Finder")
+                    .buttonStyle(IconButtonStyle()).foregroundStyle(Theme.muted).help("Reveal in Finder")
             }
             Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.faint)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 8).fill(hovering ? Theme.line.opacity(0.4) : Theme.canvas))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.line, lineWidth: 1))
+        .background(Box().fill(hovering ? Theme.line.opacity(0.4) : Theme.canvas))
+        .overlay(Box().stroke(Theme.line, lineWidth: 1))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture { nav.push(.apps(.appDetail(app.path))) }
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(named: "Show details") { nav.push(.apps(.appDetail(app.path))) }
     }
 }
 
@@ -76,7 +80,6 @@ struct AppsStateGate<Content: View>: View {
     var emptyIcon: String = "checkmark.circle"
     var emptyTitle: String = "Nothing found"
     var emptyMessage: String? = nil
-    var errorDetails: String? = nil
     var errorSolution: String? = nil
     var errorSolutionTitle: String? = nil
     var errorSolutionAction: (() -> Void)? = nil
@@ -93,7 +96,6 @@ struct AppsStateGate<Content: View>: View {
             ErrorPanel(
                 message: message,
                 solution: errorSolution,
-                details: errorDetails,
                 solutionTitle: errorSolutionTitle,
                 solutionAction: errorSolutionAction,
                 retry: retry
@@ -115,7 +117,7 @@ struct AppsCopyBox: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(title.uppercased()).font(Type.label).tracking(1).foregroundStyle(Theme.muted)
+                Text(title).font(Type.label).foregroundStyle(Theme.muted)
                 Spacer()
                 Button("Copy") {
                     NSPasteboard.general.clearContents()
@@ -131,7 +133,7 @@ struct AppsCopyBox: View {
                     .textSelection(.enabled)
                     .padding(10)
             }
-            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.paper))
+            .background(Box().fill(Theme.paper))
         }
     }
 }
@@ -148,20 +150,20 @@ struct AppsAdminPanel: View {
         let eligible = paths.filter(AppsAdmin.isEligible)
         if !eligible.isEmpty {
             Card("Needs administrator rights", trailing: "\(eligible.count) item\(eligible.count == 1 ? "" : "s")") {
-                Text("Owned by root, so removing them takes your administrator password.")
+                Text("Removing these takes your administrator password.")
                     .font(Type.text(12)).foregroundStyle(Theme.muted)
                 ForEach(eligible, id: \.self) { path in
                     HStack {
-                        Image(systemName: "lock").foregroundStyle(Theme.warning)
+                        Image(systemName: "lock").foregroundStyle(Theme.look)
                         Text(path).font(Type.mono(10)).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.middle)
                         Spacer()
-                        Button { EngineActions.reveal(path) } label: { Image(systemName: "magnifyingglass") }.buttonStyle(.plain)
+                        Button { EngineActions.reveal(path) } label: { Image(systemName: "magnifyingglass") }.buttonStyle(IconButtonStyle()).help("Reveal in Finder").accessibilityLabel("Reveal in Finder")
                     }
                 }
                 HStack {
                     ConfirmButton(
                         title: settings.removal.adminActionTitle,
-                        message: "\(eligible.count) root-owned item(s) will be \(settings.removal.done).",
+                        message: "\(eligible.count) item(s) will be \(settings.removal.done).",
                         kind: .destructive,
                         disabled: busy
                     ) {
@@ -173,7 +175,6 @@ struct AppsAdminPanel: View {
                     }
                     if busy { ProgressView().controlSize(.small) }
                 }
-                AppsCopyBox(title: "Terminal commands", text: AppsAdmin.sudoText(for: eligible, permanent: settings.permanentDelete))
                 if let output = store.lastAdminOutput {
                     AppsCopyBox(title: "Last administrator output", text: output)
                 }
@@ -193,13 +194,13 @@ struct AppsArtifactRow: View {
             subtitle: "\(artifact.group) · \(Format.count(artifact.files)) file\(artifact.files == 1 ? "" : "s") · modified \(Format.relative(artifact.modified))",
             value: Format.bytes(artifact.bytes),
             badge: AppsAdmin.isEligible(artifact.path) ? "root" : (artifact.autoselect ? nil : "review"),
-            badgeTint: AppsAdmin.isEligible(artifact.path) ? Theme.danger : Theme.warning,
+            badgeTint: Theme.look,
             onReveal: { EngineActions.reveal(artifact.path) }
         )
     }
 }
 
 enum AppsPalette {
-    static let colors: [Color] = [Theme.accent, Theme.info, Theme.success, Theme.warning, Theme.danger, Theme.muted]
+    static let colors: [Color] = Theme.ramp
     static func color(_ index: Int) -> Color { colors[index % colors.count] }
 }

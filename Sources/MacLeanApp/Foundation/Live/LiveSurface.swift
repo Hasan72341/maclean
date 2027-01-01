@@ -184,32 +184,55 @@ private struct LiveFallback: View {
     private static let bleed: CGFloat = 8
 
     var body: some View {
+        // Painted here rather than inside the `ForEach`: the bands are the same
+        // from one sample to the next, and SwiftUI then keeps the old picture.
         let source = LiveSource.shared
+        let painted = bands.map { Self.paint($0, from: source) }
+        let spoken = items.enumerated().compactMap { index, item in
+            Self.spoken(item.content, from: source).map { Spoken(id: index, rect: item.rect, label: $0.label, value: $0.value) }
+        }
         ZStack(alignment: .topLeading) {
-            ForEach(bands) { band in
-                let frame = band.frame.insetBy(dx: -Self.bleed, dy: -Self.bleed)
-                let ops = band.items.flatMap {
-                    LiveCanvas.paint($0.content, in: $0.rect.offsetBy(dx: -frame.minX, dy: -frame.minY), from: source)
-                }
+            ForEach(painted) { band in
                 Canvas { context, _ in
-                    for op in ops { Self.draw(op, in: &context) }
+                    for op in band.ops { Self.draw(op, in: &context) }
                 }
-                .frame(width: frame.width, height: frame.height)
-                .offset(x: frame.minX, y: frame.minY)
+                .frame(width: band.frame.width, height: band.frame.height)
+                .offset(x: band.frame.minX, y: band.frame.minY)
                 .accessibilityHidden(true)
             }
-            ForEach(Array(items.enumerated()), id: \.offset) { item in
-                if let spoken = Self.spoken(item.element.content, from: source) {
-                    Color.clear
-                        .frame(width: max(1, item.element.rect.width), height: max(1, item.element.rect.height))
-                        .offset(x: item.element.rect.minX, y: item.element.rect.minY)
-                        .accessibilityElement()
-                        .accessibilityLabel(spoken.label)
-                        .accessibilityValue(spoken.value)
-                }
+            ForEach(spoken) { item in
+                Color.clear
+                    .frame(width: max(1, item.rect.width), height: max(1, item.rect.height))
+                    .offset(x: item.rect.minX, y: item.rect.minY)
+                    .accessibilityElement()
+                    .accessibilityLabel(item.label)
+                    .accessibilityValue(item.value)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    /// A band and what it shows now.
+    private struct Painted: Identifiable {
+        var id: LiveBand.ID
+        var frame: CGRect
+        var ops: [LiveOp]
+    }
+
+    /// A slot as VoiceOver reads it now.
+    private struct Spoken: Identifiable {
+        var id: Int
+        var rect: CGRect
+        var label: String
+        var value: String
+    }
+
+    private static func paint(_ band: LiveBand, from source: LiveSource) -> Painted {
+        let frame = band.frame.insetBy(dx: -bleed, dy: -bleed)
+        let ops = band.items.flatMap {
+            LiveCanvas.paint($0.content, in: $0.rect.offsetBy(dx: -frame.minX, dy: -frame.minY), from: source)
+        }
+        return Painted(id: band.id, frame: frame, ops: ops)
     }
 
     /// What VoiceOver says for a slot, if it has a name.

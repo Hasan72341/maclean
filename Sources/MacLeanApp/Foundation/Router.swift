@@ -1,57 +1,82 @@
 import SwiftUI
 
-/// Top-level sidebar sections. Each section owns its own back stack, so
-/// switching sections and coming back restores where you were.
+/// The nine parts of the app, in the order of the sidebar and of ⌘1 to ⌘9.
+/// Each owns its own back stack, so switching and coming back restores where
+/// you were.
 enum AppSection: String, CaseIterable, Identifiable, Hashable {
-    case dashboard
     case cleanup
+    case space
     case apps
     case developer
-    case privacy
+    case dashboard
     case performance
-    case space
     case protection
+    case privacy
     case settings
+
+    /// Where the window opens.
+    static let home = AppSection.cleanup
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .dashboard: return "Dashboard"
         case .cleanup: return "Cleanup"
+        case .space: return "Storage"
         case .apps: return "Applications"
         case .developer: return "Developer"
-        case .privacy: return "Privacy"
+        case .dashboard: return "Monitor"
         case .performance: return "Performance"
-        case .space: return "Space & Files"
         case .protection: return "Protection"
+        case .privacy: return "Privacy"
         case .settings: return "Settings"
         }
     }
 
     var icon: String {
         switch self {
-        case .dashboard: return "gauge.with.dots.needle.67percent"
-        case .cleanup: return "archivebox"
-        case .apps: return "square.stack.3d.up"
-        case .developer: return "chevron.left.forwardslash.chevron.right"
-        case .privacy: return "hand.raised"
-        case .performance: return "speedometer"
+        case .cleanup: return Glyph.broom.rawValue
         case .space: return "internaldrive"
+        case .apps: return "square.grid.2x2"
+        case .developer: return Glyph.developer.rawValue
+        case .dashboard: return "waveform.path.ecg.rectangle"
+        case .performance: return "speedometer"
         case .protection: return "shield.lefthalf.filled"
+        case .privacy: return "hand.raised"
         case .settings: return "gearshape"
         }
     }
 
-    var group: String {
+    /// What it is for, which is how the sidebar groups it.
+    var group: SectionGroup {
         switch self {
-        case .dashboard: return "Overview"
-        case .cleanup, .apps, .developer, .privacy: return "Clean"
-        case .performance, .space: return "Speed & Space"
-        case .protection: return "Security"
-        case .settings: return "App"
+        case .cleanup, .space, .apps, .developer: return .room
+        case .dashboard, .performance: return .mac
+        case .protection, .privacy: return .safety
+        case .settings: return .app
         }
     }
+}
+
+/// The groups of the sidebar: what somebody opens MacLean to do.
+enum SectionGroup: String, CaseIterable, Identifiable {
+    case room
+    case mac
+    case safety
+    case app
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .room: return "Free up space"
+        case .mac: return "This Mac"
+        case .safety: return "Safety"
+        case .app: return "MacLean"
+        }
+    }
+
+    var sections: [AppSection] { AppSection.allCases.filter { $0.group == self } }
 }
 
 /// Every pushable screen in the app. Each module defines its own route enum in
@@ -88,7 +113,7 @@ enum Route: Hashable {
 ///
 /// Two ways back, as in a file browser: `pop` goes up to the screen this one
 /// was opened from, and `back` returns to wherever the window was before,
-/// which may be another section (a tile on the dashboard that opens Space,
+/// which may be another section (a tile of Monitor that opens Storage,
 /// a search result, a page picked in the sidebar).
 @MainActor
 final class Navigator: ObservableObject {
@@ -103,12 +128,14 @@ final class Navigator: ObservableObject {
         var title: String { path.last?.title ?? section.title }
     }
 
-    @Published private(set) var location = Location(section: .dashboard)
+    @Published private(set) var location = Location(section: .home)
     private var stacks: [AppSection: [Route]] = [:]
 
     /// The places visited, oldest first, and which of them is showing.
-    private(set) var history: [Location] = [Location(section: .dashboard)]
+    private(set) var history: [Location] = [Location(section: .home)]
     private(set) var cursor = 0
+    /// The window came back to this screen, so it shows where it was left.
+    private(set) var returning = false
     static let historyLimit = 100
 
     var section: AppSection {
@@ -124,8 +151,15 @@ final class Navigator: ObservableObject {
     var backTarget: Location? { canGoBack ? history[cursor - 1] : nil }
     var forwardTarget: Location? { canGoForward ? history[cursor + 1] : nil }
 
+    /// Opens a screen from the one showing. A page that belongs to another
+    /// section opens there, so the sidebar always says where the window is;
+    /// Back returns here.
     func push(_ route: Route) {
-        move(to: Location(section: section, path: path + [route]))
+        if let page = NavCatalog.destination(for: route), page.section != section {
+            open(page)
+        } else {
+            move(to: Location(section: section, path: path + [route]))
+        }
     }
 
     /// Up one screen.
@@ -177,6 +211,7 @@ final class Navigator: ObservableObject {
     /// replace forward history and publish the section and path together.
     private func move(to target: Location, up: Bool = false) {
         guard target != location else { return }
+        returning = up
         if up, cursor > 0, history[cursor - 1] == target {
             cursor -= 1
         } else {
@@ -191,6 +226,7 @@ final class Navigator: ObservableObject {
     private func travel(to index: Int) {
         guard history.indices.contains(index), index != cursor else { return }
         cursor = index
+        returning = true
         show(history[index])
     }
 

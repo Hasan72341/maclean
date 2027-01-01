@@ -39,7 +39,8 @@ final class HomebrewStore: ObservableObject {
     @Published private(set) var tapsState: LoadState = .idle
 
     @Published private(set) var busy: Set<String> = []
-    @Published private(set) var lastOutput: String?
+    /// What the last check found, one line each; nil before the first check.
+    @Published private(set) var checkFindings: [String]?
     /// The last failure of each kind of request, cleared when that request
     /// next succeeds, so a panel shows its own error and not another's.
     @Published private(set) var issues: [HomebrewOperation: HomebrewIssue] = [:]
@@ -272,7 +273,17 @@ final class HomebrewStore: ObservableObject {
 
     func doctor() async {
         await act("doctor") {
-            try await RustBackend.brewDoctor()
+            let action = try await RustBackend.brewDoctor()
+            checkFindings = Self.findings(in: action.output)
+            return action
+        }
+    }
+
+    /// The headline of each problem `brew doctor` reports.
+    nonisolated static func findings(in output: String) -> [String] {
+        output.split(separator: "\n").compactMap { line in
+            for mark in ["Warning: ", "Error: "] where line.hasPrefix(mark) { return String(line.dropFirst(mark.count)) }
+            return nil
         }
     }
 
@@ -282,12 +293,11 @@ final class HomebrewStore: ObservableObject {
         defer { busy.remove(key) }
         do {
             let action = try await work()
-            lastOutput = action.output
             issues[.action] = nil
             var summary = RemovalSummary()
             summary.removed = action.apply ? 1 : 0
             ActivityLog.shared.record("Homebrew", action.command, summary, detail: action.output)
-            ToastCenter.shared.show(action.apply ? "Homebrew: \(action.command)" : action.command)
+            ToastCenter.shared.show("Homebrew: done")
         } catch {
             let issue = fail(.action, error)
             ToastCenter.shared.show("\(issue.message) — \(issue.solution)", error: true)

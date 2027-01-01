@@ -11,13 +11,13 @@ enum DeveloperModule {
     static let tools: [(id: String, name: String, icon: String, keywords: String)] = [
         ("xcode", "Xcode", "hammer",
          "xcode derived data deriveddata archives simulators device support ios swift swiftpm previews"),
-        ("android", "Android Studio", "iphone.gen3",
+        ("android", "Android Studio", Glyph.phone.rawValue,
          "android studio emulators avd sdk system images ndk gradle kotlin"),
-        ("packages", "Package Caches", "shippingbox.circle",
+        ("packages", "Package Caches", "shippingbox",
          "npm yarn pnpm bun pip uv poetry go cargo cocoapods carthage maven composer pub flutter deno caches"),
-        ("editors", "Editors & IDEs", "chevron.left.slash.chevron.right",
+        ("editors", "Editors & IDEs", "curlybraces",
          "jetbrains intellij pycharm webstorm vs code vscode cursor windsurf vscodium caches logs"),
-        ("docker", "Docker", "cube.box", "docker containers images volumes docker.raw"),
+        ("docker", "Docker", "square.stack.3d.up", "docker containers images volumes docker.raw"),
     ]
 
     /// What a tool leaves on disk, in a few words: the hub row and the tool

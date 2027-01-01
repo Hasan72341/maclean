@@ -94,9 +94,9 @@ final class RustBackendTests: XCTestCase {
         XCTAssertEqual(report.totalBytes, report.mailboxes.reduce(0) { $0 + $1.bytes })
     }
 
-    func testDecodesDeepReport() async throws {
-        let directory = try TempDirectory()
-        let report = try await RustBackend.deep(includeSimilar: false, binary: try fixtureScript("deep.json", in: directory))
+    func testDecodesDeepReport() throws {
+        let file = try XCTUnwrap(Bundle.module.url(forResource: "deep", withExtension: "json", subdirectory: "Fixtures"))
+        let report = try RustBackend.makeDecoder().decode(DeepReport.self, from: Data(contentsOf: file))
         XCTAssertFalse(report.photos.libraries.isEmpty)
         XCTAssertEqual(report.protectedStores.systemCaches.count, 2)
     }

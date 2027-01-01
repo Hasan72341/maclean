@@ -16,7 +16,7 @@ struct AppUpdate: Decodable, Identifiable, Hashable, Sendable {
     var sourceLabel: String {
         switch source {
         case "homebrew": return "HOMEBREW"
-        case "appStore": return "APP STORE"
+        case "appStore": return "App Store"
         default: return "SPARKLE"
         }
     }

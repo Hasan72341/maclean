@@ -44,6 +44,10 @@ strip -x "$APP/Contents/MacOS/"* 2>/dev/null || true
 if [[ -d "$BIN_DIR/maclean_MacLeanCore.bundle" ]]; then
   cp -R "$BIN_DIR/maclean_MacLeanCore.bundle" "$APP/Contents/Resources/"
 fi
+# The interface typeface.
+APP_BUNDLE="$BIN_DIR/maclean_MacLeanApp.bundle"
+[[ -d "$APP_BUNDLE" ]] || { echo "missing app resources: $APP_BUNDLE" >&2; exit 1; }
+cp -R "$APP_BUNDLE" "$APP/Contents/Resources/"
 # The YARA engine lives once, in Resources/bin (the engine looks there first).
 BUNDLE_BIN="$(find "$APP/Contents/Resources/maclean_MacLeanCore.bundle" -maxdepth 5 -type d -name bin | head -1)"
 if [[ -n "$BUNDLE_BIN" && -d "$BUNDLE_BIN" ]]; then

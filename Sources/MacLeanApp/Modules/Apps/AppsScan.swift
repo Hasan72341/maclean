@@ -338,10 +338,6 @@ enum AppsAdmin {
         }
     }
 
-    static func sudoText(for paths: [String], permanent: Bool = RemovalPreference.permanent) -> String {
-        commands(for: paths, permanent: permanent).map { "sudo sh -c \(quote($0))" }.joined(separator: "\n")
-    }
-
     /// Runs through the shared administrator grant. Returns (success, output).
     static func remove(_ paths: [String], permanent: Bool = RemovalPreference.permanent) -> (Bool, String) {
         let cmds = commands(for: paths, permanent: permanent)

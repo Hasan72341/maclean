@@ -201,14 +201,14 @@ enum SystemPane: Hashable {
     var icon: String {
         switch self {
         case .privacy, .privacySecurity, .fileVault: return "hand.raised"
-        case .battery: return "battery.75percent"
+        case .battery: return "battery.75"
         case .network, .wifi: return "network"
         case .bluetooth: return "dot.radiowaves.left.and.right"
         case .storage, .startupDisk: return "internaldrive"
         case .spotlight: return "magnifyingglass"
         case .timeMachine: return "clock.arrow.circlepath"
         case .notifications: return "bell.badge"
-        case .softwareUpdate: return "arrow.down.circle"
+        case .softwareUpdate: return "laptopcomputer.and.arrow.down"
         default: return "gearshape"
         }
     }
@@ -300,7 +300,6 @@ enum SystemPane: Hashable {
             switch r {
             case .startupItems, .userAgents, .globalAgents, .launchDaemons, .brokenItems, .runningItems, .loginItems, .startupItemDetail:
                 return .loginItems
-            case .energy, .sleepAssertions: return .battery
             case .rebuildSpotlight: return .spotlight
             case .snapshots, .thinSnapshots: return .timeMachine
             case .verifyDisk: return .storage
@@ -308,7 +307,6 @@ enum SystemPane: Hashable {
             }
         case .space(let r):
             switch r {
-            case .volumes, .diskActivity, .trash: return .storage
             case .mailAttachments, .mailAccount: return .privacy(.fullDiskAccess)
             default: return nil
             }
@@ -448,7 +446,7 @@ struct SystemSettingsLink: View {
             .foregroundStyle(hovering ? Theme.accent : Theme.muted)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.line.opacity(hovering ? 0.6 : 0.35)))
+            .background(Box().fill(Theme.line.opacity(hovering ? 0.6 : 0.35)))
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }

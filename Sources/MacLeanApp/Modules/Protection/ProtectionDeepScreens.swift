@@ -2,69 +2,6 @@ import AppKit
 import MacLeanCore
 import SwiftUI
 
-// MARK: - Deep scan overview
-
-struct ProtectionDeepScanScreen: View {
-    @ObservedObject private var store = ProtectionStore.shared
-
-    var body: some View {
-        let mailBytes = store.mail?.totalBytes ?? 0
-        let photoBytes = store.photos?.wastedBytes ?? 0
-        let docBytes = store.documents?.selectedBytes ?? 0
-        let deletedBytes = store.stores?.deletedUsers.reduce(0) { $0 + $1.bytes } ?? 0
-        let cacheBytes = store.stores?.systemCaches.reduce(0) { $0 + $1.bytes } ?? 0
-        let thinBytes = store.stores?.universalSavings ?? 0
-        ScreenScaffold("Deep Scan", subtitle: "Protected stores other cleaners skip") {
-            RefreshLine(state: store.deepState) { Task { await store.runDeepScan() } }
-        } content: {
-            TileGrid {
-                StatTile(label: "Reclaimable", value: Format.bytes(ProtectionDeepTotals.reclaimable(store)), tint: Theme.accent, icon: "scope")
-                StatTile(label: "Mail Trash", value: Format.bytes(mailBytes), detail: "\(store.mail?.mailboxes.count ?? 0) mailboxes", icon: "envelope")
-                StatTile(label: "Photos duplicates", value: Format.bytes(photoBytes), detail: "\(store.photos?.exactGroups.count ?? 0) groups", icon: "photo.on.rectangle")
-                StatTile(label: "Document versions", value: Format.bytes(docBytes), detail: "\(store.documents?.files.count ?? 0) documents", icon: "doc.on.doc")
-                StatTile(label: "System stores", value: Format.bytes(deletedBytes + cacheBytes), detail: store.stores?.isRoot == true ? "running as root" : "admin needed", icon: "lock.shield")
-                StatTile(label: "Universal savings", value: Format.bytes(thinBytes), detail: "\(store.stores?.universalBinaries.count ?? 0) binaries", icon: "cpu")
-                StatTile(label: "Scan time", value: store.deepDuration.map { Format.duration($0) } ?? "—", icon: "timer")
-            }
-            Toggle("Include visually similar photos (slower)", isOn: $store.photosSimilar).font(Type.text(12))
-            if store.deepState.isLoading {
-                LoadingPanel(text: "Deep scan in progress…")
-            } else if store.deepState == .idle && store.mail == nil {
-                EmptyPanel(icon: "scope", title: "Run a deep scan", message: "Measures Mail Trash, Photos duplicates, document versions, deleted-user installers, system caches and universal binaries.",
-                           actionTitle: "Start Deep Scan") { Task { await store.runDeepScan() } }
-            }
-            if store.mail != nil || store.stores != nil {
-                Card("Composition") {
-                    StackedBar(segments: [
-                        .init(label: "Mail", value: Double(mailBytes), color: Theme.info, text: Format.bytes(mailBytes)),
-                        .init(label: "Photos", value: Double(photoBytes), color: Theme.accent, text: Format.bytes(photoBytes)),
-                        .init(label: "Versions", value: Double(docBytes), color: Theme.warning, text: Format.bytes(docBytes)),
-                        .init(label: "Deleted users", value: Double(deletedBytes), color: Theme.danger, text: Format.bytes(deletedBytes)),
-                        .init(label: "System caches", value: Double(cacheBytes), color: Theme.muted, text: Format.bytes(cacheBytes)),
-                        .init(label: "Universal", value: Double(thinBytes), color: Theme.success, text: Format.bytes(thinBytes)),
-                    ])
-                }
-            }
-            VStack(spacing: 8) {
-                NavRow(icon: "envelope", title: "Mail Trash", subtitle: "Deleted messages still on disk", value: Format.bytes(mailBytes), route: .protection(.mailTrash))
-                NavRow(icon: "photo.on.rectangle", title: "Photos duplicates", subtitle: "Identical originals inside Photos libraries", value: Format.bytes(photoBytes), route: .protection(.photosDuplicates))
-                NavRow(icon: "doc.on.doc", title: "Document versions", subtitle: "Redundant autosave revisions", value: Format.bytes(docBytes), route: .protection(.documentVersions))
-                NavRow(icon: "person.crop.circle.badge.xmark", title: "Deleted users", subtitle: "/Users/DeletedUsers disk images", value: Format.bytes(deletedBytes), route: .protection(.deletedUsers))
-                NavRow(icon: "internaldrive", title: "System caches & logs", subtitle: "/Library/Caches, /var/log, diagnostics", value: Format.bytes(cacheBytes), route: .protection(.systemCaches))
-                NavRow(icon: "cpu", title: "Universal binaries", subtitle: "Unused architecture slices in apps", value: Format.bytes(thinBytes), route: .protection(.universalBinaries))
-                NavRow(icon: "character.bubble", title: "Unused translations", subtitle: "Languages apps ship that you never read",
-                       value: store.translations.map { Format.bytes($0.bytes + $0.adminBytes) }, route: .protection(.translations))
-            }
-            if let errors = store.stores?.errors, !errors.isEmpty {
-                Card("Scanner notes", trailing: "\(errors.count)") {
-                    ForEach(errors.prefix(12), id: \.self) { Text($0).font(Type.text(11)).foregroundStyle(Theme.muted) }
-                }
-            }
-        }
-        .task { if store.deepState == .idle && store.mail == nil { await store.runDeepScan() } }
-    }
-}
-
 // MARK: - Mail Trash
 
 struct ProtectionMailTrashScreen: View {
@@ -212,7 +149,7 @@ struct ProtectionPhotosScreen: View {
             FailureList(failures: failures)
             TileGrid {
                 StatTile(label: "Reclaimable", value: Format.bytes(report?.wastedBytes ?? 0), tint: Theme.accent, icon: "photo.on.rectangle")
-                StatTile(label: "Exact groups", value: Format.count(groups.count), icon: "square.on.square")
+                StatTile(label: "Exact groups", value: Format.count(groups.count), icon: "doc.on.doc")
                 StatTile(label: "Duplicate files", value: Format.count(groups.reduce(0) { $0 + $1.group.paths.count - 1 }), icon: "doc.on.doc")
                 StatTile(label: "Libraries", value: Format.count(report?.libraries.count ?? 0),
                          detail: "\(Format.count(report?.libraries.reduce(0) { $0 + $1.originalFiles } ?? 0)) originals", icon: "photo.stack")
@@ -225,7 +162,7 @@ struct ProtectionPhotosScreen: View {
             if let error = report?.error { ErrorPanel(message: error) }
             NavRow(icon: "photo.stack", title: "Libraries", value: Format.count(report?.libraries.count ?? 0), route: .protection(.photoLibraries))
             if store.photosState.isLoading && report == nil {
-                LoadingPanel(text: "Hashing Photos originals…")
+                LoadingPanel(text: "Comparing photos…")
             } else if groups.isEmpty {
                 EmptyPanel(icon: "checkmark.circle", title: report == nil ? "Not scanned" : "No exact duplicates")
             } else {
@@ -252,7 +189,7 @@ struct ProtectionPhotosScreen: View {
                         HStack {
                             Text("\(group.paths.count) photos · \(URL(fileURLWithPath: group.paths.first ?? "").lastPathComponent)").font(Type.text(12))
                             Spacer()
-                            Text(Format.bytes(group.bytes)).font(Type.mono(11))
+                            Text(Format.bytes(group.bytes)).font(Type.number(11))
                             Button("Reveal") { EngineActions.reveal(group.paths.first ?? "") }.buttonStyle(EditorialButtonStyle(kind: .inline))
                         }
                     }
@@ -285,20 +222,19 @@ struct ProtectionPhotoGroupScreen: View {
                 Button("Open First") { EngineActions.open(ordered.first ?? "") }.buttonStyle(EditorialButtonStyle(kind: .secondary))
             } content: {
                 TileGrid {
-                    StatTile(label: "Copies", value: "\(ordered.count)", icon: "square.on.square")
+                    StatTile(label: "Copies", value: "\(ordered.count)", icon: "doc.on.doc")
                     StatTile(label: "File size", value: Format.bytes(group.size), icon: "doc")
                     StatTile(label: "Reclaimable", value: Format.bytes(group.size * Int64(ordered.count - 1)), tint: Theme.accent, icon: "arrow.down.circle")
                 }
                 Card("Files") {
                     ForEach(Array(ordered.enumerated()), id: \.offset) { index, path in
                         HStack {
-                            RiskBadge(text: index == 0 ? "KEEP" : "REMOVE", tint: index == 0 ? Theme.success : Theme.danger)
+                            RiskBadge(text: index == 0 ? "Keep" : "Remove", tint: index == 0 ? Theme.success : Theme.danger)
                             Text(Format.abbreviated(path)).font(Type.mono(11)).lineLimit(1).truncationMode(.middle)
                             Spacer()
                             Button("Reveal") { EngineActions.reveal(path) }.buttonStyle(EditorialButtonStyle(kind: .inline))
                         }
                     }
-                    KeyValueRow(key: "SHA hash", value: group.hash, mono: true)
                 }
                 FailureList(failures: failures)
                 ConfirmButton(title: settings.permanentDelete ? "Delete \(ordered.count - 1) Copies" : "Move \(ordered.count - 1) Copies to Trash",
@@ -362,7 +298,7 @@ struct ProtectionDocumentsScreen: View {
         let list = query.isEmpty ? all : all.filter { $0.path.localizedCaseInsensitiveContains(query) }
         let cleanable = all.filter { redundant($0) > 0 }
         let apps = Dictionary(grouping: all, by: \.app).map { ($0.key, $0.value.reduce(Int64(0)) { $0 + $1.bytes }) }.sorted { $0.1 > $1.1 }
-        let systemRevisions = store.stores?.documentVersions ?? []
+        let systemRevisions = store.folders?.documentVersions ?? []
         ScreenScaffold("Document Versions", subtitle: "Autosave revisions kept by macOS for your documents") {
             RefreshLine(state: store.documentsState) { Task { await store.scanDocuments() } }
         } content: {
@@ -426,6 +362,7 @@ struct ProtectionDocumentsScreen: View {
                     ForEach(systemRevisions.prefix(20)) { item in
                         NavRow(icon: "lock.doc", title: item.name, subtitle: item.detail, value: Format.bytes(item.bytes), route: .protection(.storeItem(item.path)))
                     }
+                    if systemRevisions.count > 20 { Text("\(Format.count(systemRevisions.count - 20)) more not shown").font(Type.text(11)).foregroundStyle(Theme.muted) }
                 }
             }
         }
@@ -457,10 +394,10 @@ struct ProtectionDocumentFileScreen: View {
                 Card("Versions") {
                     ForEach(versions) { version in
                         HStack {
-                            RiskBadge(text: version.selected ? "REDUNDANT" : "KEEP", tint: version.selected ? Theme.warning : Theme.success)
+                            RiskBadge(text: version.selected ? "Redundant" : "Keep", tint: version.selected ? Theme.warning : Theme.success)
                             Text(Format.date(version.modified)).font(Type.text(12))
                             Spacer()
-                            Text(Format.bytes(version.bytes)).font(Type.mono(11)).monospacedDigit()
+                            Text(Format.bytes(version.bytes)).font(Type.number(11)).monospacedDigit()
                         }
                     }
                 }
@@ -487,25 +424,25 @@ struct ProtectionStoreListScreen: View {
 
     private var isDeletedUsers: Bool { kind == "deleted-user" }
 
+    @State private var limit = 300
+
     var body: some View {
-        let items = ((isDeletedUsers ? store.stores?.deletedUsers : store.stores?.systemCaches) ?? []).sorted { $0.bytes > $1.bytes }
+        let items = ((isDeletedUsers ? store.folders?.deletedUsers : store.folders?.systemCaches) ?? []).sorted { $0.bytes > $1.bytes }
         let total = items.reduce(Int64(0)) { $0 + $1.bytes }
-        let command = "sudo " + store.adminCommand(kind: kind).replacingOccurrences(of: " --json", with: "")
         let roots = Dictionary(grouping: items, by: \.detail).map { ($0.key, $0.value.reduce(Int64(0)) { $0 + $1.bytes }) }.sorted { $0.1 > $1.1 }
         ScreenScaffold(isDeletedUsers ? "Deleted Users" : "System Caches & Logs",
                        subtitle: isDeletedUsers ? "Disk images left in /Users/DeletedUsers" : "System-wide caches, logs and diagnostics") {
-            RefreshLine(state: store.storesState) { Task { await store.scanStores() } }
+            RefreshLine(state: store.foldersState) { Task { await store.scanFolders() } }
         } content: {
             TileGrid {
                 StatTile(label: "Size", value: Format.bytes(total), tint: Theme.accent, icon: isDeletedUsers ? "person.crop.circle.badge.xmark" : "internaldrive")
                 StatTile(label: "Items", value: Format.count(items.count), icon: "doc.on.doc")
                 StatTile(label: "Largest", value: Format.bytes(items.first?.bytes ?? 0), detail: items.first?.name, icon: "arrow.up.circle")
-                StatTile(label: "Access", value: store.stores?.isRoot == true ? "Root" : "Admin needed", tint: Theme.warning, icon: "lock")
             }
-            if store.storesState.isLoading && store.stores == nil {
-                LoadingPanel(text: "Measuring protected stores…")
+            if store.foldersState.isLoading && store.folders == nil {
+                LoadingPanel(text: "Measuring system folders…")
             } else if items.isEmpty {
-                EmptyPanel(icon: "checkmark.circle", title: store.stores == nil ? "Not scanned" : "Nothing found",
+                EmptyPanel(icon: "checkmark.circle", title: store.folders == nil ? "Not scanned" : "Nothing found",
                            message: isDeletedUsers ? "No deleted-user archives exist." : "System caches may be unreadable without Full Disk Access.")
             } else {
                 if !isDeletedUsers && roots.count > 1 {
@@ -516,19 +453,15 @@ struct ProtectionStoreListScreen: View {
                     }
                 }
                 Card("Items", trailing: "\(items.count)") {
-                    ForEach(items.prefix(300)) { item in
+                    ForEach(items.prefix(limit)) { item in
                         NavRow(icon: isDeletedUsers ? "externaldrive.badge.person.crop" : "folder", title: item.name,
                                subtitle: Format.abbreviated(item.path), value: Format.bytes(item.bytes), route: .protection(.storeItem(item.path)))
                     }
+                    ShowMoreRow(total: items.count, limit: $limit)
                 }
                 Card("Clean with administrator rights") {
                     Text("Items here are deleted permanently. Needs your administrator password.")
                         .font(Type.text(12)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
-                    HStack {
-                        Text(command).font(Type.mono(11)).textSelection(.enabled).lineLimit(2)
-                        Spacer()
-                        Button("Copy") { ProtectionUI.copy(command) }
-                    }
                     HStack(spacing: 10) {
                         ConfirmButton(title: "Delete \(Format.count(items.count)) Items as Admin",
                                       message: "Permanently delete \(Format.bytes(total)) in \(isDeletedUsers ? "/Users/DeletedUsers" : "system caches and logs")? macOS will ask for your administrator password.",
@@ -540,21 +473,15 @@ struct ProtectionStoreListScreen: View {
                             }
                         }
                         if store.busy { ProgressView().controlSize(.small) }
-                        if CLI.locate() == nil {
-                            Text("maclean CLI not found; use the command above.").font(Type.text(11)).foregroundStyle(Theme.warning)
-                        }
                     }
                 }
             }
-            FailureList(failures: failures)
-            if let output {
-                Card("Command output", trailing: "exit \(output.status)") {
-                    Text((output.stdout + output.stderr).trimmingCharacters(in: .whitespacesAndNewlines).prefix(6000))
-                        .font(Type.mono(10)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                }
+            if let output, output.status != 0, failures.isEmpty {
+                ErrorPanel(message: "Cleaning didn't finish. Please try again.")
             }
+            FailureList(failures: failures)
         }
-        .task { if store.stores == nil && !store.storesState.isLoading { await store.scanStores() } }
+        .task { if store.folders == nil && !store.foldersState.isLoading { await store.scanFolders() } }
     }
 }
 
@@ -563,7 +490,7 @@ struct ProtectionStoreItemScreen: View {
     @ObservedObject private var store = ProtectionStore.shared
 
     var body: some View {
-        let all = (store.stores?.deletedUsers ?? []) + (store.stores?.systemCaches ?? []) + (store.stores?.documentVersions ?? [])
+        let all = (store.folders?.deletedUsers ?? []) + (store.folders?.systemCaches ?? []) + (store.folders?.documentVersions ?? [])
         if let item = all.first(where: { $0.path == path }) {
             ScreenScaffold(item.name, subtitle: item.kind) {
                 Button("Reveal") { EngineActions.reveal(item.path) }.buttonStyle(EditorialButtonStyle(kind: .secondary))
@@ -571,14 +498,12 @@ struct ProtectionStoreItemScreen: View {
                 TileGrid {
                     StatTile(label: "Size", value: Format.bytes(item.bytes), icon: "externaldrive")
                     StatTile(label: "Kind", value: item.kind, icon: "tag")
-                    StatTile(label: "Root required", value: item.requiresRoot ? "Yes" : "No", tint: item.requiresRoot ? Theme.warning : Theme.success, icon: "lock")
+                    StatTile(label: "Needs password", value: item.requiresRoot ? "Yes" : "No", tint: item.requiresRoot ? Theme.warning : Theme.success, icon: "lock")
                 }
                 Card("Item") {
                     KeyValueRow(key: "Name", value: item.name)
                     KeyValueRow(key: "Path", value: item.path, mono: true)
                     KeyValueRow(key: "Detail", value: item.detail)
-                    KeyValueRow(key: "Device", value: item.device.map { String($0) } ?? "—", mono: true)
-                    KeyValueRow(key: "Inode", value: item.inode.map { String($0) } ?? "—", mono: true)
                 }
                 Text("Clean it from the Deleted Users or System Caches screen.")
                     .font(Type.text(11)).foregroundStyle(Theme.muted)
@@ -656,7 +581,7 @@ struct ProtectionUniversalScreen: View {
                             title: item.name,
                             subtitle: "\(item.archs.joined(separator: " · ")) · \(Format.bytes(item.bytes))",
                             value: Format.bytes(item.estimatedSavings),
-                            badge: canThin ? nil : "NO \(arch.uppercased())",
+                            badge: canThin ? nil : "No \(arch)",
                             onOpen: { nav.push(.protection(.universalBinaryDetail(item.path))) },
                             onReveal: { EngineActions.reveal(item.path) }
                         )
@@ -702,7 +627,7 @@ struct ProtectionUniversalDetailScreen: View {
                 }
             } content: {
                 TileGrid {
-                    StatTile(label: "Binary size", value: Format.bytes(item.bytes), icon: "externaldrive")
+                    StatTile(label: "App code", value: Format.bytes(item.bytes), icon: "externaldrive")
                     StatTile(label: "Est. savings", value: Format.bytes(item.estimatedSavings), tint: Theme.accent, icon: "arrow.down.circle")
                     StatTile(label: "Reduction", value: Format.percent(Double(item.estimatedSavings) / Double(max(item.bytes, 1))), icon: "percent")
                     StatTile(label: "Architectures", value: "\(item.archs.count)", detail: item.archs.joined(separator: ", "), icon: "cpu")
@@ -720,12 +645,6 @@ struct ProtectionUniversalDetailScreen: View {
                         .init(label: "Removable", value: Double(item.estimatedSavings), color: Theme.accent, text: Format.bytes(item.estimatedSavings)),
                     ])
                 }
-                Card("Binary") {
-                    KeyValueRow(key: "Executable", value: item.path, mono: true)
-                    KeyValueRow(key: "App bundle", value: appPath ?? "—", mono: true)
-                    KeyValueRow(key: "Device / inode", value: "\(item.device.map { String($0) } ?? "—") / \(item.inode.map { String($0) } ?? "—")", mono: true)
-                    KeyValueRow(key: "Backups", value: "~/Library/Application Support/MacLean/UniversalBackups", mono: true)
-                }
                 Card("Thin this app") {
                     DangerNote(text: "Thinning replaces the developer's signature",
                                detail: "Updates, iCloud and keychain can stop working. To undo, reinstall the app or restore the backup.")
@@ -740,10 +659,8 @@ struct ProtectionUniversalDetailScreen: View {
                             }
                         }
                         if store.busy { ProgressView().controlSize(.small) }
-                        if !canThin { Text("This binary has no \(arch) slice to keep.").font(Type.text(11)).foregroundStyle(Theme.warning) }
+                        if !canThin { Text("Nothing to remove here.").font(Type.text(11)).foregroundStyle(Theme.warning) }
                     }
-                    Text("Apps owned by root (App Store, system installers) need: sudo \(ProtectionUI.shellQuote(ProtectionUI.cliPath)) system --thin \(arch) --apply --yes  (thins every universal app)")
-                        .font(Type.mono(10)).foregroundStyle(Theme.muted).textSelection(.enabled)
                 }
                 FailureList(failures: failures)
                 if let result, !result.backups.isEmpty {
@@ -759,13 +676,13 @@ struct ProtectionUniversalDetailScreen: View {
                 }
             }
         } else if let result {
-            ScreenScaffold("Universal Binary") {
+            ScreenScaffold("Universal App") {
                 EmptyPanel(icon: "checkmark.circle", title: result.thinned.isEmpty ? "Binary no longer listed" : "Thinned to \(arch)",
                            message: result.backups.first.map { "Backup: \(Format.abbreviated($0))" })
                 FailureList(failures: failures)
             }
         } else {
-            ScreenScaffold("Universal Binary") { EmptyPanel(icon: "cpu", title: "Binary no longer listed") }
+            ScreenScaffold("Universal App") { EmptyPanel(icon: "cpu", title: "No longer listed") }
         }
     }
 }
@@ -816,7 +733,7 @@ struct ProtectionTranslationsScreen: View {
                 LoadingPanel(text: "Reading app translations…")
             } else if case .failed(let message) = store.translationsState, report == nil {
                 let issue = HomebrewIssue.from(message, brew: false)
-                ErrorPanel(message: issue.message, solution: issue.solution, details: issue.details) {
+                ErrorPanel(message: issue.message, solution: issue.solution) {
                     Task { await store.scanTranslations() }
                 }
             } else if all.isEmpty {
@@ -854,9 +771,9 @@ struct ProtectionTranslationsScreen: View {
                                     HStack {
                                         Text(Locale.current.localizedString(forIdentifier: folder.language) ?? folder.language)
                                             .font(Type.text(11))
-                                        Text(folder.language).font(Type.mono(10)).foregroundStyle(Theme.muted)
+                                        Text(folder.language).font(Type.number(10)).foregroundStyle(Theme.muted)
                                         Spacer()
-                                        Text(Format.bytes(folder.bytes)).font(Type.mono(10)).foregroundStyle(Theme.muted)
+                                        Text(Format.bytes(folder.bytes)).font(Type.number(10)).foregroundStyle(Theme.muted)
                                     }
                                 }
                             }
@@ -896,10 +813,10 @@ struct ProtectionTranslationsScreen: View {
 
     private func badge(_ app: TranslationApp) -> String? {
         switch app.status {
-        case "needsAdmin": return "ADMIN"
-        case "appStore": return "APP STORE"
-        case "apple": return "APPLE"
-        case "restricted": return "SIGNED"
+        case "needsAdmin": return "Admin"
+        case "appStore": return "App Store"
+        case "apple": return "Apple"
+        case "restricted": return "Signed"
         default: return nil
         }
     }

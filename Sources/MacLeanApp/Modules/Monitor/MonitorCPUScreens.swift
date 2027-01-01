@@ -52,8 +52,8 @@ struct MonitorHealthScreen: View {
                     value: { String(format: "%.0f", MonitorFmt.average($0.monitor.healthHistory)) },
                     detail: { "over \($0.monitor.healthHistory.count) samples" }
                 )
-                LiveStatTile(label: "Lowest", tint: Theme.warning, value: { String(format: "%.0f", $0.monitor.healthHistory.min() ?? 0) })
-                LiveStatTile(label: "Total penalty", tint: Theme.danger, value: { source in
+                LiveStatTile(label: "Lowest", tint: Theme.look, value: { String(format: "%.0f", $0.monitor.healthHistory.min() ?? 0) })
+                LiveStatTile(label: "Total penalty", tint: Theme.ink, value: { source in
                     String(format: "%.1f", list.reduce(0) { $0 + $1.penalty(source.s) })
                 })
             }
@@ -74,7 +74,7 @@ struct MonitorHealthScreen: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 LiveBarRow(
                                     factor.title,
-                                    tint: { factor.penalty($0.s) > 0 ? Theme.danger : Theme.success },
+                                    tint: { factor.penalty($0.s) > 0 ? Theme.ink : Theme.success },
                                     valueText: { String(format: "−%.1f", factor.penalty($0.s)) },
                                     fraction: { factor.penalty($0.s) / 30 }
                                 )
@@ -98,25 +98,25 @@ struct MonitorCPUScreen: View {
         let facts = shape.facts
         ScreenScaffold("CPU", subtitle: "\(facts.coreCount) logical cores · live", actions: { MonitorPauseButton() }) {
             TileGrid {
-                LiveStatTile(label: "Total", icon: "cpu", tint: Theme.accent, value: { MonitorFmt.cpu1($0.s.cpu.total) }, history: { $0.monitor.cpuHistory })
+                LiveStatTile(label: "Total", icon: "cpu", liveTint: Levels.cpu, value: { MonitorFmt.cpu1($0.s.cpu.total) }, history: { $0.monitor.cpuHistory })
                 LiveStatTile(label: "User", tint: Theme.info, value: { MonitorFmt.cpu1($0.s.cpu.user) }, history: { $0.monitor.cpuUserHistory })
-                LiveStatTile(label: "System", tint: Theme.warning, value: { MonitorFmt.cpu1($0.s.cpu.system) }, history: { $0.monitor.cpuSystemHistory })
+                LiveStatTile(label: "System", tint: Theme.look, value: { MonitorFmt.cpu1($0.s.cpu.system) }, history: { $0.monitor.cpuSystemHistory })
                 LiveStatTile(label: "Idle", tint: Theme.success, value: { MonitorFmt.cpu1($0.s.cpu.idle) })
                 LiveStatTile(
-                    label: "Load 1m",
+                    label: "Load",
                     value: { MonitorFmt.load($0.s.loadAverage.first ?? 0) },
                     detail: { "per core \(MonitorFmt.load(($0.s.loadAverage.first ?? 0) / Double(max(1, $0.s.cpu.cores.count))))" },
                     history: { $0.monitor.loadHistory }
                 )
-                LiveStatTile(label: "Session peak", tint: Theme.danger, value: { MonitorFmt.cpu($0.store.peakCPU) })
+                LiveStatTile(label: "Session peak", tint: Theme.ink, value: { MonitorFmt.cpu($0.store.peakCPU) })
             }
             Card("User vs system · live") {
                 VStack(alignment: .leading, spacing: 8) {
                     LiveChartView(
                         spec: LiveChartSpec(
                             series: [
-                                .init(label: "User", color: { _ in Theme.info }, values: { $0.monitor.cpuUserHistory }),
-                                .init(label: "System", color: { _ in Theme.warning }, values: { $0.monitor.cpuSystemHistory }),
+                                .init(label: "User", color: { _ in Theme.muted }, values: { $0.monitor.cpuUserHistory }),
+                                .init(label: "System", color: { _ in Theme.second }, values: { $0.monitor.cpuSystemHistory }),
                                 .init(label: "Total", color: { _ in Theme.accent }, fill: false, values: { $0.monitor.cpuHistory }),
                             ],
                             maxValue: 1, format: { MonitorFmt.cpu($0) }
@@ -128,12 +128,12 @@ struct MonitorCPUScreen: View {
             }
             Card("Breakdown") {
                 LiveStackedBar(segments: [
-                    .init("User", color: Theme.info, value: { $0.s.cpu.user }, text: { MonitorFmt.cpu1($0.s.cpu.user) }),
-                    .init("System", color: Theme.warning, value: { $0.s.cpu.system }, text: { MonitorFmt.cpu1($0.s.cpu.system) }),
+                    .init("User", color: Theme.accent, value: { $0.s.cpu.user }, text: { MonitorFmt.cpu1($0.s.cpu.user) }),
+                    .init("System", color: Theme.second, value: { $0.s.cpu.system }, text: { MonitorFmt.cpu1($0.s.cpu.system) }),
                     .init("Idle", color: Theme.line, value: { $0.s.cpu.idle }, text: { MonitorFmt.cpu1($0.s.cpu.idle) }),
                 ], total: { _ in 1 })
             }
-            Card("Top consumers", trailing: "from ps, every 3 samples") {
+            Card("Top consumers", trailing: "live") {
                 VStack(spacing: 8) {
                     ForEach(0..<5, id: \.self) { rank in
                         MonitorRankedProcessBar(rank: rank, order: .cpu)
@@ -146,12 +146,12 @@ struct MonitorCPUScreen: View {
                     liveValue: { MonitorFmt.cpu(MonitorFmt.average($0.s.cpu.cores)) }, liveSample: "100%", route: .monitor(.cores)
                 )
                 NavRow(
-                    icon: "chart.line.uptrend.xyaxis", title: "Load average", subtitle: "1 / 5 / 15 minute run queue",
+                    icon: "chart.line.uptrend.xyaxis", title: "Load average", subtitle: "How busy the Mac was over 1, 5 and 15 minutes",
                     liveValue: { $0.s.loadAverage.map { MonitorFmt.load($0) }.joined(separator: " ") }, liveSample: "00.00 00.00 00.00",
                     route: .monitor(.loadAverage)
                 )
                 NavRow(
-                    icon: "flame", title: "Top CPU processes", subtitle: "quit or inspect",
+                    icon: "list.number", title: "Top CPU processes", subtitle: "quit or inspect",
                     liveValue: { _ in Format.count(LiveProcesses.shared.all.count) }, liveSample: "0,000", route: .monitor(.topCPU)
                 )
                 NavRow(icon: "thermometer.medium", title: "Thermal state", value: facts.thermalTitle, tint: MonitorFmt.thermalTint(facts.thermal), route: .monitor(.thermal))
@@ -186,14 +186,14 @@ struct MonitorCoresScreen: View {
                 StatTile(label: "Cores", value: "\(count)", detail: info.map { "\($0.physicalCores) physical" } ?? nil, icon: "square.grid.3x3")
                 LiveStatTile(label: "Average", tint: Theme.accent, value: { MonitorFmt.cpu(MonitorFmt.average($0.s.cpu.cores)) })
                 LiveStatTile(
-                    label: "Busiest", tint: Theme.danger,
+                    label: "Busiest", tint: Theme.ink,
                     value: { MonitorFmt.cpu($0.s.cpu.cores.max() ?? 0) },
                     detail: { source in
                         let cores = source.s.cpu.cores
                         return cores.firstIndex(of: cores.max() ?? 0).map { "core \($0)" } ?? ""
                     }
                 )
-                LiveStatTile(label: "Above 50%", tint: Theme.warning, value: { source in "\(source.s.cpu.cores.filter { $0 > 0.5 }.count)" })
+                LiveStatTile(label: "Above 50%", tint: Theme.look, value: { source in "\(source.s.cpu.cores.filter { $0 > 0.5 }.count)" })
                 if let p = info?.performanceCores, let e = info?.efficiencyCores {
                     StatTile(label: "P / E cores", value: "\(p) / \(e)", detail: "performance / efficiency")
                 }
@@ -237,7 +237,7 @@ struct MonitorCoreDetailScreen: View {
                         value: { MonitorFmt.cpu1(MonitorCoresScreen.load(index, $0)) }
                     )
                     LiveStatTile(label: "Average", value: { MonitorFmt.cpu1(MonitorFmt.average(MonitorCoresScreen.history(index, $0))) })
-                    LiveStatTile(label: "Peak", tint: Theme.danger, value: { MonitorFmt.cpu1(MonitorCoresScreen.history(index, $0).max() ?? 0) })
+                    LiveStatTile(label: "Peak", tint: Theme.ink, value: { MonitorFmt.cpu1(MonitorCoresScreen.history(index, $0).max() ?? 0) })
                     LiveStatTile(
                         label: "vs all cores",
                         value: { String(format: "%+.0f pts", (MonitorCoresScreen.load(index, $0) - MonitorFmt.average($0.s.cpu.cores)) * 100) },
@@ -250,7 +250,7 @@ struct MonitorCoreDetailScreen: View {
                             spec: LiveChartSpec(
                                 series: [
                                     .init(label: "Core \(index)", color: { _ in Theme.accent }, values: { MonitorCoresScreen.history(index, $0) }),
-                                    .init(label: "All cores", color: { _ in Theme.info }, fill: false, values: { $0.monitor.cpuHistory }),
+                                    .init(label: "All cores", color: { _ in Theme.second }, fill: false, values: { $0.monitor.cpuHistory }),
                                 ],
                                 maxValue: 1, format: { MonitorFmt.cpu($0) }
                             ),
@@ -300,14 +300,14 @@ struct MonitorLoadScreen: View {
             TileGrid {
                 LiveStatTile(
                     label: "1 minute",
-                    liveTint: { Self.load(0, $0) > Self.cores($0) ? Theme.danger : Theme.accent },
+                    liveTint: { Self.load(0, $0) > Self.cores($0) ? Theme.warning : Theme.accent },
                     value: { MonitorFmt.load(Self.load(0, $0)) }, history: { $0.monitor.loadHistory }
                 )
                 LiveStatTile(label: "5 minutes", value: { MonitorFmt.load(Self.load(1, $0)) }, history: { $0.store.load5History })
                 LiveStatTile(label: "15 minutes", value: { MonitorFmt.load(Self.load(2, $0)) }, history: { $0.store.load15History })
                 LiveStatTile(
                     label: "Per core",
-                    liveTint: { Self.load(0, $0) / Self.cores($0) > 1 ? Theme.danger : Theme.success },
+                    liveTint: { Self.load(0, $0) / Self.cores($0) > 1 ? Theme.warning : Theme.success },
                     value: { MonitorFmt.load(Self.load(0, $0) / Self.cores($0)) },
                     detail: { "\(Int(Self.cores($0))) cores · >1.0 means queueing" }
                 )
@@ -318,8 +318,8 @@ struct MonitorLoadScreen: View {
                         spec: LiveChartSpec(
                             series: [
                                 .init(label: "1m", color: { _ in Theme.accent }, values: { $0.monitor.loadHistory }),
-                                .init(label: "5m", color: { _ in Theme.info }, fill: false, values: { $0.store.load5History }),
-                                .init(label: "15m", color: { _ in Theme.warning }, fill: false, values: { $0.store.load15History }),
+                                .init(label: "5m", color: { _ in Theme.second }, fill: false, values: { $0.store.load5History }),
+                                .init(label: "15m", color: { _ in Theme.muted }, fill: false, values: { $0.store.load15History }),
                             ],
                             format: { MonitorFmt.load($0) }
                         ),
@@ -340,7 +340,7 @@ struct MonitorLoadScreen: View {
                     LiveBarRow("15 minutes vs capacity", valueText: { MonitorFmt.load(Self.load(2, $0)) }, fraction: { Self.load(2, $0) / Self.cores($0) })
                 }
             }
-            NavRow(icon: "flame", title: "What is using the CPU?", subtitle: "Top processes by CPU", route: .monitor(.topCPU))
+            NavRow(icon: "list.number", title: "What is using the CPU?", subtitle: "Top processes by CPU", route: .monitor(.topCPU))
         }
     }
 }

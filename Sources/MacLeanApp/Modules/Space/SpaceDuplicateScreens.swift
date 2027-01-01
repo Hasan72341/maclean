@@ -12,6 +12,8 @@ struct SpaceDuplicatesScreen: View {
     @State private var failures: [(path: String, reason: String)] = []
     @State private var search = ""
 
+    @State private var limit = 300
+
     var body: some View {
         let groups = filtered
         let wasted = store.duplicates.reduce(Int64(0)) { $0 + $1.wastedBytes }
@@ -20,9 +22,9 @@ struct SpaceDuplicatesScreen: View {
             SpaceRootPicker(roots: $store.dupRoots)
             Card {
                 HStack(spacing: 14) {
-                    Text("MIN SIZE").font(Type.label).tracking(1).foregroundStyle(Theme.muted)
+                    Text("Smallest size").font(Type.label).foregroundStyle(Theme.muted)
                     Slider(value: $store.dupMinMB, in: 0.1...500).frame(maxWidth: 260)
-                    Text(Format.bytes(Int64(store.dupMinMB * 1_048_576))).font(Type.mono(11, weight: .semibold)).frame(width: 80, alignment: .leading)
+                    Text(Format.bytes(Int64(store.dupMinMB * 1_048_576))).font(Type.number(11, weight: .semibold)).frame(width: 80, alignment: .leading)
                     Spacer()
                     Button("Find Duplicates") { Task { sel.selection = []; await store.scanDuplicates() } }
                         .buttonStyle(EditorialButtonStyle(kind: .primary))
@@ -35,10 +37,10 @@ struct SpaceDuplicatesScreen: View {
             }
             if store.dupState.loadedAt != nil {
                 TileGrid {
-                    StatTile(label: "Groups", value: Format.count(store.duplicates.count), icon: "square.on.square")
+                    StatTile(label: "Groups", value: Format.count(store.duplicates.count), icon: "doc.on.doc")
                     StatTile(label: "Duplicate files", value: Format.count(store.duplicates.reduce(0) { $0 + $1.paths.count }), icon: "doc.on.doc")
                     StatTile(label: "Reclaimable", value: Format.bytes(wasted), detail: "keeping one copy each", tint: Theme.accent, icon: "arrow.uturn.backward.circle")
-                    StatTile(label: "Selected", value: Format.bytes(selectedBytes), detail: "\(sel.selection.count) files", tint: Theme.warning, icon: "checkmark.square")
+                    StatTile(label: "Selected", value: Format.bytes(selectedBytes), detail: "\(sel.selection.count) files", tint: Theme.look, icon: "checkmark.square")
                 }
                 if store.duplicates.isEmpty {
                     EmptyPanel(icon: "checkmark.seal", title: "No duplicates", message: "No identical files over \(Format.bytes(Int64(store.dupMinMB * 1_048_576))) in the chosen folders.")
@@ -67,7 +69,7 @@ struct SpaceDuplicatesScreen: View {
                         action: trash
                     )
                     LazyVStack(spacing: 8) {
-                        ForEach(groups.prefix(500), id: \.hash) { group in
+                        ForEach(groups.prefix(limit), id: \.hash) { group in
                             let picked = group.paths.filter { sel.selection.contains($0) }.count
                             NavRow(
                                 icon: SpaceKind.classify((group.paths[0] as NSString).pathExtension.lowercased()).icon,
@@ -77,10 +79,11 @@ struct SpaceDuplicatesScreen: View {
                                 route: .space(.duplicateGroup(group.hash))
                             )
                         }
+                        ShowMoreRow(total: groups.count, limit: $limit, noun: "groups")
                     }
                 }
             } else if store.dupState == .idle {
-                EmptyPanel(icon: "square.on.square", title: "Find identical files", message: "Choose folders above, then start the scan. Files are compared by full SHA-256 hash.")
+                EmptyPanel(icon: "doc.on.doc", title: "Find identical files", message: "Choose folders above, then start the scan. Only exact copies are listed.")
             }
         }
     }
@@ -141,7 +144,7 @@ struct SpaceDuplicateGroupScreen: View {
     @State private var failures: [(path: String, reason: String)] = []
 
     var body: some View {
-        ScreenScaffold("Duplicate Group", subtitle: "SHA-256 \(hash.prefix(16))…") {
+        ScreenScaffold("Duplicate Group", subtitle: "Identical files") {
             if let group = store.duplicateGroup(hash) {
                 let files = group.paths.map { store.dupInfo[$0] ?? SpaceFile(path: $0, bytes: group.size) }
                 let picked = files.filter { shared.selection.contains($0.path) }
@@ -149,7 +152,7 @@ struct SpaceDuplicateGroupScreen: View {
                     StatTile(label: "Copies", value: Format.count(group.paths.count), icon: "doc.on.doc")
                     StatTile(label: "File size", value: Format.bytes(group.size), icon: "doc")
                     StatTile(label: "Reclaimable", value: Format.bytes(group.wastedBytes), tint: Theme.accent, icon: "arrow.uturn.backward.circle")
-                    StatTile(label: "Selected", value: "\(picked.count)", detail: Format.bytes(picked.reduce(0) { $0 + $1.bytes }), tint: Theme.warning, icon: "checkmark.square")
+                    StatTile(label: "Selected", value: "\(picked.count)", detail: Format.bytes(picked.reduce(0) { $0 + $1.bytes }), tint: Theme.look, icon: "checkmark.square")
                 }
                 if let first = files.first, first.kind == .images {
                     Card("Preview") { SpaceThumbnail(path: first.path, size: 160) }
@@ -225,14 +228,16 @@ struct SpaceDuplicateGroupScreen: View {
 struct SpaceSimilarScreen: View {
     @ObservedObject private var store = SpaceStore.shared
 
+    @State private var limit = 300
+
     var body: some View {
         ScreenScaffold("Similar Images", subtitle: "Photos that look nearly the same") {
             SpaceRootPicker(roots: $store.similarRoots)
             Card {
                 HStack(spacing: 14) {
-                    Text("SIMILARITY").font(Type.label).tracking(1).foregroundStyle(Theme.muted)
+                    Text("Similarity").font(Type.label).foregroundStyle(Theme.muted)
                     Slider(value: $store.similarDistance, in: 0...20, step: 1).frame(maxWidth: 240)
-                    Text("distance ≤ \(Int(store.similarDistance)) · \(strictness)").font(Type.mono(11, weight: .semibold))
+                    Text("distance ≤ \(Int(store.similarDistance)) · \(strictness)").font(Type.number(11, weight: .semibold))
                     Spacer()
                     Button("Find Similar") { Task { await store.scanSimilar() } }
                         .buttonStyle(EditorialButtonStyle(kind: .primary))
@@ -259,10 +264,11 @@ struct SpaceSimilarScreen: View {
                     EmptyPanel(icon: "checkmark.seal", title: "No similar images", message: "Try raising the similarity distance.")
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 12)], spacing: 12) {
-                    ForEach(store.similar.prefix(300), id: \.paths) { group in
+                    ForEach(store.similar.prefix(limit), id: \.paths) { group in
                         SpaceSimilarCard(group: group)
                     }
                 }
+                ShowMoreRow(total: store.similar.count, limit: $limit, noun: "groups")
             } else if store.similarState == .idle {
                 EmptyPanel(icon: "photo.stack", title: "Find look-alike photos", message: "Bursts, edits and re-saves are grouped by a 64-bit difference hash.")
             }
@@ -293,8 +299,8 @@ struct SpaceSimilarCard: View {
             }
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.canvas))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line))
+            .background(Box().fill(Theme.canvas))
+            .overlay(Box().stroke(Theme.line))
         }
         .buttonStyle(.plain)
     }
@@ -347,13 +353,13 @@ struct SpaceSimilarGroupScreen: View {
                         VStack(alignment: .leading, spacing: 6) {
                             ZStack(alignment: .topLeading) {
                                 SpaceThumbnail(path: f.path, size: 176)
-                                Image(systemName: on ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 18)).foregroundStyle(on ? Theme.accent : .white)
+                                Image(systemName: on ? "checkmark.square.fill" : "square")
+                                    .font(.system(size: 18)).foregroundStyle(on ? Theme.red : .white)
                                     .shadow(radius: 2).padding(6)
                             }
-                            .onTapGesture { if on { selection.remove(f.path) } else { selection.insert(f.path) } }
+                            .actsAsButton("\(f.name), \(on ? "selected" : "not selected")") { if on { selection.remove(f.path) } else { selection.insert(f.path) } }
                             Text(f.name).font(Type.text(11, weight: .medium)).lineLimit(1).truncationMode(.middle)
-                            Text("\(Format.bytes(f.bytes)) · \(Format.relative(f.modified))").font(Type.mono(10)).foregroundStyle(Theme.muted)
+                            Text("\(Format.bytes(f.bytes)) · \(Format.relative(f.modified))").font(Type.number(10)).foregroundStyle(Theme.muted)
                             HStack(spacing: 8) {
                                 Button("Details") { nav.push(.space(.fileDetail(f.path))) }.buttonStyle(EditorialButtonStyle(kind: .inline))
                                 Button("Reveal") { EngineActions.reveal(f.path) }.buttonStyle(EditorialButtonStyle(kind: .inline))
@@ -361,8 +367,8 @@ struct SpaceSimilarGroupScreen: View {
                             }
                         }
                         .padding(10)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(on ? Theme.accent.opacity(0.08) : Theme.canvas))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(on ? Theme.accent : Theme.line))
+                        .background(Box().fill(on ? Theme.accent.opacity(0.08) : Theme.canvas))
+                        .overlay(Box().stroke(on ? Theme.accent : Theme.line))
                     }
                 }
             } else {

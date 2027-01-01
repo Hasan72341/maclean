@@ -10,20 +10,25 @@ struct NavDestination: Identifiable, Hashable {
     let icon: String
     /// Other words someone might type when looking for it.
     let keywords: String
-    /// Listed under its section in the sidebar.
+    /// A tab of its section; the others have a row on the page they belong to.
     let pinned: Bool
+    /// The tab it belongs to. Nil when that is the section's first screen.
+    var under: Route? = nil
 
     var id: String { route.map { "\(section.rawValue)/\($0)" } ?? section.rawValue }
     /// Where it is, for a list that mixes sections.
-    var place: String { route == nil ? section.group : section.title }
+    var place: String { route == nil ? section.group.title : section.title }
 }
 
 /// Every screen that can be opened by name, in the order of the sidebar.
 ///
-/// MacLean has eight sections and some two hundred screens, most of them a
+/// MacLean has nine sections and some two hundred screens, most of them a
 /// row on a section's first screen or on a page below it. The catalog is what
 /// lets them be found without knowing where they live: search reads all of
-/// it, and the sidebar lists a section's `pinned` pages under it.
+/// it. A section's main pages are its tabs (`pinned`), and every other page
+/// has a row on the page it belongs to (`under`).
+///
+/// A thing has one page, in the section where somebody would look for it.
 enum NavCatalog {
     static let all: [NavDestination] = AppSection.allCases.flatMap { [root($0)] + pages($0) }
 
@@ -32,7 +37,7 @@ enum NavCatalog {
         uniquingKeysWith: { first, _ in first }
     )
 
-    /// The pages listed under a section in the sidebar.
+    /// The tabs of a section.
     static func pinned(in section: AppSection) -> [NavDestination] {
         all.filter { $0.section == section && $0.pinned }
     }
@@ -69,7 +74,7 @@ enum NavCatalog {
         let compact = title.joined()
         let initials = String(title.compactMap(\.first))
         let keys = words(destination.keywords)
-        let section = words(destination.section.title + " " + destination.section.group)
+        let section = words(destination.section.title)
         var total = 0
         for (position, token) in tokens.enumerated() {
             let rank: Int
@@ -93,7 +98,7 @@ enum NavCatalog {
             total += rank * 10
         }
         // The very thing that was typed, then a section's first screen, the
-        // pages kept in the sidebar, and the rest.
+        // tabs, and the rest.
         if spaced == tokens.joined(separator: " ") { total -= 5 }
         total += destination.route == nil ? 0 : (destination.pinned ? 1 : 2)
         return total
@@ -112,13 +117,13 @@ enum NavCatalog {
     private static func root(_ section: AppSection) -> NavDestination {
         let keywords: String
         switch section {
-        case .dashboard: keywords = "home overview monitor live system status"
+        case .dashboard: keywords = "dashboard home overview live system status activity"
         case .cleanup: keywords = "smart scan junk caches logs clean free space"
         case .apps: keywords = "apps uninstall remove programs"
         case .developer: keywords = "developer dev code programming homebrew brew terminal xcode"
         case .privacy: keywords = "traces history tracks"
         case .performance: keywords = "speed startup optimize slow"
-        case .space: keywords = "storage disk files folders"
+        case .space: keywords = "space files disk folders"
         case .protection: keywords = "malware virus threats security scan"
         case .settings: keywords = "preferences options configuration"
         }
@@ -126,9 +131,9 @@ enum NavCatalog {
     }
 
     private static func page(
-        _ section: AppSection, _ route: Route, _ icon: String, _ keywords: String = "", pinned: Bool = false
+        _ section: AppSection, _ route: Route, _ icon: String, _ keywords: String = "", pinned: Bool = false, under: Route? = nil
     ) -> NavDestination {
-        NavDestination(section: section, route: route, title: route.title, icon: icon, keywords: keywords, pinned: pinned)
+        NavDestination(section: section, route: route, title: route.title, icon: icon, keywords: keywords, pinned: pinned, under: under)
     }
 
     private static func pages(_ section: AppSection) -> [NavDestination] {
@@ -146,8 +151,8 @@ enum NavCatalog {
     }
 
     private static var dashboard: [NavDestination] {
-        func p(_ route: MonitorRoute, _ icon: String, _ keywords: String = "", pinned: Bool = false) -> NavDestination {
-            page(.dashboard, .monitor(route), icon, keywords, pinned: pinned)
+        func p(_ route: MonitorRoute, _ icon: String, _ keywords: String = "", pinned: Bool = false, under: Route? = nil) -> NavDestination {
+            page(.dashboard, .monitor(route), icon, keywords, pinned: pinned, under: under)
         }
         return [
             p(.cpuOverview, "cpu", "processor load usage", pinned: true),
@@ -156,73 +161,78 @@ enum NavCatalog {
             p(.diskOverview, "internaldrive", "storage ssd drive free space", pinned: true),
             p(.networkOverview, "network", "wifi ethernet upload download traffic interfaces internet", pinned: true),
             p(.battery, "battery.75", "power charge cycles health charging", pinned: true),
-            p(.healthScore, "heart.text.square", "system health score", pinned: true),
+            p(.healthScore, "heart.text.square", "system health score"),
             p(.systemInfo, "desktopcomputer", "model chip macos version serial about this mac hardware", pinned: true),
-            p(.cores, "square.grid.3x3", "per-core load performance efficiency"),
-            p(.loadAverage, "chart.line.uptrend.xyaxis", "run queue"),
-            p(.topCPU, "flame", "busiest processes hogs"),
-            p(.memoryPressure, "gauge.with.needle", "swap compression"),
-            p(.topMemory, "memorychip", "biggest processes ram hogs"),
-            p(.processUsers, "person.2", "users accounts"),
-            p(.diskIO, "arrow.left.arrow.right", "read write throughput io"),
-            p(.volumes, "externaldrive", "mounted disks drives"),
-            p(.thermal, "thermometer.medium", "temperature heat hot throttling"),
-            p(.powerAssertions, "moon.zzz", "prevent sleep power assertions awake caffeinate"),
-            p(.activityLog, "clock.arrow.circlepath", "recent actions log freed"),
-            p(.samplingSettings, "slider.horizontal.3", "interval pause refresh rate"),
+            p(.cores, "square.grid.3x3", "per-core load performance efficiency", under: .monitor(.cpuOverview)),
+            p(.loadAverage, "chart.line.uptrend.xyaxis", "run queue", under: .monitor(.cpuOverview)),
+            p(.topCPU, "list.number", "busiest processes hogs", under: .monitor(.cpuOverview)),
+            p(.memoryPressure, "gauge.medium", "swap compression", under: .monitor(.memoryOverview)),
+            p(.topMemory, "list.number", "biggest processes ram hogs", under: .monitor(.memoryOverview)),
+            p(.processUsers, "person.2", "users accounts", under: .monitor(.processList)),
+            p(.diskIO, "arrow.up.arrow.down", "activity read write throughput io free space history", under: .monitor(.diskOverview)),
+            p(.volumes, "externaldrive", "mounted disks drives", under: .monitor(.diskOverview)),
+            p(.thermal, "thermometer.medium", "temperature heat hot throttling", under: .monitor(.cpuOverview)),
+            p(.powerAssertions, "moon.zzz", "prevent sleep power assertions awake caffeinate", under: .monitor(.battery)),
         ]
     }
 
     private static var cleanup: [NavDestination] {
-        func p(_ route: CleanupRoute, _ icon: String, _ keywords: String = "", pinned: Bool = false) -> NavDestination {
-            page(.cleanup, .cleanup(route), icon, keywords, pinned: pinned)
+        func p(_ route: CleanupRoute, _ icon: String, _ keywords: String = "", pinned: Bool = false, under: Route? = nil) -> NavDestination {
+            page(.cleanup, .cleanup(route), icon, keywords, pinned: pinned, under: under)
+        }
+        /// What a normal scan leaves out.
+        func deep(_ route: ProtectionRoute, _ icon: String, _ keywords: String) -> NavDestination {
+            page(.cleanup, .protection(route), icon, keywords, under: .protection(.deepScan))
         }
         return [
             p(.scanResults, "list.bullet.rectangle", "junk found smart scan", pinned: true),
-            p(.reviewSelection, "checklist", "selected items clean now", pinned: true),
-            p(.largeFiles, "doc.text.magnifyingglass", "big files", pinned: true),
-            p(.trash, "trash", "empty bin", pinned: true),
-            p(.rulesCatalog, "books.vertical", "rules edit enable disable", pinned: true),
+            p(.reviewSelection, "checklist", "selected items clean now", under: .cleanup(.scanResults)),
+            p(.largeFiles, Glyph.largeFile.rawValue, "big files found by the scan"),
+            page(.cleanup, .protection(.deepScan), "scope", "deep scan mail photos versions protected stores hidden", pinned: true),
+            p(.trash, Glyph.bin.rawValue, "empty bin", pinned: true),
+            p(.rulesCatalog, "list.bullet.rectangle.portrait", "rules edit enable disable", pinned: true),
             p(.scanOptions, "slider.horizontal.3", "settings minimum size categories", pinned: true),
             p(.cleanupHistory, "chart.bar.xaxis", "space freed by day past", pinned: true),
-            p(.systemJunk, "gearshape.2", "caches logs temporary files"),
-            p(.devJunk, "hammer", "xcode derived data simulators caches developer junk"),
-            p(.browserCaches, "globe", "safari chrome firefox edge cache"),
-            p(.updateLeftovers, "arrow.down.circle", "installers updates old"),
-            p(.cautionItems, "exclamationmark.triangle", "caution risky check"),
-            p(.rootItems, "lock.shield", "admin password system sudo"),
-            p(.cleanResult, "arrow.uturn.backward.circle", "last result undo restore"),
-            p(.scanLog, "waveform.path.ecg", "past scans durations"),
-            p(.scanConsole, "terminal", "verbose live log output"),
-            p(.ruleTimings, "stopwatch", "slow rules time"),
-            p(.newRule, "plus.circle", "custom rule add folder"),
+            p(.systemJunk, Glyph.system.rawValue, "caches logs temporary files"),
+            p(.devJunk, Glyph.developer.rawValue, "xcode derived data simulators caches developer junk"),
+            p(.browserCaches, Glyph.browser.rawValue, "safari chrome firefox edge cache"),
+            p(.updateLeftovers, Glyph.update.rawValue, "installers updates old"),
+            p(.cautionItems, "exclamationmark.triangle", "caution risky check", under: .cleanup(.scanResults)),
+            p(.rootItems, "person.badge.key", "admin password system sudo", under: .protection(.deepScan)),
+            p(.cleanResult, "checkmark.circle", "last result undo restore", under: .cleanup(.scanResults)),
+            p(.newRule, "plus.circle", "custom rule add folder", under: .cleanup(.rulesCatalog)),
+            deep(.mailTrash, "envelope", "deleted messages email"),
+            deep(.photosDuplicates, "photo.on.rectangle", "identical originals"),
+            deep(.photoLibraries, "photo.stack", "photos library"),
+            deep(.documentVersions, "doc.on.doc", "autosave revisions"),
+            deep(.deletedUsers, "person.crop.circle.badge.xmark", "old accounts"),
+            deep(.systemCaches, "tray.full", "library caches var log diagnostics"),
         ]
     }
 
     private static var apps: [NavDestination] {
-        func p(_ route: AppsRoute, _ icon: String, _ keywords: String = "", pinned: Bool = false) -> NavDestination {
-            page(.apps, .apps(route), icon, keywords, pinned: pinned)
+        func p(_ route: AppsRoute, _ icon: String, _ keywords: String = "", pinned: Bool = false, under: Route? = nil) -> NavDestination {
+            page(.apps, .apps(route), icon, keywords, pinned: pinned, under: under)
         }
         return [
             p(.allApps, "list.bullet", "installed apps uninstall remove", pinned: true),
-            p(.unusedApps, "moon.zzz", "not used old forgotten", pinned: true),
-            p(.largeApps, "externaldrive", "biggest apps"),
-            p(.orphans, "trash", "remnants orphaned data removed apps", pinned: true),
+            p(.unusedApps, "calendar.badge.clock", "not used old forgotten", pinned: true),
+            p(.largeApps, Glyph.largeApp.rawValue, "biggest apps", under: .apps(.allApps)),
+            p(.orphans, "folder.badge.questionmark", "remnants orphaned data removed apps", pinned: true),
             // Tools that act on apps, wherever their screens were first built.
-            page(.apps, .homebrew(.appUpdates), "arrow.down.circle", "app updates sparkle app store third-party upgrades newer versions", pinned: true),
+            page(.apps, .homebrew(.appUpdates), "arrow.down.app", "app updates sparkle app store third-party upgrades newer versions", pinned: true),
             p(.slimApps, "arrow.down.right.and.arrow.up.left", "slim apps smaller intel code universal translations thin lipo mo slim", pinned: true),
-            page(.apps, .protection(.translations), "character.bubble", "languages lproj localizations unused translations smaller"),
-            page(.apps, .protection(.universalBinaries), "cpu", "thin architecture slices intel universal binaries lipo"),
+            page(.apps, .protection(.translations), "character.bubble", "languages lproj localizations unused translations smaller", under: .apps(.slimApps)),
+            page(.apps, .protection(.universalBinaries), "cpu", "thin architecture slices intel universal binaries lipo", under: .apps(.slimApps)),
             page(.apps, .homebrew(.pkgReceipts), "shippingbox", "pkg package receipts installer forget pkgutil"),
             p(.extensions, "puzzlepiece.extension", "plug-ins preference panes importers savers"),
-            p(.runningApps, "bolt.horizontal", "quit force open now"),
-            p(.loginItems, "power", "login items startup open at login", pinned: true),
-            p(.systemUpdates, "arrow.down.circle", "macos software update pending", pinned: true),
-            p(.recentApps, "clock.arrow.circlepath", "new apps latest"),
-            p(.vendors, "building.2", "developer publisher company"),
-            p(.appStoreApps, "bag", "mac app store"),
-            p(.otherApps, "shippingbox", "downloaded packages outside store"),
-            p(.architectures, "cpu", "intel apple silicon universal rosetta"),
+            p(.runningApps, "play.circle", "quit force open now"),
+            p(.systemUpdates, "laptopcomputer.and.arrow.down", "macos software update pending", pinned: true),
+            p(.recentApps, "clock", "new apps latest", under: .apps(.allApps)),
+            p(.vendors, "building.2", "developer publisher company", under: .apps(.allApps)),
+            p(.appStoreApps, "bag", "mac app store", under: .apps(.allApps)),
+            p(.otherApps, "globe", "downloaded packages outside store", under: .apps(.allApps)),
+            p(.architectures, "cpu", "intel apple silicon universal rosetta", under: .apps(.allApps)),
         ]
     }
 
@@ -232,7 +242,7 @@ enum NavCatalog {
     /// command-line tool, wherever their screens live.
     private static var developer: [NavDestination] {
         func brew(_ route: HomebrewRoute, _ icon: String, _ keywords: String = "") -> NavDestination {
-            page(.developer, .homebrew(route), icon, keywords)
+            page(.developer, .homebrew(route), icon, keywords, under: .homebrew(.overview))
         }
         let tools = DeveloperModule.tools.map { tool in
             page(.developer, .developer(.tool(tool.id)), tool.icon, tool.keywords, pinned: tool.id != "docker")
@@ -241,148 +251,125 @@ enum NavCatalog {
             page(.developer, .space(.projectArtifacts), "folder.badge.gearshape",
                  "purge project build files node_modules target build dist venv pods dependencies mo purge", pinned: true),
         ] + tools + [
-            page(.developer, .cleanup(.aiData), "sparkles", "models llm assistants ollama hugging face"),
-            page(.developer, .homebrew(.overview), "cup.and.saucer", "homebrew brew formulae casks packages", pinned: true),
+            page(.developer, .cleanup(.aiData), Glyph.models.rawValue, "models llm assistants ollama hugging face"),
+            page(.developer, .homebrew(.overview), "mug", "homebrew brew formulae casks packages", pinned: true),
             brew(.installed, "shippingbox", "installed packages formulae casks brew list uninstall remove"),
             brew(.outdated, "arrow.triangle.2.circlepath", "outdated updates upgrade newer versions brew"),
             brew(.services, "gearshape.2", "brew services start stop daemon"),
             brew(.search, "magnifyingglass", "search find install brew packages"),
-            brew(.taps, "square.stack.3d.up", "brew tap repositories"),
+            brew(.taps, "spigot", "brew tap repositories"),
             brew(.maintenance, "wrench.and.screwdriver", "brew update cleanup doctor maintenance"),
             page(.developer, .settings(.cliInstall), "terminal", "command line cli install path shell completion zsh bash fish terminal", pinned: true),
         ]
     }
 
     private static var privacy: [NavDestination] {
-        func p(_ route: PrivacyRoute, _ icon: String, _ keywords: String = "", pinned: Bool = false) -> NavDestination {
-            page(.privacy, .privacy(route), icon, keywords, pinned: pinned)
+        func p(_ route: PrivacyRoute, _ icon: String, _ keywords: String = "", pinned: Bool = false, under: Route? = nil) -> NavDestination {
+            page(.privacy, .privacy(route), icon, keywords, pinned: pinned, under: under)
         }
         return [
             p(.allItems, "list.bullet", "traces everything", pinned: true),
-            p(.browsers, "globe", "safari chrome firefox history cookies cache", pinned: true),
+            p(.browsers, Glyph.browser.rawValue, "safari chrome firefox history cookies cache", pinned: true),
             p(.permissions, "lock.shield", "tcc camera microphone screen recording access", pinned: true),
-            p(.recentItems, "doc.badge.clock", "recent documents apps servers", pinned: true),
+            p(.recentItems, "clock", "recent documents apps servers", pinned: true),
             p(.quarantineEvents, "arrow.down.circle", "downloaded files quarantine", pinned: true),
             p(.shellHistory, "terminal", "zsh bash commands terminal", pinned: true),
-            p(.clipboard, "doc.on.clipboard", "pasteboard copy paste", pinned: true),
-            p(.wifiNetworks, "wifi", "wifi known networks", pinned: true),
+            p(.clipboard, "doc.on.clipboard", "pasteboard copy paste"),
+            p(.wifiNetworks, "wifi", "wifi known networks"),
             p(.savedState, "macwindow.on.rectangle", "window restore snapshots resume"),
             p(.quickLookCache, "eye", "thumbnails previews"),
             p(.result, "checkmark.seal", "last clean"),
-            p(.commandOutput, "terminal", "last command log"),
         ]
     }
 
     private static var performance: [NavDestination] {
-        func p(_ route: PerformanceRoute, _ icon: String, _ keywords: String = "", pinned: Bool = false) -> NavDestination {
-            page(.performance, .performance(route), icon, keywords, pinned: pinned)
+        func p(_ route: PerformanceRoute, _ icon: String, _ keywords: String = "", pinned: Bool = false, under: Route? = nil) -> NavDestination {
+            page(.performance, .performance(route), icon, keywords, pinned: pinned, under: under)
         }
         var items: [NavDestination] = [
-            p(.startupItems, "power", "launch agents daemons boot background", pinned: true),
+            p(.startupItems, "power", "launch agents daemons login boot background", pinned: true),
             p(.loginItems, "person.crop.square", "open at login", pinned: true),
-            p(.memory, "memorychip", "ram pressure free up", pinned: true),
-            p(.cpu, "cpu", "per-core processor", pinned: true),
-            p(.heavyConsumers, "flame", "hogs top processes", pinned: true),
-            p(.energy, "bolt.batteryblock", "battery thermal sleep power", pinned: true),
             p(.maintenance, "wrench.and.screwdriver", "tasks scripts repair fix", pinned: true),
-            p(.userAgents, "person", "launchagents user"),
-            p(.globalAgents, "person.3", "launchagents all users"),
-            p(.launchDaemons, "gearshape.2", "launchdaemons system services"),
-            p(.brokenItems, "exclamationmark.triangle", "missing binary dead"),
-            p(.runningItems, "play.circle", "loaded active"),
-            p(.snapshots, "clock.arrow.circlepath", "time machine apfs"),
-            p(.topCPU, "flame", "busiest"),
-            p(.topMemory, "memorychip", "biggest ram"),
-            p(.sleepAssertions, "moon.zzz", "prevent sleep awake power assertions"),
-            p(.maintenanceHistory, "list.bullet.rectangle", "past tasks output"),
-            p(.flushDNS, "network", "internet resolver fix websites"),
-            p(.reindexLaunchServices, "arrow.triangle.2.circlepath", "open with menu duplicates default apps"),
-            p(.rebuildSpotlight, "magnifyingglass", "search index mds"),
-            p(.clearFontCaches, "textformat", "fonts garbled"),
+            p(.snapshots, "externaldrive.badge.timemachine", "time machine apfs", pinned: true),
+            p(.freeRAM, "memorychip", "purge memory", pinned: true),
+            p(.freeSwap, "arrow.left.arrow.right", "swap swapfile vm quit apps memory out of ram", pinned: true),
+            page(.performance, .apps(.loginItems), "link", "launch items agents daemons owner app unmatched leftovers", under: .performance(.startupItems)),
+            p(.userAgents, "person", "launchagents user", under: .performance(.startupItems)),
+            p(.globalAgents, "person.3", "launchagents all users", under: .performance(.startupItems)),
+            p(.launchDaemons, "gearshape.2", "launchdaemons system services", under: .performance(.startupItems)),
+            p(.brokenItems, "exclamationmark.triangle", "missing binary dead", under: .performance(.startupItems)),
+            p(.runningItems, "play.circle", "loaded active", under: .performance(.startupItems)),
+            p(.maintenanceHistory, "clock.arrow.circlepath", "past tasks output", under: .performance(.maintenance)),
+            p(.flushDNS, "network", "internet resolver fix websites", under: .performance(.maintenance)),
+            p(.reindexLaunchServices, "arrow.triangle.2.circlepath", "open with menu duplicates default apps", under: .performance(.maintenance)),
+            p(.rebuildSpotlight, "magnifyingglass", "search index mds", under: .performance(.maintenance)),
+            p(.clearFontCaches, "textformat", "fonts garbled", under: .performance(.maintenance)),
         ]
         if PerformanceTask.runPeriodicScripts.isAvailable {
-            items.append(p(.runPeriodicScripts, "calendar", "daily weekly monthly periodic"))
+            items.append(p(.runPeriodicScripts, "calendar", "daily weekly monthly periodic", under: .performance(.maintenance)))
         }
         items.append(contentsOf: [
-            p(.verifyDisk, "checkmark.shield", "first aid disk utility check"),
-            p(.repairHomePermissions, "house", "home folder access"),
-            p(.thinSnapshots, "scissors", "time machine reclaim space"),
-            p(.freeRAM, "memorychip", "purge memory"),
-            p(.freeSwap, "arrow.left.arrow.right", "swap swapfile vm quit apps memory out of ram"),
+            p(.verifyDisk, "checkmark.shield", "first aid disk utility check", under: .performance(.maintenance)),
+            p(.repairHomePermissions, "house", "home folder access", under: .performance(.maintenance)),
+            p(.thinSnapshots, "scissors", "time machine reclaim space", under: .performance(.snapshots)),
         ])
         return items
     }
 
     private static var space: [NavDestination] {
-        func p(_ route: SpaceRoute, _ icon: String, _ keywords: String = "", pinned: Bool = false) -> NavDestination {
-            page(.space, .space(route), icon, keywords, pinned: pinned)
+        func p(_ route: SpaceRoute, _ icon: String, _ keywords: String = "", pinned: Bool = false, under: Route? = nil) -> NavDestination {
+            page(.space, .space(route), icon, keywords, pinned: pinned, under: under)
         }
         return [
-            p(.lensHome, "circle.hexagongrid", "disk map folders by size treemap what takes space", pinned: true),
-            p(.largeOldFiles, "doc.badge.clock", "big files", pinned: true),
-            p(.duplicates, "square.on.square", "identical copies same", pinned: true),
+            p(.lensHome, "chart.pie", "disk map folders by size treemap what takes space", pinned: true),
+            p(.largeOldFiles, Glyph.largeFile.rawValue, "big files", pinned: true),
+            p(.duplicates, "doc.on.doc", "identical copies same", pinned: true),
             p(.similarImages, "photo.stack", "photos pictures alike", pinned: true),
             p(.downloads, "arrow.down.circle", "downloads folder", pinned: true),
             p(.fileTypes, "chart.bar.doc.horizontal", "video audio images documents kinds", pinned: true),
             p(.cloud, "icloud", "icloud dropbox google drive onedrive", pinned: true),
-            p(.trash, "trash", "empty bin", pinned: true),
-            p(.diskImages, "opticaldiscdrive", "dmg iso"),
-            p(.archives, "archivebox", "zip pkg tar rar 7z"),
+            p(.diskImages, Glyph.diskImage.rawValue, "dmg iso"),
+            p(.archives, "doc.zipper", "zip pkg tar rar 7z"),
             p(.emptyFolders, "folder.badge.minus", "nothing inside"),
             p(.mailAttachments, "paperclip", "email"),
-            p(.extensions, "textformat", "by extension suffix"),
-            p(.cloudLargeFiles, "doc.badge.arrow.up", "big files synced"),
-            p(.volumes, "externaldrive.connected.to.line.below", "mounted disks capacity drives"),
-            p(.diskActivity, "waveform.path.ecg", "throughput read write free space history"),
+            p(.extensions, "textformat", "by extension suffix", under: .space(.fileTypes)),
+            p(.cloudLargeFiles, Glyph.largeFile.rawValue, "big files synced", under: .space(.cloud)),
         ]
     }
 
     private static var protection: [NavDestination] {
-        func p(_ route: ProtectionRoute, _ icon: String, _ keywords: String = "", pinned: Bool = false) -> NavDestination {
-            page(.protection, .protection(route), icon, keywords, pinned: pinned)
+        func p(_ route: ProtectionRoute, _ icon: String, _ keywords: String = "", pinned: Bool = false, under: Route? = nil) -> NavDestination {
+            page(.protection, .protection(route), icon, keywords, pinned: pinned, under: under)
         }
         return [
             p(.findings, "exclamationmark.triangle", "threats malware results detections", pinned: true),
             p(.profiles, "slider.horizontal.3", "fast default smart protected folders paranoid", pinned: true),
             p(.realtime, "dot.radiowaves.left.and.right", "background agent watch live", pinned: true),
-            p(.quarantine, "archivebox", "isolated files restore", pinned: true),
+            p(.quarantine, "lock.doc", "isolated files restore", pinned: true),
             p(.alerts, "bell.badge", "warnings notifications", pinned: true),
             p(.history, "clock.arrow.circlepath", "past scans", pinned: true),
-            p(.deepScan, "scope", "mail photos versions protected stores", pinned: true),
             p(.scanRun, "waveform.path.ecg", "current scan progress running"),
-            p(.watchedPaths, "folder", "monitored paths"),
-            p(.yaraRules, "list.bullet.rectangle", "signatures"),
-            p(.corpus, "server.rack", "database hashes teamid"),
-            p(.mailTrash, "envelope", "deleted messages email"),
-            p(.photosDuplicates, "photo.on.rectangle", "identical originals"),
-            p(.photoLibraries, "photo.stack", "photos library"),
-            p(.documentVersions, "doc.on.doc", "autosave revisions"),
-            p(.deletedUsers, "person.crop.circle.badge.xmark", "old accounts"),
-            p(.systemCaches, "internaldrive", "library caches var log diagnostics"),
+            p(.watchedPaths, "folder", "monitored paths", under: .protection(.realtime)),
         ]
     }
 
     private static var settings: [NavDestination] {
-        func p(_ route: SettingsRoute, _ icon: String, _ keywords: String = "", pinned: Bool = false) -> NavDestination {
-            page(.settings, .settings(route), icon, keywords, pinned: pinned)
+        func p(_ route: SettingsRoute, _ icon: String, _ keywords: String = "", pinned: Bool = false, under: Route? = nil) -> NavDestination {
+            page(.settings, .settings(route), icon, keywords, pinned: pinned, under: under)
         }
         return [
-            p(.general, "paintbrush", "appearance theme dark light text size removal mode delete permanently", pinned: true),
+            p(.general, "gearshape", "appearance theme dark light text size removal mode delete permanently", pinned: true),
             p(.monitoring, "waveform.path.ecg", "sampling interval live", pinned: true),
             p(.menuBar, "menubar.rectangle", "dock open at login launch panel icon", pinned: true),
             p(.fullDiskAccess, "lock.shield", "permission protected locations", pinned: true),
-            p(.engine, "gearshape.2", "rules yara cli backend", pinned: true),
             p(.shortcuts, "keyboard", "keys hotkeys", pinned: true),
             p(.about, "info.circle", "version update release", pinned: true),
             p(.history, "clock.arrow.circlepath", "everything done log"),
             p(.statistics, "chart.bar.xaxis", "charts totals"),
-            p(.permissionsGuide, "questionmark.circle", "what each permission unlocks"),
-            p(.rules, "list.bullet.rectangle", "cleanup engine"),
-            p(.yaraRules, "shield.checkered", "signatures"),
+            p(.permissionsGuide, "questionmark.circle", "what each permission unlocks", under: .settings(.fullDiskAccess)),
             p(.appData, "folder", "application support reset files"),
-            p(.caches, "internaldrive", "cache corpus yara space lens maps temporary clear"),
-            p(.diagnostics, "stethoscope", "debug report logs"),
-            p(.licenses, "doc.text", "open source notices"),
+            p(.caches, "tray.full", "cache corpus yara space lens maps temporary clear"),
+            p(.licenses, "doc.text", "open source notices", under: .settings(.about)),
         ]
     }
 }

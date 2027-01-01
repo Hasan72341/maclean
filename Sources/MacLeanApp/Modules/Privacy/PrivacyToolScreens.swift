@@ -48,7 +48,7 @@ struct PrivacySavedStateScreen: View {
                         CheckRow(
                             isOn: Binding(get: { picked.contains(item.path) }, set: { if $0 { picked.insert(item.path) } else { picked.remove(item.path) } }),
                             title: item.appName ?? item.bundleID,
-                            subtitle: "\(item.bundleID) · \(item.files) files · \(Format.relative(item.modified))",
+                            subtitle: "\(item.files) files · \(Format.relative(item.modified))",
                             value: Format.bytes(item.bytes),
                             badge: item.appName == nil ? "app removed" : nil,
                             badgeTint: Theme.info,
@@ -103,7 +103,7 @@ struct PrivacySavedStateDetailScreen: View {
                         BarRow(label: entry.element.name, value: Double(entry.element.bytes), total: peak, valueText: Format.bytes(entry.element.bytes), tint: Theme.info)
                     }
                 }
-                ConfirmButton(title: settings.removal.actionTitle, message: "\(item.appName ?? item.bundleID) will reopen without its previous windows. Its saved state is \(settings.removal.done).", disabled: store.busy) {
+                ConfirmButton(title: settings.removal.actionTitle, message: "\(item.appName ?? item.bundleID) will reopen without its previous windows. Its saved state is \(settings.removal.done).", kind: .destructive, disabled: store.busy) {
                     Task { await store.trashSavedStates([item]) }
                 }
             } else {
@@ -133,7 +133,6 @@ struct PrivacyQuarantineScreen: View {
             RefreshLine(state: store.quarantineState) { Task { await store.loadQuarantine() } }
             TileGrid(minWidth: 150) {
                 StatTile(label: "Events", value: Format.count(report?.count ?? 0), icon: "arrow.down.circle")
-                StatTile(label: "Database", value: Format.bytes(report?.bytes ?? 0), tint: Theme.accent, icon: "cylinder")
                 StatTile(label: "Apps", value: "\(report?.agents.count ?? 0)", detail: "that downloaded", icon: "app")
                 StatTile(label: "Newest", value: Format.relative(report?.events.first?.date), detail: report?.events.last?.date.map { "oldest shown \(Format.date($0))" }, icon: "clock")
             }
@@ -141,7 +140,7 @@ struct PrivacyQuarantineScreen: View {
                 PrivacyCommandCard(output: output)
             }
             if let report, !report.exists {
-                EmptyPanel(icon: "checkmark.circle", title: "No quarantine database", message: Format.abbreviated(report.database))
+                EmptyPanel(icon: "checkmark.circle", title: "No download history")
             } else if let report {
                 HStack(alignment: .top, spacing: 16) {
                     Card("By app", trailing: "\(report.agents.count)") {
@@ -159,7 +158,7 @@ struct PrivacyQuarantineScreen: View {
                         }
                     }
                 }
-                ConfirmButton(title: "Clear Download History", message: "Deletes all \(Format.count(report.count)) records. The downloaded files are not changed.", disabled: report.count == 0 || store.busy) {
+                ConfirmButton(title: "Clear Download History", message: "Deletes all \(Format.count(report.count)) records. The downloaded files are not changed.", kind: .destructive, disabled: report.count == 0 || store.busy) {
                     Task { await store.clearQuarantine() }
                 }
                 PrivacyQuarantineList(events: Array(events.prefix(150)), title: "Recent downloads")
@@ -184,10 +183,10 @@ struct PrivacyQuarantineList: View {
                         Text(URL(string: event.dataURL)?.lastPathComponent.removingPercentEncoding ?? (event.dataURL.isEmpty ? "(unnamed)" : event.dataURL))
                             .font(Type.text(12, weight: .medium)).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.middle)
                         Spacer()
-                        Text(Format.date(event.date)).font(Type.mono(10)).foregroundStyle(Theme.muted)
+                        Text(Format.date(event.date)).font(Type.number(10)).foregroundStyle(Theme.muted)
                     }
                     Text("\(event.agent) · \(event.origin.isEmpty ? event.dataURL : event.origin)")
-                        .font(Type.mono(10)).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                        .font(Type.number(10)).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                 }
                 .padding(.vertical, 3)
             }
@@ -278,7 +277,7 @@ struct PrivacyShellHistoryScreen: View {
             }
             if !missing.isEmpty {
                 Text("Not present: " + missing.map(\.name).joined(separator: ", "))
-                    .font(Type.mono(10)).foregroundStyle(Theme.faint)
+                    .font(Type.number(10)).foregroundStyle(Theme.faint)
             }
         }
         .onAppear { if store.shellState == .idle { Task { await store.loadShell() } } }
@@ -319,7 +318,7 @@ struct PrivacyShellFileScreen: View {
                 LoadingPanel(text: "Analysing history…")
             }
             if let file, file.exists {
-                ConfirmButton(title: "Clear \(file.name)", message: "Empties \(Format.abbreviated(file.path)) (\(Format.count(file.lines)) lines). This cannot be undone.", disabled: store.busy) {
+                ConfirmButton(title: "Clear \(file.name)", message: "Empties \(Format.abbreviated(file.path)) (\(Format.count(file.lines)) lines). This cannot be undone.", kind: .destructive, disabled: store.busy) {
                     Task { await store.truncateHistory([file]) }
                 }
             }
@@ -340,7 +339,7 @@ struct PrivacyClipboardScreen: View {
         let total = store.pasteboardTypes.reduce(0) { $0 + $1.bytes }
         let peak = Double(store.pasteboardTypes.map(\.bytes).max() ?? 1)
         ScreenScaffold("Clipboard", subtitle: "What is on the clipboard now. Any app can read it.") {
-            ConfirmButton(title: "Clear Clipboard", message: "Empties the general pasteboard (\(store.pasteboardTypes.count) types, \(Format.bytes(Int64(total)))).", disabled: store.pasteboardTypes.isEmpty) {
+            ConfirmButton(title: "Clear Clipboard", message: "Empties the general pasteboard (\(store.pasteboardTypes.count) types, \(Format.bytes(Int64(total)))).", kind: .destructive, disabled: store.pasteboardTypes.isEmpty) {
                 store.clearPasteboard()
             }
         } content: {
@@ -399,7 +398,6 @@ struct PrivacyWifiScreen: View {
             TileGrid(minWidth: 150) {
                 StatTile(label: "Remembered", value: "\(report?.networks.count ?? 0)", icon: "wifi")
                 StatTile(label: "Connected to", value: report?.current ?? "—", icon: "antenna.radiowaves.left.and.right")
-                StatTile(label: "Interface", value: report?.device ?? "—", icon: "network")
                 StatTile(label: "Selected", value: "\(chosen.count)", icon: "checkmark.square")
             }
             if let output = store.lastCommand, output.command.contains("removepreferredwirelessnetwork") {
@@ -420,11 +418,6 @@ struct PrivacyWifiScreen: View {
                             badge: name == report.current ? "connected" : nil,
                             badgeTint: Theme.success
                         )
-                    }
-                }
-                if !chosen.isEmpty, let device = report.device {
-                    Card("Equivalent Terminal command") {
-                        PrivacyCopyBlock(text: PrivacyProbe.removeWifiCommand(device: device, names: chosen))
                     }
                 }
                 SelectionBar(
@@ -458,7 +451,7 @@ struct PrivacyQuickLookScreen: View {
     var body: some View {
         let report = store.quickLook
         ScreenScaffold("Quick Look Cache", subtitle: "Previews stay cached after the files are deleted") {
-            ConfirmButton(title: "Reset Cache", message: "Runs qlmanage -r cache. Thumbnails are regenerated on demand.", disabled: store.busy) {
+            ConfirmButton(title: "Reset Cache", message: "Previews are made again when you need them.", kind: .destructive, disabled: store.busy) {
                 Task { await store.resetQuickLook() }
             }
         } content: {
@@ -467,7 +460,6 @@ struct PrivacyQuickLookScreen: View {
                 StatTile(label: "Cache size", value: Format.bytes(report?.bytes ?? 0), tint: Theme.accent, icon: "photo.stack")
                 StatTile(label: "Files", value: Format.count(report?.files ?? 0), icon: "doc")
                 StatTile(label: "Modified", value: Format.relative(report?.modified), icon: "clock")
-                StatTile(label: "Generators", value: "\(report?.generators ?? 0)", detail: "qlmanage -m plugins", icon: "puzzlepiece.extension")
             }
             if let output = store.lastCommand, output.command.hasPrefix("qlmanage") {
                 PrivacyCommandCard(output: output)
@@ -520,9 +512,6 @@ struct PrivacyResultScreen: View {
                         .buttonStyle(EditorialButtonStyle(kind: .secondary))
                     }
                 }
-                if let command = store.lastCommand {
-                    NavRow(icon: "terminal", title: "Last command output", subtitle: command.title, value: "exit \(command.status)", route: .privacy(.commandOutput))
-                }
             } else {
                 EmptyPanel(icon: "tray", title: "Nothing cleaned yet", message: "Results of privacy cleaning appear here.", actionTitle: "Back to overview") { nav.popToRoot() }
             }
@@ -530,16 +519,3 @@ struct PrivacyResultScreen: View {
     }
 }
 
-struct PrivacyCommandOutputScreen: View {
-    @ObservedObject private var store = PrivacyStore.shared
-
-    var body: some View {
-        ScreenScaffold("Command Output") {
-            if let output = store.lastCommand {
-                PrivacyCommandCard(output: output)
-            } else {
-                EmptyPanel(icon: "terminal", title: "No command has run yet")
-            }
-        }
-    }
-}

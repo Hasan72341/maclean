@@ -12,10 +12,9 @@ struct HomebrewAppUpdatesScreen: View {
             AppsStateGate(
                 state: store.state,
                 isEmpty: store.updates.isEmpty,
-                emptyIcon: "arrow.down.circle",
+                emptyIcon: "arrow.down.app",
                 emptyTitle: "No third-party updates",
                 emptyMessage: "Checked Sparkle feeds, App Store lookups and Homebrew casks.",
-                errorDetails: store.lastErrorDetails,
                 errorSolution: store.lastIssue?.solution,
                 errorSolutionTitle: HomebrewIssueActionRunner.title(store.lastIssue),
                 errorSolutionAction: { HomebrewIssueActionRunner.run(store.lastIssue, store: HomebrewStore.shared, nav: nav) },
@@ -53,13 +52,13 @@ private struct HomebrewAppUpdateRow: View {
                     .foregroundStyle(Theme.ink)
                 HStack(spacing: 8) {
                     Text(update.sourceLabel)
-                        .font(Type.mono(9))
+                        .font(Type.number(9))
                         .foregroundStyle(Theme.faint)
                     Text("\(update.currentVersion ?? "—") → \(update.latestVersion ?? "newer")")
-                        .font(Type.mono(10))
-                        .foregroundStyle(Theme.warning)
+                        .font(Type.number(10))
+                        .foregroundStyle(Theme.look)
                     if let bytes = update.bytes {
-                        Text(Format.bytes(bytes)).font(Type.mono(9)).foregroundStyle(Theme.muted)
+                        Text(Format.bytes(bytes)).font(Type.number(9)).foregroundStyle(Theme.muted)
                     }
                 }
             }

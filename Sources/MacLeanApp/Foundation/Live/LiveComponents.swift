@@ -65,9 +65,11 @@ final class LiveShape: ObservableObject {
             coreCount = s.cpu.cores.count
         }
 
-        var diskTint: Color { [Theme.success, Theme.warning, Theme.danger][min(2, max(0, diskLevel))] }
-        var healthTint: Color { [Theme.success, Theme.warning, Theme.danger][min(2, max(0, healthLevel))] }
-        var pressureTint: Color { pressureLevel >= 4 ? Theme.danger : (pressureLevel >= 2 ? Theme.warning : Theme.success) }
+        var diskTint: Color { Self.tint(diskLevel) }
+        var healthTint: Color { Self.tint(healthLevel) }
+        var pressureTint: Color { Theme.pressure(pressureLevel) }
+        /// Green, blue, red for the three bands.
+        private static func tint(_ level: Int) -> Color { [Theme.success, Theme.accent, Theme.danger][min(2, max(0, level))] }
     }
 
     @Published private(set) var facts: Facts
@@ -112,13 +114,22 @@ final class LiveShape: ObservableObject {
 
 // MARK: - Components
 
+/// The one rule for when a system reading is fine, worth a look or an alarm.
+enum Levels {
+    static let cpu: LiveValue<Color> = { Theme.load($0.s.cpu.total) }
+    /// macOS fills memory on purpose, so its own pressure level decides.
+    static let memory: LiveValue<Color> = { Theme.pressure($0.s.memory.pressureLevel) }
+    static let disk: LiveValue<Color> = { Theme.load($0.s.disk.usedFraction) }
+}
+
 /// `StatTile` with a live value, detail line and graph.
 struct LiveStatTile: View {
     let label: String
     var icon: String?
     /// The colour of the icon, and of the number and graph unless `liveTint` says otherwise.
     var tint: Color = Theme.ink
-    /// The colour of the number and graph when it depends on the reading.
+    /// The colour of the number and graph when it depends on the reading. The
+    /// icon is then grey.
     var liveTint: LiveValue<Color>?
     var unit: String?
     let value: LiveValue<String>
@@ -132,11 +143,10 @@ struct LiveStatTile: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 if let icon {
-                    Image(systemName: icon).font(.system(size: 11)).foregroundStyle(tint == Theme.ink ? Theme.muted : tint)
+                    Image(icon: icon, size: 11).font(.system(size: 11)).foregroundStyle(tint == Theme.ink || liveTint != nil ? Theme.muted : tint)
                 }
-                Text(label.uppercased())
+                Text(label)
                     .font(Type.label)
-                    .tracking(1)
                     .foregroundStyle(Theme.muted)
                     .lineLimit(1)
             }
@@ -162,15 +172,14 @@ struct LiveStatTile: View {
                 // Always there, so the tile does not grow when its second sample arrives.
                 LiveSlot(content: .spark(tint: { source in
                     let tint = color(source)
-                    return tint == Theme.ink ? Theme.accent : tint
+                    return Theme.lead(tint)
                 }, values: history))
                     .frame(height: 24)
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.canvas))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line, lineWidth: 1))
+        .background(CardGround())
     }
 }
 
@@ -185,7 +194,7 @@ struct LiveChartView: View {
             // As tall as the legend's two fonts.
             ZStack {
                 Text("0").font(Type.text(11))
-                Text("0").font(Type.mono(11, weight: .semibold))
+                Text("0").font(Type.number(11, weight: .semibold))
             }
             .hidden()
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -194,8 +203,8 @@ struct LiveChartView: View {
             LiveSlot(content: .plot(spec))
                 .frame(height: height)
                 .background(ChartGrid())
-                .background(RoundedRectangle(cornerRadius: 6).fill(Theme.paper.opacity(0.6)))
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .background(Box().fill(Theme.paper.opacity(0.6)))
+                .clipShape(Box())
         }
     }
 
@@ -230,11 +239,11 @@ struct LiveRing: View {
     var body: some View {
         ZStack {
             Circle().stroke(Theme.line, lineWidth: lineWidth)
-            LiveSlot(content: .ring(lineWidth: lineWidth, tint: tint, value: value))
+            LiveSlot(content: .ring(lineWidth: lineWidth, tint: { [tint] in Theme.lead(tint($0)) }, value: value))
             VStack(spacing: 2) {
                 LiveText(.numeral(size * 0.2), width: .like(sample), align: .center, fit: .shrink(0.6), label: spoken, text: label)
                 if let caption {
-                    Text(caption.uppercased()).font(Type.mono(9)).tracking(0.8).foregroundStyle(Theme.muted)
+                    Text(caption).font(Type.number(9)).foregroundStyle(Theme.muted)
                 }
             }
         }
@@ -302,7 +311,7 @@ struct LiveBarRow: View {
     }
 
     private static let labelFont = LiveFont.text(12)
-    private static let valueFont = LiveFont.mono(11)
+    private static let valueFont = LiveFont.number(11)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -315,7 +324,7 @@ struct LiveBarRow: View {
                 canvas.text(value, font: Self.valueFont, color: Theme.muted, in: CGRect(x: rect.maxX - width, y: rect.minY, width: width, height: rect.height), align: .trailing)
                 canvas.text(label(source), font: Self.labelFont, color: Theme.ink, in: CGRect(x: rect.minX, y: rect.minY, width: rect.width - width - 8, height: rect.height))
             }
-            Capsule().fill(Theme.line.opacity(0.6))
+            Box().fill(Theme.line.opacity(0.6))
                 .frame(height: 6)
                 .overlay { LiveSlot(content: .meter(tint: tint, value: fraction)) }
         }
@@ -347,11 +356,11 @@ struct LiveStackedBar: View {
     var total: LiveValue<Double>?
 
     private static let labelFont = LiveFont.text(11)
-    private static let valueFont = LiveFont.mono(11, weight: .semibold)
+    private static let valueFont = LiveFont.number(11, weight: .semibold)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            RoundedRectangle(cornerRadius: 4).fill(Theme.line.opacity(0.5))
+            Box().fill(Theme.line.opacity(0.5))
                 .frame(height: 14)
                 .overlay {
                     LiveSlot(content: .draw { [segments, total] rect, source, canvas in
@@ -362,7 +371,7 @@ struct LiveStackedBar: View {
                 ForEach(Array(segments.enumerated()), id: \.offset) { item in
                     let segment = item.element
                     LiveLine(fonts: [Self.labelFont, Self.valueFont], label: segment.label, spoken: segment.text) { rect, source, canvas in
-                        canvas.fill(CGRect(x: rect.minX, y: rect.midY - 4.5, width: 9, height: 9), radius: 2, color: segment.color(source))
+                        canvas.fill(CGRect(x: rect.minX, y: rect.midY - 4.5, width: 9, height: 9), radius: 4.5, color: segment.color(source))
                         let inner = CGRect(x: rect.minX + 15, y: rect.minY, width: rect.width - 15, height: rect.height)
                         let name = min(inner.width, canvas.width(of: segment.label, font: Self.labelFont) + 1)
                         canvas.text(segment.label, font: Self.labelFont, color: Theme.muted, in: CGRect(x: inner.minX, y: inner.minY, width: name, height: inner.height))
@@ -373,7 +382,7 @@ struct LiveStackedBar: View {
         }
     }
 
-    /// The stretches side by side, a point apart, cut to the bar's round ends.
+    /// The stretches side by side, a point apart.
     @MainActor
     static func paint(_ segments: [Segment], total: LiveValue<Double>?, in rect: CGRect, from source: LiveSource, on canvas: inout LiveCanvas) {
         let values = segments.map { max(0, $0.value(source)) }
@@ -381,7 +390,7 @@ struct LiveStackedBar: View {
         var x = rect.minX
         for (segment, value) in zip(segments, values) {
             let width = rect.width * CGFloat(value / sum)
-            canvas.segment(CGRect(x: x, y: rect.minY, width: width, height: rect.height), color: segment.color(source), within: rect, radius: 4)
+            canvas.segment(CGRect(x: x, y: rect.minY, width: width, height: rect.height), color: segment.color(source), within: rect, radius: Box.radius(rect.size))
             x += width + 1
         }
     }
@@ -392,22 +401,22 @@ struct LiveStatsLine: View {
     let values: LiveValue<[Double]>
     let format: @MainActor (Double) -> String
 
-    private static let labelFont = LiveFont.mono(9, weight: .semibold)
-    private static let valueFont = LiveFont.mono(11, weight: .semibold)
+    private static let labelFont = LiveFont.number(9, weight: .semibold)
+    private static let valueFont = LiveFont.number(11, weight: .semibold)
 
     @MainActor
     static func stats(_ values: [Double]) -> [(label: String, value: Double)] {
         [
-            ("NOW", values.last ?? 0),
-            ("AVG", values.isEmpty ? 0 : values.reduce(0, +) / Double(values.count)),
-            ("MIN", values.min() ?? 0),
-            ("PEAK", values.max() ?? 0),
+            ("Now", values.last ?? 0),
+            ("Average", values.isEmpty ? 0 : values.reduce(0, +) / Double(values.count)),
+            ("Lowest", values.min() ?? 0),
+            ("Peak", values.max() ?? 0),
         ]
     }
 
     var body: some View {
         LiveLine(
-            fonts: [Self.labelFont, Self.valueFont, .mono(9)],
+            fonts: [Self.labelFont, Self.valueFont, .number(9)],
             label: "Statistics",
             spoken: { [values, format] source in
                 Self.stats(values(source)).map { "\($0.label.lowercased()) \(format($0.value))" }.joined(separator: ", ")
@@ -425,10 +434,6 @@ struct LiveStatsLine: View {
                 canvas.text(text, font: Self.valueFont, color: Theme.ink, in: CGRect(x: x, y: rect.minY, width: value + 1, height: rect.height))
                 x += value + 18
             }
-            let count = "\(values.count) samples"
-            if rect.maxX - x > canvas.width(of: count, font: .mono(9)) {
-                canvas.text(count, font: .mono(9), color: Theme.faint, in: CGRect(x: x, y: rect.minY, width: rect.maxX - x, height: rect.height), align: .trailing)
-            }
         }
     }
 }
@@ -442,12 +447,11 @@ struct LiveSectionHeader: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(title.uppercased())
+            Text(title)
                 .font(Type.label)
-                .tracking(1.2)
                 .foregroundStyle(Theme.muted)
             Spacer()
-            LiveText(.mono(10), color: { _ in Theme.faint }, width: .like(sample), align: .trailing, text: detail)
+            LiveText(.number(10), color: { _ in Theme.faint }, width: .like(sample), align: .trailing, text: detail)
         }
         .padding(.top, 4)
     }
@@ -457,7 +461,7 @@ extension View {
     /// The note at the top right of a `Card`, live.
     func liveCardNote(like sample: String, _ text: @escaping LiveValue<String>) -> some View {
         overlay(alignment: .topTrailing) {
-            LiveText(.mono(10), color: { _ in Theme.faint }, width: .like(sample), align: .trailing, text: text)
+            LiveText(.number(10), color: { _ in Theme.faint }, width: .like(sample), align: .trailing, text: text)
                 .padding(16)
         }
     }

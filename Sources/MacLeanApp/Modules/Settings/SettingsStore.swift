@@ -119,14 +119,11 @@ final class SettingsStore: ObservableObject {
     @Published private(set) var licenseState: LoadState = .idle
 
     @Published private(set) var cliLink = SettingsCLILink()
-    @Published var cliInstallOutput: String = ""
     @Published var cliInstallBusy = false
     /// What a new Terminal window gets: `maclean shell --json`.
     @Published private(set) var shellStatus: ShellStatus?
     /// Why `maclean shell --json` last failed; nil once it answers.
     @Published private(set) var shellStatusError: String?
-    @Published private(set) var cliHistory: CLIHistory?
-    @Published private(set) var cliHistoryState: LoadState = .idle
 
     @Published var lastFailures: [(path: String, reason: String)] = []
     @Published var removalBusy = false
@@ -297,22 +294,11 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    func loadCLIHistory() async {
-        cliHistoryState = .loading("Reading the engine's history…")
-        do {
-            cliHistory = try await RustBackend.cliHistory()
-            cliHistoryState = .loaded(Date())
-        } catch {
-            cliHistoryState = .failed(error.localizedDescription)
-        }
-    }
-
     /// Turns tab completion on or off in the user's shell startup file.
     func setCompletion(_ on: Bool) async {
         guard !cliInstallBusy else { return }
         guard let shell = shellStatus?.shell else {
             let message = shellStatusError ?? "MacLean has not read your shell's setup yet. Try again in a moment."
-            cliInstallOutput = message
             ToastCenter.shared.show(message, error: true)
             return
         }
@@ -320,10 +306,8 @@ final class SettingsStore: ObservableObject {
         defer { cliInstallBusy = false }
         do {
             let change = try await RustBackend.completion(on: on, shell: shell)
-            cliInstallOutput = change.message
             ToastCenter.shared.show(change.message)
         } catch {
-            cliInstallOutput = error.localizedDescription
             ToastCenter.shared.show(error.localizedDescription, error: true)
         }
         await loadShellStatus()
@@ -339,10 +323,8 @@ final class SettingsStore: ObservableObject {
             cliInstallBusy = true
             do {
                 let change = try await RustBackend.json(ShellChange.self, arguments, timeout: 30)
-                cliInstallOutput = change.message
                 ToastCenter.shared.show(change.message)
             } catch {
-                cliInstallOutput = error.localizedDescription
                 ToastCenter.shared.show("\(title) failed", error: true)
             }
             cliInstallBusy = false
@@ -366,38 +348,31 @@ final class SettingsStore: ObservableObject {
     func runPrivileged(_ shell: String, title: String) async {
         cliInstallBusy = true
         defer { cliInstallBusy = false }
-        cliInstallOutput = "Waiting for administrator authorization…"
         let result = await engine { AdminRunner.run(shell, timeout: 180) }
         if result.status == AdminRunner.cancelledStatus {
-            cliInstallOutput = "Administrator authorization was cancelled."
             ToastCenter.shared.show("\(title) cancelled", error: false)
             return
         }
         if let data = result.stdout.data(using: .utf8),
            let change = try? JSONDecoder().decode(ShellChange.self, from: data) {
-            cliInstallOutput = change.message
             refreshCLILink()
             ToastCenter.shared.show(change.message)
             return
         }
-        var lines = ["$ \(shell)", "exit status \(result.status)\(result.timedOut ? " (timed out)" : "")"]
-        if !result.stdout.isEmpty { lines.append(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) }
-        if !result.stderr.isEmpty { lines.append(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)) }
-        cliInstallOutput = lines.joined(separator: "\n")
         refreshCLILink()
-        ToastCenter.shared.show(result.status == 0 ? "\(title) succeeded" : "\(title) failed (status \(result.status))", error: result.status != 0)
+        ToastCenter.shared.show(result.status == 0 ? "\(title) succeeded" : "\(title) didn't work. Please try again.", error: result.status != 0)
     }
 
     func installCLI() async {
         let dir = (Self.linkPath as NSString).deletingLastPathComponent
-        await runShellChange(RustBackend.linkArguments(dir: dir), needsAdmin: !Self.canWrite(dir), title: "Install CLI link")
+        await runShellChange(RustBackend.linkArguments(dir: dir), needsAdmin: !Self.canWrite(dir), title: "Setting up maclean in Terminal")
     }
 
     /// Removes every `maclean` link that points into MacLean, and nothing else.
     func uninstallCLI() async {
         let folders = (shellStatus?.links.filter(\.ours).map(\.path) ?? []) + (cliLink.isSymlink ? [Self.linkPath] : [])
         let needsAdmin = folders.contains { !Self.canWrite(($0 as NSString).deletingLastPathComponent) }
-        await runShellChange(RustBackend.unlinkArguments, needsAdmin: needsAdmin, title: "Remove CLI link")
+        await runShellChange(RustBackend.unlinkArguments, needsAdmin: needsAdmin, title: "Removing maclean from Terminal")
     }
 
     // MARK: Full Disk Access
@@ -639,62 +614,6 @@ final class SettingsStore: ObservableObject {
                 .first { !$0.isEmpty && !$0.allSatisfy { "#=-*".contains($0) } } ?? ""
             return SettingsLicenseFile(name: name, path: url.path, bytes: Int64(data.count), text: text, summary: String(summary.prefix(120)))
         }
-    }
-
-    // MARK: Diagnostics
-
-    func diagnosticsText() -> String {
-        let snapshot = SystemMonitor.shared.latest
-        let process = ProcessInfo.processInfo
-        let info = engineInfo
-        let log = ActivityLog.shared
-        var lines: [String] = []
-        lines.append("MacLean diagnostics — \(Date().formatted(.iso8601))")
-        lines.append("")
-        lines.append("[App]")
-        lines.append("Version: \(Self.appVersion)")
-        lines.append("Bundle: \(Bundle.main.bundlePath)")
-        lines.append("Executable: \(Bundle.main.executablePath ?? "—")")
-        lines.append("PID: \(process.processIdentifier)")
-        lines.append("Appearance: \(appearance.title)")
-        lines.append("Removal mode: \(permanentDelete ? "Delete permanently" : "Move to Trash") (\(RemovalPreference.key) = \(RemovalPreference.engineValue(permanent: permanentDelete)))")
-        lines.append("Monitor interval: \(SystemMonitor.shared.intervalSeconds)s\(monitorPaused ? " (paused)" : "")")
-        lines.append("")
-        lines.append("[System]")
-        lines.append("macOS: \(process.operatingSystemVersionString)")
-        lines.append("Model: \(Self.sysctlString("hw.model") ?? "—")")
-        lines.append("CPU: \(Self.sysctlString("machdep.cpu.brand_string") ?? "—")")
-        lines.append("Cores: \(process.processorCount) (\(process.activeProcessorCount) active)")
-        lines.append("Memory: \(Format.memory(Int64(process.physicalMemory)))")
-        lines.append("Uptime: \(Format.duration(process.systemUptime))")
-        lines.append("Thermal: \(snapshot.thermalTitle)")
-        lines.append("CPU load: \(Format.percent(snapshot.cpu.total, digits: 1))")
-        lines.append("Memory used: \(Format.memory(snapshot.memory.used)) of \(Format.memory(snapshot.memory.total)) (\(snapshot.memory.pressureTitle))")
-        lines.append("Swap: \(Format.memory(snapshot.memory.swapUsed)) of \(Format.memory(snapshot.memory.swapTotal))")
-        lines.append("Disk: \(Format.bytes(snapshot.disk.used)) used, \(Format.bytes(snapshot.disk.available)) free of \(Format.bytes(snapshot.disk.total))")
-        lines.append("Load average: \(snapshot.loadAverage.map { String(format: "%.2f", $0) }.joined(separator: " "))")
-        lines.append("Processes: \(snapshot.processCount)")
-        lines.append("Health score: \(snapshot.healthScore)")
-        if let battery = snapshot.battery {
-            lines.append("Battery: \(battery.percent)%\(battery.isCharging ? " charging" : "")\(battery.cycleCount.map { ", \($0) cycles" } ?? "")")
-        }
-        lines.append("")
-        lines.append("[Engine]")
-        lines.append("CLI: \(info.cliPath ?? "not found")")
-        lines.append("CLI version: \(info.cliVersion.isEmpty ? "—" : info.cliVersion)")
-        lines.append("CLI link: \(cliLink.exists ? (cliLink.destination ?? Self.linkPath) : "not installed")")
-        lines.append("Cleanup rules: \(info.rulesCount) (\(info.safeRules) safe, \(info.cautionRules) caution, \(info.rootRules) need root)")
-        lines.append("YARA rule files: \(info.yaraRuleFiles.count)")
-        lines.append("YARA directory: \(info.yaraDirectory ?? "not found")")
-        lines.append("Corpus URL: \(info.corpusURL)")
-        lines.append("Full Disk Access: \(fullDiskAccessGranted.map { $0 ? "granted" : "not granted" } ?? "unknown")")
-        lines.append("")
-        lines.append("[Activity]")
-        lines.append("History entries: \(log.entries.count)")
-        lines.append("Total freed: \(Format.bytes(log.totalFreed))")
-        lines.append("Items cleaned: \(log.entries.reduce(0) { $0 + $1.items })")
-        lines.append("Failures: \(log.entries.reduce(0) { $0 + $1.failures })")
-        return lines.joined(separator: "\n")
     }
 
     nonisolated static func sysctlString(_ name: String) -> String? {

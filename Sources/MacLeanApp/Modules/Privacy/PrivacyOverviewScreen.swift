@@ -8,11 +8,8 @@ struct PrivacyOverviewScreen: View {
 
     var body: some View {
         ScreenScaffold("Privacy", subtitle: "Browser traces, recent items, permissions and download history") {
-            Button("Rescan All") { store.rescanAll() }
-                .buttonStyle(EditorialButtonStyle(kind: .secondary))
-                .disabled(store.artifactState.isLoading)
+            RefreshLine(state: store.artifactState) { store.rescanAll() }
         } content: {
-            RefreshLine(state: store.artifactState) { Task { await store.loadArtifacts() } }
             tiles
             liveCard
             if case .loading(let text) = store.artifactState, store.artifacts.isEmpty {
@@ -38,12 +35,12 @@ struct PrivacyOverviewScreen: View {
             StatTile(label: "Privacy items", value: Format.count(store.artifacts.count), detail: "\(store.groups.count) categories", history: store.scanHistory.count > 1 ? store.scanHistory : nil, icon: "hand.raised")
             StatTile(label: "Trace size", value: Format.bytes(store.totalBytes), detail: "\(Format.count(store.artifacts.reduce(0) { $0 + $1.files })) files", tint: Theme.accent, icon: "externaldrive")
             LiveStatTile(
-                label: "Browsers", icon: "globe", tint: store.running.isEmpty ? Theme.ink : Theme.warning,
+                label: "Browsers", icon: Glyph.browser.rawValue, tint: store.running.isEmpty ? Theme.ink : Theme.look,
                 value: { [count = store.browserNames.count] _ in "\(count)" },
                 detail: { [running = store.running.count] _ in "\(running) running now" },
                 history: { _ in PrivacyStore.shared.runningHistory }
             )
-            StatTile(label: "Permissions", value: store.permissions.fullDiskAccess ? Format.count(store.allowedGrants) : "—", detail: store.permissions.fullDiskAccess ? "allowed of \(Format.count(store.permissions.grants.count)) grants" : "needs Full Disk Access", tint: store.permissions.fullDiskAccess ? Theme.ink : Theme.warning, icon: "lock.shield")
+            StatTile(label: "Permissions", value: store.permissions.fullDiskAccess ? Format.count(store.allowedGrants) : "—", detail: store.permissions.fullDiskAccess ? "allowed of \(Format.count(store.permissions.grants.count)) grants" : "needs Full Disk Access", tint: store.permissions.fullDiskAccess ? Theme.ink : Theme.look, icon: "lock.shield")
             StatTile(label: "Downloads logged", value: store.quarantine.map { Format.count($0.count) } ?? "—", detail: "quarantine events", icon: "arrow.down.circle")
             StatTile(label: "Shell history", value: Format.count(store.shellFiles.reduce(0) { $0 + $1.lines }), unit: "lines", detail: Format.bytes(store.shellFiles.reduce(0) { $0 + $1.bytes }), icon: "terminal")
             StatTile(label: "Wi-Fi networks", value: store.wifi.map { "\($0.networks.count)" } ?? "—", detail: store.wifi?.current.map { "on \($0)" } ?? "remembered", icon: "wifi")
@@ -85,7 +82,7 @@ struct PrivacyOverviewScreen: View {
                     value: Double(group.bytes),
                     total: maxBytes,
                     valueText: Format.bytes(group.bytes),
-                    tint: PrivacyGroupStyle.unsafeGroups.contains(group.name) ? Theme.warning : Theme.accent
+                    tint: PrivacyGroupStyle.unsafeGroups.contains(group.name) ? Theme.look : Theme.accent
                 ) { nav.push(.privacy(.group(group.name))) }
             }
             if !groups.isEmpty {
@@ -104,11 +101,11 @@ struct PrivacyOverviewScreen: View {
             ForEach(store.browserNames, id: \.self) { name in
                 let items = store.artifacts(browser: name)
                 NavRow(
-                    icon: PrivacyBrowsers.info(name)?.icon ?? "globe",
+                    icon: PrivacyBrowsers.info(name)?.icon ?? Glyph.browser.rawValue,
                     title: name,
                     subtitle: "\(items.count) items" + (store.running.contains(name) ? " · running" : ""),
                     value: Format.bytes(items.reduce(0) { $0 + $1.bytes }),
-                    tint: store.running.contains(name) ? Theme.warning : Theme.accent,
+                    tint: store.running.contains(name) ? Theme.look : Theme.accent,
                     route: .privacy(.browser(name))
                 )
             }
@@ -128,8 +125,9 @@ struct PrivacyOverviewScreen: View {
             PrivacyCleanOptions()
             HStack {
                 ConfirmButton(
-                    title: "Clean All Safe",
+                    title: SelectionDockView.label(settings.removal.actionTitle, bytes: bytes),
                     message: "\(safe.count) items (\(Format.bytes(bytes))) will be \(settings.removal.done). You will be signed out of websites.",
+                    kind: .destructive,
                     disabled: safe.isEmpty || store.busy
                 ) {
                     Task { await store.clean(safe, title: "Clean all safe privacy traces") }
@@ -141,10 +139,10 @@ struct PrivacyOverviewScreen: View {
 
     private var toolsCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(title: "More privacy tools")
+            SectionHeader(title: "Privacy tools")
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 10)], spacing: 10) {
                 NavRow(icon: "lock.shield", title: "App Permissions", subtitle: store.permissions.fullDiskAccess ? "\(Set(store.permissions.grants.map(\.service)).count) services" : "Full Disk Access required", value: store.permissions.fullDiskAccess ? Format.count(store.permissions.grants.count) : nil, route: .privacy(.permissions))
-                NavRow(icon: "doc.badge.clock", title: "Recent Items", subtitle: "Recent documents, apps, servers", value: Format.count(store.artifacts(group: "Recent items").count), route: .privacy(.recentItems))
+                NavRow(icon: "clock", title: "Recent Items", subtitle: "Recent documents, apps, servers", value: Format.count(store.artifacts(group: "Recent items").count), route: .privacy(.recentItems))
                 NavRow(icon: "arrow.down.circle", title: "Download History", subtitle: "LaunchServices quarantine events", value: store.quarantine.map { Format.count($0.count) }, route: .privacy(.quarantineEvents))
                 NavRow(icon: "terminal", title: "Shell History", subtitle: "\(store.shellFiles.filter(\.exists).count) history files", value: Format.count(store.shellFiles.reduce(0) { $0 + $1.lines }), route: .privacy(.shellHistory))
                 NavRow(icon: "macwindow.on.rectangle", title: "Saved App State", subtitle: "Window restore snapshots", value: Format.bytes(store.savedStates.reduce(0) { $0 + $1.bytes }), route: .privacy(.savedState))

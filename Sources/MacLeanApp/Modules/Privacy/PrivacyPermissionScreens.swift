@@ -11,10 +11,6 @@ struct PrivacyFullDiskAccessCard: View {
         Card("Full Disk Access required") {
             Text("App permissions can be read only with Full Disk Access. Add MacLean under System Settings › Privacy & Security, then rescan.")
                 .font(Type.text(12)).foregroundStyle(Theme.muted)
-            if let error = report.error {
-                Text(error).font(Type.mono(10)).foregroundStyle(Theme.danger).textSelection(.enabled)
-            }
-            KeyValueRow(key: "Database", value: Format.abbreviated(report.database.isEmpty ? PrivacyTCC.userDatabase : report.database), mono: true)
             Button("Open Full Disk Access Settings") {
                 if let url = URL(string: privacyFullDiskURL) { NSWorkspace.shared.open(url) }
             }
@@ -49,9 +45,9 @@ struct PrivacyPermissionsScreen: View {
             RefreshLine(state: store.permissionState) { Task { await store.loadPermissions() } }
             TileGrid(minWidth: 150) {
                 StatTile(label: "Grants", value: Format.count(grants.count), icon: "list.bullet")
-                StatTile(label: "Allowed", value: Format.count(allowed), detail: grants.isEmpty ? nil : Format.percent(Double(allowed) / Double(grants.count)), tint: Theme.warning, icon: "checkmark.shield")
+                StatTile(label: "Allowed", value: Format.count(allowed), detail: grants.isEmpty ? nil : Format.percent(Double(allowed) / Double(grants.count)), tint: Theme.look, icon: "checkmark.shield")
                 StatTile(label: "Denied", value: Format.count(grants.filter { $0.authValue == 0 }.count), tint: Theme.success, icon: "xmark.shield")
-                StatTile(label: "Apps", value: Format.count(Set(grants.map(\.client)).count), detail: "\(Set(grants.map(\.service)).count) services", icon: "square.stack.3d.up")
+                StatTile(label: "Apps", value: Format.count(Set(grants.map(\.client)).count), detail: "\(Set(grants.map(\.service)).count) services", icon: "square.grid.2x2")
             }
             if !store.permissions.fullDiskAccess && !store.permissionState.isLoading {
                 PrivacyFullDiskAccessCard(report: store.permissions)
@@ -60,7 +56,7 @@ struct PrivacyPermissionsScreen: View {
                 PrivacyCommandCard(output: output)
             }
             if store.permissionState.isLoading && grants.isEmpty {
-                LoadingPanel(text: "Reading TCC database…")
+                LoadingPanel(text: "Reading permissions…")
             } else if !grants.isEmpty {
                 EditorialSegmented(
                     options: [false, true],
@@ -72,21 +68,21 @@ struct PrivacyPermissionsScreen: View {
                     Card("Apps", trailing: "\(clients.count)") {
                         ForEach(clients, id: \.client) { entry in
                             let on = entry.grants.filter(\.allowed).count
-                            NavRow(icon: "app", title: PrivacyTCC.appName(entry.client), subtitle: entry.client, value: "\(on) allowed / \(entry.grants.count)", tint: on > 0 ? Theme.warning : Theme.success, route: .privacy(.permissionClient(entry.client)))
+                            NavRow(icon: "app", title: PrivacyTCC.appName(entry.client), subtitle: entry.client, value: "\(on) allowed / \(entry.grants.count)", tint: on > 0 ? Theme.look : Theme.success, route: .privacy(.permissionClient(entry.client)))
                         }
                     }
                 } else {
                     Card("Services", trailing: "\(services.count)") {
                         ForEach(services, id: \.service) { entry in
                             let on = entry.grants.filter(\.allowed).count
-                            BarRow(label: "\(PrivacyTCC.name(entry.service)) · \(on) allowed, \(entry.grants.count - on) denied", value: Double(entry.grants.count), total: peak, valueText: "\(entry.grants.count)", tint: on > 0 ? Theme.warning : Theme.success) {
+                            BarRow(label: "\(PrivacyTCC.name(entry.service)) · \(on) allowed, \(entry.grants.count - on) denied", value: Double(entry.grants.count), total: peak, valueText: "\(entry.grants.count)", tint: on > 0 ? Theme.look : Theme.success) {
                                 nav.push(.privacy(.permissionService(entry.service)))
                             }
                         }
                     }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 10)], spacing: 10) {
                         ForEach(services, id: \.service) { entry in
-                            NavRow(icon: PrivacyTCC.icon(entry.service), title: PrivacyTCC.name(entry.service), subtitle: PrivacyTCC.toolName(entry.service), value: "\(entry.grants.filter(\.allowed).count)/\(entry.grants.count)", route: .privacy(.permissionService(entry.service)))
+                            NavRow(icon: PrivacyTCC.icon(entry.service), title: PrivacyTCC.name(entry.service), value: "\(entry.grants.filter(\.allowed).count)/\(entry.grants.count)", route: .privacy(.permissionService(entry.service)))
                         }
                     }
                 }
@@ -116,8 +112,8 @@ struct PrivacyPermissionServiceScreen: View {
         } content: {
             RefreshLine(state: store.permissionState) { Task { await store.loadPermissions() } }
             TileGrid(minWidth: 150) {
-                StatTile(label: "Apps", value: "\(grants.count)", icon: "square.stack.3d.up")
-                StatTile(label: "Allowed", value: "\(allowed)", tint: Theme.warning, icon: "checkmark.shield")
+                StatTile(label: "Apps", value: "\(grants.count)", icon: "square.grid.2x2")
+                StatTile(label: "Allowed", value: "\(allowed)", tint: Theme.look, icon: "checkmark.shield")
                 StatTile(label: "Denied", value: "\(grants.count - allowed)", tint: Theme.success, icon: "xmark.shield")
                 StatTile(label: "Last change", value: Format.relative(grants.compactMap(\.lastModified).max()), detail: Format.date(grants.compactMap(\.lastModified).max()), icon: "clock")
             }
@@ -129,11 +125,11 @@ struct PrivacyPermissionServiceScreen: View {
                 ForEach(grants) { grant in
                     HStack(spacing: 10) {
                         Image(systemName: grant.allowed ? "checkmark.circle.fill" : "xmark.circle")
-                            .foregroundStyle(grant.allowed ? Theme.warning : Theme.success)
+                            .foregroundStyle(grant.allowed ? Theme.look : Theme.success)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(PrivacyTCC.appName(grant.client)).font(Type.text(12, weight: .medium)).foregroundStyle(Theme.ink)
-                            Text("\(grant.client) · \(PrivacyTCC.authText(grant.authValue)) · \(Format.date(grant.lastModified))")
-                                .font(Type.mono(10)).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
+                            Text("\(PrivacyTCC.authText(grant.authValue)) · \(Format.date(grant.lastModified))")
+                                .font(Type.number(10)).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
                         }
                         Spacer()
                         if !grant.client.hasPrefix("/"), let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: grant.client) {
@@ -146,7 +142,8 @@ struct PrivacyPermissionServiceScreen: View {
                         Button { nav.push(.privacy(.permissionClient(grant.client))) } label: {
                             Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
                         }
-                        .buttonStyle(.plain).foregroundStyle(Theme.faint)
+                        .buttonStyle(IconButtonStyle()).foregroundStyle(Theme.faint)
+                        .help("Details").accessibilityLabel("Details")
                     }
                     .padding(.vertical, 4)
                 }
@@ -175,7 +172,7 @@ struct PrivacyPermissionClientScreen: View {
             RefreshLine(state: store.permissionState) { Task { await store.loadPermissions() } }
             TileGrid(minWidth: 150) {
                 StatTile(label: "Services", value: "\(grants.count)", icon: "list.bullet")
-                StatTile(label: "Allowed", value: "\(allowed.count)", tint: Theme.warning, icon: "checkmark.shield")
+                StatTile(label: "Allowed", value: "\(allowed.count)", tint: Theme.look, icon: "checkmark.shield")
                 StatTile(label: "Denied", value: "\(grants.count - allowed.count)", tint: Theme.success, icon: "xmark.shield")
                 StatTile(label: "Last change", value: Format.relative(grants.compactMap(\.lastModified).max()), icon: "clock")
             }
@@ -186,31 +183,32 @@ struct PrivacyPermissionClientScreen: View {
                 if grants.isEmpty { Text("No grants recorded for this app.").font(Type.text(12)).foregroundStyle(Theme.muted) }
                 ForEach(grants) { grant in
                     HStack(spacing: 10) {
-                        Image(systemName: PrivacyTCC.icon(grant.service)).foregroundStyle(grant.allowed ? Theme.warning : Theme.muted).frame(width: 20)
+                        Image(icon: PrivacyTCC.icon(grant.service)).foregroundStyle(grant.allowed ? Theme.look : Theme.muted).frame(width: 20)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(PrivacyTCC.name(grant.service)).font(Type.text(12, weight: .medium)).foregroundStyle(Theme.ink)
-                            Text("\(PrivacyTCC.authText(grant.authValue)) · \(Format.date(grant.lastModified))").font(Type.mono(10)).foregroundStyle(Theme.muted)
+                            Text("\(PrivacyTCC.authText(grant.authValue)) · \(Format.date(grant.lastModified))").font(Type.number(10)).foregroundStyle(Theme.muted)
                         }
                         Spacer()
-                        RiskBadge(text: PrivacyTCC.authText(grant.authValue), tint: grant.allowed ? Theme.warning : Theme.success)
+                        RiskBadge(text: PrivacyTCC.authText(grant.authValue), tint: grant.allowed ? Theme.look : Theme.success)
                         Button { SystemPane.forService(grant.service).open() } label: {
                             Label("Settings", systemImage: "gearshape")
                         }
                         .buttonStyle(EditorialButtonStyle(kind: .inline))
                         .help("Open System Settings › \(SystemPane.forService(grant.service).path)")
-                        ConfirmButton(title: "Reset", message: "Runs tccutil reset \(PrivacyTCC.toolName(grant.service)) \(client).", kind: .ghost) {
+                        ConfirmButton(title: "Reset", message: "The app will ask for this again the next time it needs it.", kind: .ghost) {
                             Task { await store.resetPermission(service: grant.service, client: client) }
                         }
                         Button { nav.push(.privacy(.permissionService(grant.service))) } label: {
                             Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
                         }
-                        .buttonStyle(.plain).foregroundStyle(Theme.faint)
+                        .buttonStyle(IconButtonStyle()).foregroundStyle(Theme.faint)
+                        .help("Details").accessibilityLabel("Details")
                     }
                     .padding(.vertical, 4)
                 }
             }
             if !grants.isEmpty {
-                ConfirmButton(title: "Reset All \(grants.count) Permissions", message: "Resets every TCC decision for \(client). The app will ask again for each permission.", disabled: store.busy) {
+                ConfirmButton(title: "Reset All \(grants.count) Permissions", message: "Resets every permission of this app. The app will ask again for each permission.", kind: .primary, disabled: store.busy) {
                     Task { await store.resetAllPermissions(client: client, services: grants.map(\.service)) }
                 }
             }

@@ -28,14 +28,14 @@ struct AppsUninstallPlanScreen: View {
                     AppsIcon(path: app.path, size: 48)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(app.name).font(Type.display(20, weight: .semibold)).foregroundStyle(Theme.ink)
-                        Text("\(app.bundleID ?? "no bundle ID") · \(app.version ?? "—")").font(Type.mono(11)).foregroundStyle(Theme.muted)
+                        Text("Version \(app.version ?? "—")").font(Type.text(12)).foregroundStyle(Theme.muted)
                     }
                 }
                 TileGrid {
                     StatTile(label: "Items found", value: Format.count(plan.count), detail: "\(Format.count(plan.reduce(0) { $0 + $1.files })) files", icon: "doc.on.doc")
                     StatTile(label: "Total", value: Format.bytes(plan.reduce(0) { $0 + $1.bytes }), tint: Theme.accent, icon: "internaldrive")
                     StatTile(label: "Selected", value: Format.bytes(chosen.reduce(0) { $0 + $1.bytes }), detail: "\(chosen.count) items", tint: Theme.danger, icon: "checkmark.square")
-                    StatTile(label: "Need admin", value: Format.count(plan.filter { AppsAdmin.isEligible($0.path) }.count), detail: "root-owned paths", tint: Theme.warning, icon: "lock")
+                    StatTile(label: "Need admin", value: Format.count(plan.filter { AppsAdmin.isEligible($0.path) }.count), detail: "ask for your password", tint: Theme.look, icon: "lock")
                 }
 
                 if isRunning {
@@ -44,7 +44,7 @@ struct AppsUninstallPlanScreen: View {
                             .font(Type.text(12)).foregroundStyle(Theme.muted)
                         HStack {
                             Button("Quit \(app.name)") { store.quit(appPath: path, force: false) }.buttonStyle(EditorialButtonStyle(kind: .secondary))
-                            Button("Force Quit") { store.quit(appPath: path, force: true) }.buttonStyle(EditorialButtonStyle(kind: .destructive))
+                            Button("Force Quit") { store.quit(appPath: path, force: true) }.buttonStyle(EditorialButtonStyle(kind: .primary))
                             Toggle("Force uninstall while running", isOn: $force).toggleStyle(.checkbox)
                         }
                     }
@@ -82,7 +82,7 @@ struct AppsUninstallPlanScreen: View {
                     totalCount: plan.count,
                     selectedBytes: chosen.reduce(0) { $0 + $1.bytes },
                     actionTitle: "Uninstall",
-                    confirmMessage: "\(chosen.count) item(s) \(settings.removal.verbPlural). Root-owned items are offered separately afterwards.",
+                    confirmMessage: "\(chosen.count) item(s) \(settings.removal.verbPlural). Items that need your password are offered afterwards.",
                     busy: busy || store.busyPaths.contains(path),
                     onSelectAll: { selected = Set(plan.map(\.path)) },
                     onSelectNone: { selected = [] },
@@ -234,7 +234,7 @@ struct AppsResetScreen: View {
             if showResult, let outcome = store.outcomes[path] {
                 AppsOutcomeView(outcome: outcome, key: path)
             }
-            AppsStateGate(state: store.planStates[path] ?? .idle, isEmpty: plan.isEmpty, emptyIcon: "archivebox", emptyTitle: "No app data to reset", emptyMessage: "This app has no caches, preferences or containers on disk.", retry: { store.loadPlan(path, force: true) }) {
+            AppsStateGate(state: store.planStates[path] ?? .idle, isEmpty: plan.isEmpty, emptyIcon: "checkmark.circle", emptyTitle: "No app data to reset", emptyMessage: "This app has no caches, preferences or containers on disk.", retry: { store.loadPlan(path, force: true) }) {
                 VStack(spacing: 2) {
                     ForEach(plan, id: \.path) { artifact in
                         AppsArtifactRow(artifact: artifact, isOn: binding(artifact.path))

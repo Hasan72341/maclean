@@ -72,9 +72,9 @@ struct FullDiskAccessHelper: View {
     private func step(_ n: Int, _ text: LocalizedStringKey) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Text("\(n)")
-                .font(Type.mono(11, weight: .bold)).foregroundStyle(Color.white)
+                .font(Type.number(11, weight: .bold)).foregroundStyle(Theme.paper)
                 .frame(width: 20, height: 20)
-                .background(Circle().fill(Theme.accent))
+                .background(Box().fill(Theme.accent))
             Text(text).font(Type.text(12)).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -134,8 +134,8 @@ private struct DragTile: View {
             Image(systemName: "hand.draw").foregroundStyle(Theme.accent).padding(.leading, 6)
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
-        .background(RoundedRectangle(cornerRadius: 10).fill(hovering ? Theme.accent.opacity(0.12) : Theme.canvas))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.accent.opacity(0.7), style: StrokeStyle(lineWidth: 1.2, dash: [5, 3])))
+        .background(Box().fill(hovering ? Theme.accent.opacity(0.12) : Theme.canvas))
+        .overlay(Box().strokeBorder(Theme.accent.opacity(0.7), style: StrokeStyle(lineWidth: 1.2, dash: [5, 3])))
         .onHover { hovering = $0; if $0 { NSCursor.openHand.push() } else { NSCursor.pop() } }
         .onDrag { NSItemProvider(contentsOf: url) ?? NSItemProvider() }
         .help("Drag \(title) into the Full Disk Access list in System Settings")

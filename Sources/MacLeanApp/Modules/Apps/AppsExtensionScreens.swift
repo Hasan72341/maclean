@@ -23,7 +23,7 @@ struct AppsExtensionsScreen: View {
                 StatTile(label: "Installed", value: Format.count(scoped.count), icon: "puzzlepiece.extension")
                 StatTile(label: "Size", value: Format.bytes(scoped.reduce(0) { $0 + $1.bytes }), tint: Theme.accent, icon: "internaldrive")
                 StatTile(label: "This user", value: Format.count(scoped.filter { !$0.isSystem }.count), detail: "removable directly", tint: Theme.success, icon: "person")
-                StatTile(label: "All users", value: Format.count(scoped.filter(\.isSystem).count), detail: "need administrator", tint: Theme.warning, icon: "lock")
+                StatTile(label: "All users", value: Format.count(scoped.filter(\.isSystem).count), detail: "need administrator", tint: Theme.look, icon: "lock")
             }
 
             if kind == nil {
@@ -111,14 +111,12 @@ struct AppsExtensionDetailScreen: View {
                 TileGrid {
                     StatTile(label: "Size", value: Format.bytes(item.bytes), tint: Theme.accent, icon: "internaldrive")
                     StatTile(label: "Files", value: Format.count(item.files), icon: "doc.on.doc")
-                    StatTile(label: "Scope", value: item.isSystem ? "All users" : "This user", tint: item.isSystem ? Theme.warning : Theme.success, icon: item.isSystem ? "lock" : "person")
+                    StatTile(label: "Scope", value: item.isSystem ? "All users" : "This user", tint: item.isSystem ? Theme.look : Theme.success, icon: item.isSystem ? "lock" : "person")
                     StatTile(label: "Modified", value: Format.relative(item.modified), detail: Format.date(item.modified), icon: "clock")
                 }
                 Card("Details") {
-                    KeyValueRow(key: "Bundle ID", value: item.bundleID ?? "—", mono: true)
                     KeyValueRow(key: "Version", value: item.version ?? "—")
                     KeyValueRow(key: "Path", value: item.path, mono: true)
-                    KeyValueRow(key: "Signature", value: signature.isEmpty ? "Checking…" : signature)
                 }
                 if !children.isEmpty {
                     Card("Contents") {

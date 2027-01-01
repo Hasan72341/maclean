@@ -102,7 +102,7 @@ struct AppsListScreen: View {
             RefreshLine(state: store.appsState) { store.loadApps(force: true) }
         } content: {
             TileGrid {
-                StatTile(label: "Apps", value: Format.count(all.count), detail: list.count == all.count ? nil : "\(list.count) match filter", icon: "square.stack.3d.up")
+                StatTile(label: "Apps", value: Format.count(all.count), detail: list.count == all.count ? nil : "\(list.count) match filter", icon: "square.grid.2x2")
                 StatTile(label: "Total size", value: Format.bytes(total), detail: store.totalBytes > 0 ? Format.percent(Double(total) / Double(store.totalBytes)) + " of all apps" : nil, tint: Theme.accent, icon: "internaldrive")
                 StatTile(label: "Largest", value: Format.bytes(all.map(\.bytes).max() ?? 0), detail: all.max { $0.bytes < $1.bytes }?.name, icon: "arrow.up.right")
                 StatTile(label: "Opened this week", value: Format.count(all.filter { ($0.lastUsed ?? .distantPast) > Date().addingTimeInterval(-7 * 86_400) }.count), detail: "\(Format.count(all.filter { $0.lastUsed == nil }.count)) never recorded", tint: Theme.info, icon: "calendar")
@@ -115,7 +115,7 @@ struct AppsListScreen: View {
             }
 
             HStack(spacing: 12) {
-                SearchField(text: $query, prompt: "Filter by name or bundle ID")
+                SearchField(text: $query, prompt: "Filter by name")
                 Picker("Sort", selection: Binding(get: { sort ?? kind.defaultSort }, set: { sort = $0 })) {
                     ForEach(AppsSort.allCases) { Text($0.rawValue).tag($0) }
                 }
@@ -129,7 +129,7 @@ struct AppsListScreen: View {
                 }
             }
 
-            AppsStateGate(state: store.appsState, isEmpty: all.isEmpty, emptyIcon: "square.stack.3d.up.slash", emptyTitle: "No apps in this group", retry: { store.loadApps(force: true) }) {
+            AppsStateGate(state: store.appsState, isEmpty: all.isEmpty, emptyIcon: "questionmark.folder", emptyTitle: "No apps in this group", retry: { store.loadApps(force: true) }) {
                 LazyVStack(spacing: 6) {
                     ForEach(list) { app in
                         AppsAppRow(
@@ -199,8 +199,8 @@ struct AppsMonthBars: View {
         HStack(alignment: .bottom, spacing: 8) {
             ForEach(Array(months.enumerated()), id: \.offset) { item in
                 VStack(spacing: 4) {
-                    Text("\(item.element.1)").font(Type.mono(10, weight: .semibold)).foregroundStyle(Theme.ink)
-                    RoundedRectangle(cornerRadius: 3)
+                    Text("\(item.element.1)").font(Type.number(10, weight: .semibold)).foregroundStyle(Theme.ink)
+                    Box()
                         .fill(item.element.1 > 0 ? Theme.accent : Theme.line)
                         .frame(height: max(3, CGFloat(item.element.1) / CGFloat(peak) * 80))
                     Text(item.element.0).font(Type.text(10)).foregroundStyle(Theme.muted)
@@ -241,7 +241,7 @@ struct AppsUnusedScreen: View {
             .frame(maxWidth: 420)
 
             TileGrid {
-                StatTile(label: "Unused apps", value: Format.count(list.count), detail: "of \(Format.count(store.apps.count)) installed", tint: Theme.warning, icon: "moon.zzz")
+                StatTile(label: "Unused apps", value: Format.count(list.count), detail: "of \(Format.count(store.apps.count)) installed", tint: Theme.look, icon: "moon.zzz")
                 StatTile(label: "Reclaimable", value: Format.bytes(bytes), detail: store.totalBytes > 0 ? Format.percent(Double(bytes) / Double(store.totalBytes)) + " of app storage" : nil, tint: Theme.accent, icon: "arrow.3.trianglepath")
                 StatTile(label: "Never recorded", value: Format.count(never.count), detail: Format.bytes(never.reduce(0) { $0 + $1.bytes }), icon: "questionmark.circle")
                 StatTile(label: "Oldest use", value: list.compactMap(\.daysSinceUse).max().map { "\($0)" } ?? "—", unit: "days", icon: "hourglass")
@@ -256,7 +256,7 @@ struct AppsUnusedScreen: View {
                         ("2+ years", list.filter { ($0.daysSinceUse ?? 0) >= 730 }.count),
                     ]
                     ForEach(buckets, id: \.0) { bucket in
-                        BarRow(label: bucket.0, value: Double(bucket.1), total: Double(max(1, list.count)), valueText: "\(bucket.1) apps", tint: Theme.warning)
+                        BarRow(label: bucket.0, value: Double(bucket.1), total: Double(max(1, list.count)), valueText: "\(bucket.1) apps", tint: Theme.look)
                     }
                 }
             }
@@ -267,7 +267,7 @@ struct AppsUnusedScreen: View {
                 }
             }
 
-            AppsStateGate(state: store.appsState, isEmpty: list.isEmpty && never.isEmpty, emptyIcon: "archivebox", emptyTitle: "Every app was used in the last \(days) days", retry: { store.loadApps(force: true) }) {
+            AppsStateGate(state: store.appsState, isEmpty: list.isEmpty && never.isEmpty, emptyIcon: "checkmark.circle", emptyTitle: "Every app was used in the last \(days) days", retry: { store.loadApps(force: true) }) {
                 if !list.isEmpty {
                     SectionHeader(title: "Not opened in \(days)+ days", detail: Format.bytes(bytes))
                     LazyVStack(spacing: 6) {
@@ -377,7 +377,7 @@ struct AppsArchitecturesScreen: View {
                         value: Format.count(item.1.count),
                         unit: "apps",
                         detail: Format.bytes(item.1.reduce(0) { $0 + $1.bytes }),
-                        tint: item.0 == "Intel" ? Theme.warning : (item.0 == "Universal" ? Theme.success : Theme.ink),
+                        tint: item.0 == "Intel" ? Theme.look : (item.0 == "Universal" ? Theme.success : Theme.ink),
                         icon: "cpu"
                     )
                 }

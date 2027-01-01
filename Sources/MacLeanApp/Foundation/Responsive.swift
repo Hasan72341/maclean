@@ -146,6 +146,35 @@ enum WindowFitter {
     }
 }
 
+/// Sets the close, minimise and zoom buttons in from the corner of the
+/// floating sidebar. AppKit puts them back whenever it lays out the title bar.
+@MainActor
+enum WindowButtons {
+    private static let followed = NSHashTable<NSWindow>.weakObjects()
+
+    static func follow(_ window: NSWindow) {
+        place(in: window)
+        guard !followed.contains(window) else { return }
+        followed.add(window)
+        for name in [NSWindow.didResizeNotification, NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification, NSWindow.didExitFullScreenNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak window] _ in
+                MainActor.assumeIsolated {
+                    if let window { place(in: window) }
+                }
+            }
+        }
+    }
+
+    static func place(in window: NSWindow) {
+        guard !window.styleMask.contains(.fullScreen) else { return }
+        for (index, kind) in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].enumerated() {
+            guard let button = window.standardWindowButton(kind), let bar = button.superview else { continue }
+            let y = bar.isFlipped ? 13 : bar.bounds.height - 13 - button.frame.height
+            button.setFrameOrigin(NSPoint(x: 20 + CGFloat(index) * 21, y: max(0, y)))
+        }
+    }
+}
+
 /// Captures the hosting NSWindow.
 struct WindowAccessor: NSViewRepresentable {
     var onWindow: (NSWindow) -> Void

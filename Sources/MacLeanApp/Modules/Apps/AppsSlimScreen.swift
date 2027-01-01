@@ -191,7 +191,7 @@ struct AppsSlimScreen: View {
             }
             if case .failed(let message) = protection.translationsState, protection.translations == nil {
                 let issue = HomebrewIssue.from(message, brew: false)
-                ErrorPanel(message: "Unused translations could not be read: \(issue.message)", solution: issue.solution, details: issue.details) {
+                ErrorPanel(message: "Unused translations could not be read: \(issue.message)", solution: issue.solution) {
                     Task { await protection.scanTranslations() }
                 }
             }
@@ -211,7 +211,7 @@ struct AppsSlimScreen: View {
                             subtitle: app.blocked ?? detail(app),
                             value: Format.bytes(app.blocked == nil ? app.total : app.intelBytes + (app.translations?.bytes ?? 0)),
                             badge: app.checking ? "CHECKING" : (app.blocked == nil ? (isRunning ? "RUNNING" : nil) : "LEFT ALONE"),
-                            badgeTint: app.blocked == nil ? Theme.warning : Theme.muted,
+                            badgeTint: app.blocked == nil ? Theme.look : Theme.muted,
                             selectable: app.blocked == nil,
                             onOpen: { nav.push(.apps(.appDetail(app.path))) },
                             onReveal: { EngineActions.reveal(app.path) }

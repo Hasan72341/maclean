@@ -90,7 +90,7 @@ enum AppsModule {
         case .extensionKind(let kind): return kind
         case .extensionDetail(let path): return ((path as NSString).lastPathComponent as NSString).deletingPathExtension
         case .runningApps: return "Running Apps"
-        case .loginItems: return "Launch Items"
+        case .loginItems: return "Startup Items by App"
         case .systemUpdates: return "System Updates"
         case .slimApps: return "Slim Apps"
         }

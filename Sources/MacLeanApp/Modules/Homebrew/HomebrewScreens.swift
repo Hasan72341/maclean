@@ -17,16 +17,16 @@ struct HomebrewOverviewScreen: View {
                     label: "Outdated",
                     value: checked(store.outdated.count, store.outdatedState),
                     tint: store.outdatedState.loadedAt == nil ? Theme.ink
-                        : (store.outdated.isEmpty ? Theme.success : Theme.warning),
+                        : (store.outdated.isEmpty ? Theme.success : Theme.look),
                     icon: "arrow.triangle.2.circlepath"
                 )
                 StatTile(label: "Services", value: checked(store.services.count, store.servicesState), icon: "gearshape.2")
-                StatTile(label: "Taps", value: Format.count(store.taps.count), icon: "square.stack.3d.up")
+                StatTile(label: "Taps", value: Format.count(store.taps.count), icon: "spigot")
                 StatTile(
                     label: "Homebrew",
                     value: store.brewVersion.isEmpty ? "—" : store.shortVersion,
                     detail: store.prefix.isEmpty ? "not detected" : Format.abbreviated(store.prefix),
-                    icon: "cup.and.saucer"
+                    icon: "mug"
                 )
                 StatTile(
                     label: "On disk",
@@ -41,7 +41,6 @@ struct HomebrewOverviewScreen: View {
                 ErrorPanel(
                     message: issue.message,
                     solution: issue.solution,
-                    details: issue.details,
                     solutionTitle: HomebrewIssueActionRunner.title(issue),
                     solutionAction: { HomebrewIssueActionRunner.run(issue, store: store, nav: nav) },
                     retry: { store.loadInstalled(force: true) }
@@ -54,10 +53,10 @@ struct HomebrewOverviewScreen: View {
                 NavRow(icon: "magnifyingglass", title: "Search Packages", subtitle: "Find and install from Homebrew", route: .homebrew(.search))
                 NavRow(icon: "arrow.triangle.2.circlepath", title: "Outdated Packages", subtitle: "Update what Homebrew can update", value: store.outdatedState.loadedAt == nil ? nil : Format.count(store.outdated.count), route: .homebrew(.outdated))
                 NavRow(icon: "gearshape.2", title: "Services", subtitle: "Start and stop brew services", value: store.servicesState.loadedAt == nil ? nil : Format.count(store.services.count), route: .homebrew(.services))
-                NavRow(icon: "square.stack.3d.up", title: "Taps", subtitle: "Add or remove package repositories", value: Format.count(store.taps.count), route: .homebrew(.taps))
-                NavRow(icon: "wrench.and.screwdriver", title: "Maintenance", subtitle: "brew update, cleanup and doctor", route: .homebrew(.maintenance))
-                NavRow(icon: "shippingbox", title: "PKG Receipts", subtitle: "Installer receipts registered with pkgutil", route: .homebrew(.pkgReceipts))
-                NavRow(icon: "arrow.down.circle", title: "App Updates", subtitle: "Sparkle, App Store and Homebrew app updates", route: .homebrew(.appUpdates))
+                NavRow(icon: "spigot", title: "Taps", subtitle: "Add or remove package repositories", value: Format.count(store.taps.count), route: .homebrew(.taps))
+                NavRow(icon: "wrench.and.screwdriver", title: "Maintenance", subtitle: "Update, check and clean up", route: .homebrew(.maintenance))
+                NavRow(icon: "shippingbox", title: "PKG Receipts", subtitle: "What installer packages put on this Mac", route: .homebrew(.pkgReceipts))
+                NavRow(icon: "arrow.down.app", title: "App Updates", subtitle: "Sparkle, App Store and Homebrew app updates", route: .homebrew(.appUpdates))
             }
         }
         .task {
@@ -168,7 +167,6 @@ struct HomebrewInstalledScreen: View {
                 emptyIcon: "shippingbox",
                 emptyTitle: "No Homebrew packages",
                 emptyMessage: "Use Search Packages to install a formula or cask.",
-                errorDetails: store.issues[.installed]?.details,
                 errorSolution: store.issues[.installed]?.solution,
                 errorSolutionTitle: HomebrewIssueActionRunner.title(store.issues[.installed]),
                 errorSolutionAction: { HomebrewIssueActionRunner.run(store.issues[.installed], store: store, nav: nav) },
@@ -255,29 +253,29 @@ struct HomebrewPackageRow: View {
                             .lineLimit(1)
                     }
                     .buttonStyle(.plain)
-                    Text(package.kind.uppercased())
-                        .font(Type.mono(9))
+                    Text(package.kind)
+                        .font(Type.number(9))
                         .foregroundStyle(Theme.faint)
                     if package.pinned {
-                        Text("PINNED")
-                            .font(Type.mono(9))
+                        Text("Pinned")
+                            .font(Type.number(9))
                             .foregroundStyle(Theme.faint)
                     }
                 }
                 HStack(spacing: 8) {
                     if let version = package.version {
-                        Text(version).font(Type.mono(10)).foregroundStyle(Theme.muted)
+                        Text(version).font(Type.number(10)).foregroundStyle(Theme.muted)
                     }
                     if package.outdated {
                         Text("→ \(package.latestVersion ?? "newer")")
-                            .font(Type.mono(10))
-                            .foregroundStyle(Theme.warning)
+                            .font(Type.number(10))
+                            .foregroundStyle(Theme.look)
                     }
                     if let bytes = package.bytes {
-                        Text(Format.bytes(bytes)).font(Type.mono(10)).foregroundStyle(Theme.muted)
+                        Text(Format.bytes(bytes)).font(Type.number(10)).foregroundStyle(Theme.muted)
                     }
                     if let tap = package.tap {
-                        Text(tap).font(Type.mono(9)).foregroundStyle(Theme.faint)
+                        Text(tap).font(Type.number(9)).foregroundStyle(Theme.faint)
                     }
                 }
             }
@@ -326,7 +324,6 @@ struct HomebrewSearchScreen: View {
                 ErrorPanel(
                     message: message,
                     solution: store.issues[.search]?.solution,
-                    details: store.issues[.search]?.details,
                     solutionTitle: HomebrewIssueActionRunner.title(store.issues[.search]),
                     solutionAction: { HomebrewIssueActionRunner.run(store.issues[.search], store: store, nav: nav) },
                     retry: { Task { await store.search(query) } }
@@ -379,7 +376,7 @@ struct HomebrewSearchRow: View {
                     Text(package.name).font(Type.text(13, weight: .medium)).foregroundStyle(Theme.ink)
                 }
                 .buttonStyle(.plain)
-                Text(package.kind.uppercased()).font(Type.mono(9)).foregroundStyle(Theme.faint)
+                Text(package.kind).font(Type.number(9)).foregroundStyle(Theme.faint)
             }
             Spacer()
             if isBusy {
@@ -407,7 +404,7 @@ struct HomebrewOutdatedScreen: View {
             if !outdated.isEmpty {
                 ConfirmButton(
                     title: "Upgrade All",
-                    message: "Run `brew upgrade` for every outdated package?",
+                    message: "Update every outdated package?",
                     kind: .primary,
                     disabled: store.busy.contains("upgrade-all")
                 ) {
@@ -421,7 +418,6 @@ struct HomebrewOutdatedScreen: View {
                 emptyIcon: "checkmark.seal",
                 emptyTitle: "Everything is up to date",
                 emptyMessage: "Homebrew has no newer versions for the installed packages.",
-                errorDetails: store.issues[.outdated]?.details,
                 errorSolution: store.issues[.outdated]?.solution,
                 errorSolutionTitle: HomebrewIssueActionRunner.title(store.issues[.outdated]),
                 errorSolutionAction: { HomebrewIssueActionRunner.run(store.issues[.outdated], store: store, nav: nav) },
@@ -478,7 +474,6 @@ struct HomebrewServicesScreen: View {
                 emptyIcon: "gearshape.2",
                 emptyTitle: "No Homebrew services",
                 emptyMessage: "Formulae with a service appear here.",
-                errorDetails: store.issues[.services]?.details,
                 errorSolution: store.issues[.services]?.solution,
                 errorSolutionTitle: HomebrewIssueActionRunner.title(store.issues[.services]),
                 errorSolutionAction: { HomebrewIssueActionRunner.run(store.issues[.services], store: store, nav: nav) },
@@ -507,7 +502,7 @@ struct HomebrewServiceRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(service.name).font(Type.text(13, weight: .medium)).foregroundStyle(Theme.ink)
                 Text("\(service.status)\(service.user.map { " · \($0)" } ?? "")")
-                    .font(Type.mono(10))
+                    .font(Type.number(10))
                     .foregroundStyle(Theme.muted)
             }
             Spacer()
@@ -564,10 +559,9 @@ struct HomebrewTapsScreen: View {
             AppsStateGate(
                 state: store.tapsState,
                 isEmpty: store.taps.isEmpty,
-                emptyIcon: "square.stack.3d.up",
+                emptyIcon: "spigot",
                 emptyTitle: "No taps",
                 emptyMessage: "Add a repository with user/repo.",
-                errorDetails: store.issues[.taps]?.details,
                 errorSolution: store.issues[.taps]?.solution,
                 errorSolutionTitle: HomebrewIssueActionRunner.title(store.issues[.taps]),
                 errorSolutionAction: { HomebrewIssueActionRunner.run(store.issues[.taps], store: store, nav: nav) },
@@ -590,7 +584,7 @@ struct HomebrewTapRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "square.stack.3d.up")
+            Image(systemName: "spigot")
                 .frame(width: 20)
                 .foregroundStyle(Theme.accent)
             VStack(alignment: .leading, spacing: 2) {
@@ -661,11 +655,11 @@ struct HomebrewPackageDetailScreen: View {
             StatTile(label: "Kind", value: package.kind.capitalized, icon: package.isCask ? "macwindow" : "shippingbox")
             StatTile(label: "Installed", value: package.version ?? "—", icon: "number")
             if let latest = package.latestVersion {
-                StatTile(label: "Latest", value: latest, tint: Theme.warning, icon: "arrow.up.circle")
+                StatTile(label: "Latest", value: latest, tint: Theme.look, icon: "arrow.up.circle")
             }
             StatTile(label: "Size", value: package.bytes.map(Format.bytes) ?? "—", icon: "internaldrive")
             if let tap = package.tap {
-                StatTile(label: "Tap", value: tap, icon: "square.stack.3d.up")
+                StatTile(label: "Tap", value: tap, icon: "spigot")
             }
         }
         Card("About") {
@@ -690,7 +684,7 @@ struct HomebrewPackageDetailScreen: View {
         if let caveats = info.caveats, !caveats.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             Card("Caveats") {
                 Text(caveats)
-                    .font(Type.mono(11))
+                    .font(Type.number(11))
                     .foregroundStyle(Theme.ink)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -699,7 +693,7 @@ struct HomebrewPackageDetailScreen: View {
         if !info.dependencies.isEmpty {
             Card("Dependencies") {
                 Text(info.dependencies.joined(separator: ", "))
-                    .font(Type.mono(11))
+                    .font(Type.number(11))
                     .foregroundStyle(Theme.muted)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -708,7 +702,7 @@ struct HomebrewPackageDetailScreen: View {
         if !info.requiredBy.isEmpty {
             Card("Required by") {
                 Text(info.requiredBy.joined(separator: ", "))
-                    .font(Type.mono(11))
+                    .font(Type.number(11))
                     .foregroundStyle(Theme.muted)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -717,7 +711,7 @@ struct HomebrewPackageDetailScreen: View {
         if !info.artifacts.isEmpty {
             Card("Artifacts") {
                 Text(info.artifacts.joined(separator: "\n"))
-                    .font(Type.mono(11))
+                    .font(Type.number(11))
                     .foregroundStyle(Theme.muted)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -731,7 +725,7 @@ struct HomebrewPackageDetailScreen: View {
             HStack {
                 Text(label).font(Type.text(12)).foregroundStyle(Theme.muted)
                 Spacer()
-                Text(value).font(Type.mono(11)).foregroundStyle(Theme.ink)
+                Text(value).font(Type.number(11)).foregroundStyle(Theme.ink)
             }
         }
     }
@@ -752,13 +746,13 @@ struct HomebrewPkgScreen: View {
     }
 
     var body: some View {
-        ScreenScaffold("PKG Receipts", subtitle: "Installer receipts registered with pkgutil") {
+        ScreenScaffold("PKG Receipts", subtitle: "What installer packages put on this Mac") {
             RefreshLine(state: store.state, showsError: false) { store.load(force: true) }
         } content: {
             HStack(spacing: 12) {
                 SearchField(text: $query, prompt: "Filter package receipts")
                 Text(Format.count(store.receipts.count))
-                    .font(Type.mono(11))
+                    .font(Type.number(11))
                     .foregroundStyle(Theme.muted)
             }
             AppsStateGate(
@@ -767,7 +761,6 @@ struct HomebrewPkgScreen: View {
                 emptyIcon: "shippingbox",
                 emptyTitle: "No package receipts",
                 emptyMessage: "Installed .pkg receipts appear here. Forgetting one leaves installed files in place.",
-                errorDetails: store.lastErrorDetails,
                 errorSolution: store.lastIssue?.solution,
                 errorSolutionTitle: HomebrewIssueActionRunner.title(store.lastIssue),
                 errorSolutionAction: { HomebrewIssueActionRunner.run(store.lastIssue, store: HomebrewStore.shared, nav: nav) },
@@ -786,13 +779,13 @@ struct HomebrewPkgScreen: View {
                                     .lineLimit(1)
                                 HStack(spacing: 8) {
                                     if let version = receipt.version {
-                                        Text(version).font(Type.mono(10)).foregroundStyle(Theme.muted)
+                                        Text(version).font(Type.number(10)).foregroundStyle(Theme.muted)
                                     }
                                     if let date = receipt.installedDate {
-                                        Text(Format.relative(date)).font(Type.mono(10)).foregroundStyle(Theme.faint)
+                                        Text(Format.relative(date)).font(Type.number(10)).foregroundStyle(Theme.faint)
                                     }
                                     if let volume = receipt.volume {
-                                        Text(volume).font(Type.mono(9)).foregroundStyle(Theme.faint)
+                                        Text(volume).font(Type.number(9)).foregroundStyle(Theme.faint)
                                     }
                                 }
                             }
@@ -823,12 +816,12 @@ struct HomebrewPkgScreen: View {
                         ErrorPanel(message: message) { store.loadFiles(id) }
                     default:
                         if store.files.isEmpty {
-                            Text("pkgutil reports no files for this receipt.")
+                            Text("No files are recorded for this package.")
                                 .font(Type.text(12))
                                 .foregroundStyle(Theme.muted)
                         } else {
                             Text(store.files.prefix(400).joined(separator: "\n"))
-                                .font(Type.mono(10))
+                                .font(Type.number(10))
                                 .foregroundStyle(Theme.ink)
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -858,11 +851,11 @@ struct HomebrewMaintenanceScreen: View {
     @ObservedObject private var store = HomebrewStore.shared
 
     var body: some View {
-        ScreenScaffold("Maintenance", subtitle: "Update Homebrew itself, run doctor and clean old downloads") {
+        ScreenScaffold("Maintenance", subtitle: "Update Homebrew, check it and clean old downloads") {
             RefreshLine(state: store.installedState, showsError: false) { store.loadInstalled(force: true) }
         } content: {
             TileGrid {
-                StatTile(label: "Homebrew", value: store.brewVersion.isEmpty ? "—" : store.shortVersion, icon: "cup.and.saucer")
+                StatTile(label: "Homebrew", value: store.brewVersion.isEmpty ? "—" : store.shortVersion, icon: "mug")
                 StatTile(label: "Prefix", value: store.prefix.isEmpty ? "—" : Format.abbreviated(store.prefix), icon: "folder")
                 StatTile(label: "Formulae", value: Format.count(store.formulae.count), icon: "shippingbox")
                 StatTile(label: "Casks", value: Format.count(store.casks.count), icon: "macwindow")
@@ -871,23 +864,23 @@ struct HomebrewMaintenanceScreen: View {
                 HStack(spacing: 10) {
                     ConfirmButton(
                         title: "Update Homebrew",
-                        message: "Run `brew update`?",
+                        message: "Check Homebrew for new versions?",
                         kind: .secondary,
                         disabled: store.busy.contains("update")
                     ) {
                         Task { await store.updateBrew() }
                     }
                     ConfirmButton(
-                        title: "Run Doctor",
-                        message: "Run `brew doctor`? It only reports problems.",
+                        title: "Check for Problems",
+                        message: "Check Homebrew for problems? Nothing is changed.",
                         kind: .secondary,
                         disabled: store.busy.contains("doctor")
                     ) {
                         Task { await store.doctor() }
                     }
                     ConfirmButton(
-                        title: "Cleanup",
-                        message: "Run `brew cleanup --prune=all`? It deletes old downloads and versions.",
+                        title: "Clean Up",
+                        message: "Delete old downloads and versions?",
                         kind: .destructive,
                         disabled: store.busy.contains("cleanup")
                     ) {
@@ -898,22 +891,19 @@ struct HomebrewMaintenanceScreen: View {
                     ErrorPanel(
                         message: issue.message,
                         solution: issue.solution,
-                        details: issue.details,
                         solutionTitle: HomebrewIssueActionRunner.title(issue),
                         solutionAction: { HomebrewIssueActionRunner.run(issue, store: store, nav: nil) }
                     )
                 }
-            }
-            if let output = store.lastOutput, !output.isEmpty {
-                Card("Last output") {
-                    ScrollView {
-                        Text(output)
-                            .font(Type.mono(10))
-                            .foregroundStyle(Theme.ink)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                if let findings = store.checkFindings {
+                    if findings.isEmpty {
+                        Label("Homebrew is working well.", systemImage: "checkmark.circle.fill").font(Type.text(12)).foregroundStyle(Theme.success)
+                    } else {
+                        Text("Homebrew found \(findings.count) thing\(findings.count == 1 ? "" : "s") to look at").font(Type.text(12, weight: .semibold)).foregroundStyle(Theme.ink)
+                        ForEach(Array(findings.enumerated()), id: \.offset) { finding in
+                            Text(finding.element).font(Type.text(12)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
-                    .frame(maxHeight: 260)
                 }
             }
         }

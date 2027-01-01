@@ -51,14 +51,14 @@ struct AppsDetailScreen: View {
                     if app.isAppStore { RiskBadge(text: "App Store", tint: Theme.success) }
                     if runningApp != nil { RiskBadge(text: "Running", tint: Theme.info) }
                 }
-                Text("Version \(app.version ?? "—")\(info?.build.map { " (\($0))" } ?? "") · \(app.bundleID ?? "no bundle ID")")
-                    .font(Type.mono(11)).foregroundStyle(Theme.muted)
+                Text("Version \(app.version ?? "—")")
+                    .font(Type.text(12)).foregroundStyle(Theme.muted)
                 HStack(spacing: 8) {
                     Button("Open") { store.launch(app.path) }.buttonStyle(EditorialButtonStyle(kind: .secondary))
                     Button("Reveal in Finder") { EngineActions.reveal(app.path) }.buttonStyle(EditorialButtonStyle(kind: .secondary))
                     if let runningApp {
                         Button("Quit") { store.quit(pid: runningApp.pid, force: false) }.buttonStyle(EditorialButtonStyle(kind: .secondary))
-                        ConfirmButton(title: "Force Quit", message: "Unsaved changes in \(app.name) will be lost.", kind: .destructive) {
+                        ConfirmButton(title: "Force Quit", message: "Unsaved changes in \(app.name) will be lost.", kind: .primary) {
                             store.quit(pid: runningApp.pid, force: true)
                         }
                     }
@@ -71,14 +71,14 @@ struct AppsDetailScreen: View {
 
         TileGrid {
             StatTile(label: "App size", value: Format.bytes(app.bytes), detail: info.map { "\(Format.count($0.files)) files" }, tint: Theme.accent, icon: "internaldrive")
-            StatTile(label: "Leftovers", value: store.plans[path] == nil ? "…" : Format.bytes(leftoverBytes), detail: "\(leftovers.count) locations", tint: Theme.warning, icon: "tray.full")
+            StatTile(label: "Leftovers", value: store.plans[path] == nil ? "…" : Format.bytes(leftoverBytes), detail: "\(leftovers.count) locations", tint: Theme.look, icon: "tray.full")
             StatTile(label: "Last used", value: app.daysSinceUse.map { $0 == 0 ? "Today" : "\($0)d ago" } ?? "Never", detail: Format.date(app.lastUsed), icon: "clock")
             StatTile(label: "Added", value: Format.relative(app.added), detail: Format.date(app.added), icon: "calendar.badge.plus")
             if let runningApp {
                 let pid = runningApp.pid
                 LiveStatTile(
                     label: "Memory", icon: "memorychip", tint: Theme.info,
-                    value: { _ in Format.memory(AppsStore.shared.figures[pid]?.memory ?? 0) }, detail: { _ in "pid \(pid)" },
+                    value: { _ in Format.memory(AppsStore.shared.figures[pid]?.memory ?? 0) },
                     history: { _ in AppsStore.shared.pidMemory[pid] ?? [] }
                 )
                 LiveStatTile(
@@ -91,7 +91,7 @@ struct AppsDetailScreen: View {
         }
 
         if let runningApp {
-            Card("Live usage", trailing: "pid \(runningApp.pid) · \(runningApp.arch)") {
+            Card("Live usage") {
                 let pid = runningApp.pid
                 LiveChartView(
                     spec: LiveChartSpec(
@@ -112,48 +112,16 @@ struct AppsDetailScreen: View {
 
         HStack(alignment: .top, spacing: 16) {
             Card("Information") {
-                KeyValueRow(key: "Bundle ID", value: app.bundleID ?? "—", mono: true)
                 KeyValueRow(key: "Version", value: app.version ?? "—")
-                KeyValueRow(key: "Build", value: info?.build ?? "—")
-                KeyValueRow(key: "Source", value: (info?.hasReceipt ?? app.isAppStore) ? "Mac App Store (receipt present)" : "Other (no App Store receipt)")
+                KeyValueRow(key: "Source", value: (info?.hasReceipt ?? app.isAppStore) ? "Mac App Store" : "Outside the App Store")
                 KeyValueRow(key: "Minimum macOS", value: info?.minimumOS ?? "—")
                 KeyValueRow(key: "Category", value: info?.category ?? "—")
-                KeyValueRow(key: "Architectures", value: info.map { $0.architectures.isEmpty ? "—" : $0.architectures.joined(separator: ", ") + " · " + AppsScan.architectureClass($0.architectures) } ?? "…")
-                KeyValueRow(key: "Executable", value: info.map { Format.bytes($0.executableBytes) } ?? "…")
+                KeyValueRow(key: "Trusted by macOS", value: info.map { $0.signed && $0.gatekeeperAccepted ? "Yes" : "No" } ?? "…")
+                KeyValueRow(key: "Made for", value: info.map { $0.architectures.isEmpty ? "—" : $0.architectures.joined(separator: ", ") + " · " + AppsScan.architectureClass($0.architectures) } ?? "…")
                 KeyValueRow(key: "Location", value: app.inUserFolder ? "~/Applications" : "/Applications")
-                KeyValueRow(key: "Created", value: Format.date(info?.created))
                 KeyValueRow(key: "Modified", value: Format.date(app.modified))
-                KeyValueRow(key: "Languages", value: info.map { "\($0.localizations.count)" } ?? "…")
                 if let copyright = info?.copyright {
                     Text(copyright).font(Type.text(10)).foregroundStyle(Theme.faint).lineLimit(2)
-                }
-            }
-            Card("Signature & security") {
-                if let info {
-                    HStack(spacing: 6) {
-                        RiskBadge(text: info.signed ? "Signed" : "Unsigned", tint: info.signed ? Theme.success : Theme.danger)
-                        RiskBadge(text: info.gatekeeperAccepted ? "Gatekeeper OK" : "Gatekeeper rejected", tint: info.gatekeeperAccepted ? Theme.success : Theme.warning)
-                        if info.hardenedRuntime { RiskBadge(text: "Hardened", tint: Theme.info) }
-                        if info.sandboxed { RiskBadge(text: "Sandboxed", tint: Theme.info) }
-                    }
-                    KeyValueRow(key: "Team ID", value: info.teamID ?? "—", mono: true)
-                    KeyValueRow(key: "Identifier", value: info.signingIdentifier ?? "—", mono: true)
-                    KeyValueRow(key: "Gatekeeper", value: info.gatekeeper)
-                    ForEach(Array(info.signatureLines.enumerated()), id: \.offset) { line in
-                        KeyValueRow(key: line.element.0, value: line.element.1, mono: true)
-                    }
-                    KeyValueRow(key: "Entitlements", value: "\(info.entitlementKeys.count)")
-                    if !info.authorities.isEmpty {
-                        SectionHeader(title: "Certificate chain")
-                        ForEach(info.authorities, id: \.self) { authority in
-                            Text(authority).font(Type.mono(10)).foregroundStyle(Theme.muted)
-                        }
-                    }
-                    if let error = info.signatureError {
-                        Text(error).font(Type.mono(10)).foregroundStyle(Theme.danger).lineLimit(4)
-                    }
-                } else {
-                    LoadingPanel(text: "Running codesign and spctl…")
                 }
             }
         }
@@ -164,7 +132,7 @@ struct AppsDetailScreen: View {
             if store.plans[path] == nil {
                 ProgressView().controlSize(.small)
             } else if leftovers.isEmpty {
-                Text("No caches, preferences, containers or launch items found outside the bundle.")
+                Text("No caches, preferences, containers or launch items found outside the app.")
                     .font(Type.text(12)).foregroundStyle(Theme.muted)
             } else {
                 let groups = Dictionary(grouping: leftovers, by: \.group)
@@ -172,34 +140,33 @@ struct AppsDetailScreen: View {
                     .sorted { $0.bytes > $1.bytes }
                 let peak = Double(groups.first?.bytes ?? 1)
                 ForEach(groups, id: \.group) { group in
-                    BarRow(label: "\(group.group) · \(group.count)", value: Double(group.bytes), total: peak, valueText: Format.bytes(group.bytes), tint: Theme.warning)
+                    BarRow(label: "\(group.group) · \(group.count)", value: Double(group.bytes), total: peak, valueText: Format.bytes(group.bytes), tint: Theme.look)
                 }
             }
             NavRow(icon: "arrow.counterclockwise", title: "Reset app", subtitle: "Remove caches, preferences, saved state and containers — keep the app", route: .apps(.appReset(app.path)))
-            NavRow(icon: "trash", title: "Uninstall completely", subtitle: "App plus every leftover you select", value: Format.bytes(app.bytes + leftoverBytes), tint: Theme.danger, route: .apps(.uninstallPlan(app.path)))
+            NavRow(icon: "xmark.bin", title: "Uninstall completely", subtitle: "App plus every leftover you select", value: Format.bytes(app.bytes + leftoverBytes), tint: Theme.danger, route: .apps(.uninstallPlan(app.path)))
         }
 
-        Card("Launch items", trailing: "\(launch.count)") {
+        Card("Starts in the background", trailing: "\(launch.count)") {
             if launch.isEmpty {
-                Text(store.launchState.isLoading ? "Reading launch agents…" : "No LaunchAgents or LaunchDaemons reference this app.")
+                Text(store.launchState.isLoading ? "Reading…" : "This app starts nothing in the background.")
                     .font(Type.text(12)).foregroundStyle(Theme.muted)
             }
             ForEach(launch) { match in
                 HStack {
-                    Image(systemName: match.item.requiresRoot ? "lock" : "power").foregroundStyle(Theme.warning)
+                    Image(systemName: match.item.requiresRoot ? "lock" : "power").foregroundStyle(Theme.look)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(match.item.label).font(Type.text(12, weight: .medium)).foregroundStyle(Theme.ink)
-                        Text("\(match.item.kind) · \(match.item.scope) · \(Format.abbreviated(match.item.path))").font(Type.mono(10)).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
+                        Text(match.item.scope).font(Type.text(11)).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
                     }
                     Spacer()
                     if match.item.broken { RiskBadge(text: "broken", tint: Theme.danger) }
-                    Button { EngineActions.reveal(match.item.path) } label: { Image(systemName: "magnifyingglass") }.buttonStyle(.plain)
+                    Button { EngineActions.reveal(match.item.path) } label: { Image(systemName: "magnifyingglass") }.buttonStyle(IconButtonStyle()).help("Reveal in Finder").accessibilityLabel("Reveal in Finder")
                 }
             }
             if let helpers = info?.loginHelpers, !helpers.isEmpty {
-                KeyValueRow(key: "Embedded login helpers", value: helpers.joined(separator: ", "))
             }
-            NavRow(icon: "power", title: "All launch items", route: .apps(.loginItems))
+            NavRow(icon: "power", title: "All startup items by app", route: .apps(.loginItems))
         }
 
         if let bundleID = app.bundleID {
@@ -257,17 +224,10 @@ struct AppsAnatomyScreen: View {
                 if !info.localizations.isEmpty {
                     Card("Localizations", trailing: "\(info.localizations.count)") {
                         Text(info.localizations.joined(separator: " · "))
-                            .font(Type.mono(11)).foregroundStyle(Theme.muted)
+                            .font(Type.number(11)).foregroundStyle(Theme.muted)
                             .textSelection(.enabled)
                         Button("Remove the ones you don't use…") { nav.push(.protection(.translations)) }
                             .buttonStyle(EditorialButtonStyle(kind: .inline))
-                    }
-                }
-                if !info.entitlementKeys.isEmpty {
-                    Card("Entitlements", trailing: "\(info.entitlementKeys.count)") {
-                        ForEach(info.entitlementKeys, id: \.self) { key in
-                            Text(key).font(Type.mono(10)).foregroundStyle(Theme.ink).textSelection(.enabled)
-                        }
                     }
                 }
             } else if case .failed(let message) = store.bundleStates[path] ?? .idle {
@@ -310,13 +270,12 @@ struct AppSystemSettingsCard: View {
             ForEach(grants) { grant in
                 let pane = SystemPane.forService(grant.service)
                 HStack(spacing: 10) {
-                    Image(systemName: PrivacyTCC.icon(grant.service)).foregroundStyle(grant.allowed ? Theme.warning : Theme.muted).frame(width: 20)
+                    Image(icon: PrivacyTCC.icon(grant.service)).foregroundStyle(grant.allowed ? Theme.look : Theme.muted).frame(width: 20)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(PrivacyTCC.name(grant.service)).font(Type.text(12, weight: .medium)).foregroundStyle(Theme.ink)
-                        Text(pane.path).font(Type.mono(9)).foregroundStyle(Theme.faint)
                     }
                     Spacer()
-                    RiskBadge(text: PrivacyTCC.authText(grant.authValue), tint: grant.allowed ? Theme.warning : Theme.success)
+                    RiskBadge(text: PrivacyTCC.authText(grant.authValue), tint: grant.allowed ? Theme.look : Theme.success)
                     Button { pane.open() } label: { Label("Open", systemImage: "gearshape") }
                         .buttonStyle(EditorialButtonStyle(kind: .inline))
                         .help("System Settings › \(pane.path)")
@@ -399,7 +358,7 @@ struct AppsTranslationsCard: View {
                             }
                         }
                         HStack {
-                            if running { Text("Quit \(name) first.").font(Type.text(11)).foregroundStyle(Theme.warning) }
+                            if running { Text("Quit \(name) first.").font(Type.text(11)).foregroundStyle(Theme.look) }
                             Spacer()
                             Button("Slim other apps") { nav.push(.apps(.slimApps)) }.buttonStyle(EditorialButtonStyle(kind: .inline))
                         }

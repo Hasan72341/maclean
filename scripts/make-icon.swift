@@ -1,9 +1,29 @@
-// Draws MacLean's app icon (serif "m." on a warm squircle) at every size an
-// .icns needs. Usage: swift scripts/make-icon.swift <output.iconset>
+// Draws MacLean's app icon (a white "m" and one red square, the part that goes,
+// on black) at every size an .icns needs.
+// Usage: swift scripts/make-icon.swift <output.iconset>, from the repository root.
 import AppKit
+import CoreText
 
 let out = URL(fileURLWithPath: CommandLine.arguments.dropFirst().first ?? "AppIcon.iconset")
 try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+
+let fontFile = URL(fileURLWithPath: "Sources/MacLeanApp/Resources/Fonts/HostGrotesk.ttf")
+CTFontManagerRegisterFontsForURL(fontFile as CFURL, .process, nil)
+
+/// The outline of the "m" in the app's own typeface, at its heaviest.
+func letter(size: CGFloat) -> CGPath {
+    let weight = NSNumber(value: 0x77676874) // 'wght'
+    let descriptor = CTFontDescriptorCreateWithAttributes([
+        kCTFontFamilyNameAttribute: "Host Grotesk",
+        kCTFontVariationAttribute: [weight: NSNumber(value: 800)],
+    ] as CFDictionary)
+    let font = CTFontCreateWithFontDescriptor(descriptor, size, nil)
+    guard CTFontCopyFamilyName(font) as String == "Host Grotesk" else { fatalError("Host Grotesk is missing: \(fontFile.path)") }
+    var character: UniChar = 109 // m
+    var glyph = CGGlyph()
+    CTFontGetGlyphsForCharacters(font, &character, &glyph, 1)
+    return CTFontCreatePathForGlyph(font, glyph, nil)!
+}
 
 func draw(_ px: Int) -> Data {
     let s = CGFloat(px)
@@ -22,44 +42,25 @@ func draw(_ px: Int) -> Data {
 
     ctx.saveGState()
     ctx.setShadow(offset: CGSize(width: 0, height: -s * 0.012), blur: s * 0.03, color: NSColor.black.withAlphaComponent(0.35).cgColor)
-    NSColor(red: 0.13, green: 0.11, blue: 0.10, alpha: 1).setFill()
+    NSColor(white: 0.04, alpha: 1).setFill()
     shape.fill()
     ctx.restoreGState()
 
-    // Background: deep ink with a terracotta glow from the lower right.
-    shape.addClip()
-    NSGradient(colors: [NSColor(red: 0.16, green: 0.13, blue: 0.12, alpha: 1),
-                        NSColor(red: 0.09, green: 0.08, blue: 0.08, alpha: 1)])!.draw(in: body, angle: -90)
-    let glow = NSGradient(colors: [NSColor(red: 0.85, green: 0.42, blue: 0.27, alpha: 0.55), .clear])!
-    glow.draw(fromCenter: NSPoint(x: body.maxX - body.width * 0.15, y: body.minY + body.height * 0.1), radius: 0,
-              toCenter: NSPoint(x: body.maxX - body.width * 0.15, y: body.minY + body.height * 0.1), radius: body.width * 0.9,
-              options: [])
-
-    // Disk-usage ring behind the letter: a quiet nod to what the app does.
-    let ringRect = body.insetBy(dx: body.width * 0.16, dy: body.width * 0.16)
-    let ring = NSBezierPath()
-    ring.appendArc(withCenter: NSPoint(x: ringRect.midX, y: ringRect.midY), radius: ringRect.width / 2, startAngle: 90, endAngle: 90 - 290, clockwise: true)
-    ring.lineWidth = body.width * 0.035
-    ring.lineCapStyle = .round
-    NSColor(red: 0.85, green: 0.45, blue: 0.30, alpha: 0.9).setStroke()
-    ring.stroke()
-    let track = NSBezierPath()
-    track.appendArc(withCenter: NSPoint(x: ringRect.midX, y: ringRect.midY), radius: ringRect.width / 2, startAngle: 90 - 290 - 14, endAngle: 90 - 360 + 14, clockwise: true)
-    track.lineWidth = body.width * 0.035
-    track.lineCapStyle = .round
-    NSColor.white.withAlphaComponent(0.12).setStroke()
-    track.stroke()
-
-    // The mark: serif "m" in cream, terracotta dot.
-    let font = NSFont(name: "Georgia-Bold", size: body.width * 0.40) ?? .boldSystemFont(ofSize: body.width * 0.40)
-    let m = NSAttributedString(string: "m", attributes: [.font: font, .foregroundColor: NSColor(red: 0.96, green: 0.93, blue: 0.87, alpha: 1)])
-    let size = m.size()
-    let dot = body.width * 0.065
-    let total = size.width + dot * 1.2
-    let origin = NSPoint(x: body.midX - total / 2, y: body.midY - size.height / 2 + body.width * 0.01)
-    m.draw(at: origin)
-    NSColor(red: 0.90, green: 0.47, blue: 0.31, alpha: 1).setFill()
-    NSBezierPath(ovalIn: NSRect(x: origin.x + size.width + dot * 0.2, y: origin.y + size.height * 0.2, width: dot, height: dot)).fill()
+    // The letter and the square stand on one line, centred together.
+    let m = letter(size: body.width * 0.70)
+    let bounds = m.boundingBoxOfPath
+    let dot = body.width * 0.125
+    let gap = body.width * 0.04
+    let x = body.midX - (bounds.width + gap + dot) / 2
+    let y = body.midY - bounds.height / 2
+    ctx.saveGState()
+    ctx.translateBy(x: x - bounds.minX, y: y - bounds.minY)
+    ctx.addPath(m)
+    ctx.setFillColor(NSColor(white: 0.98, alpha: 1).cgColor)
+    ctx.fillPath()
+    ctx.restoreGState()
+    NSColor(red: 0.878, green: 0.024, blue: 0.106, alpha: 1).setFill()
+    NSRect(x: x + bounds.width + gap, y: y, width: dot, height: dot).fill()
 
     NSGraphicsContext.restoreGraphicsState()
     return rep.representation(using: .png, properties: [:])!

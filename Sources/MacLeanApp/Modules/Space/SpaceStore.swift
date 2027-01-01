@@ -96,12 +96,6 @@ final class SpaceStore: ObservableObject {
     @Published private(set) var archives: [SpaceFile] = []
     @Published private(set) var archivesState: LoadState = .idle
 
-    // Trash / volumes
-    @Published private(set) var trash: [SpaceFile] = []
-    @Published private(set) var trashState: LoadState = .idle
-    @Published private(set) var volumes: [SpaceVolume] = []
-    @Published private(set) var volumesState: LoadState = .idle
-
     private var sampler: AnyCancellable?
 
     init() {
@@ -172,8 +166,8 @@ final class SpaceStore: ObservableObject {
     // MARK: - Overview breakdown
 
     static let homeFolders: [(String, String)] = [
-        ("Desktop", "menubar.dock.rectangle"), ("Documents", "doc.on.doc"), ("Downloads", "arrow.down.circle"),
-        ("Library", "building.columns"), ("Movies", "film"), ("Music", "music.note"), ("Pictures", "photo.on.rectangle"),
+        ("Desktop", "menubar.dock.rectangle"), ("Documents", "doc.text"), ("Downloads", "arrow.down.circle"),
+        ("Library", "folder.badge.gearshape"), ("Movies", "play.rectangle"), ("Music", "music.note"), ("Pictures", "photo.on.rectangle"),
         ("Developer", "hammer"), ("Applications", "square.grid.2x2"), (".Trash", "trash"),
     ]
 
@@ -530,56 +524,6 @@ final class SpaceStore: ObservableObject {
         }
     }
 
-    // MARK: - Trash & volumes
-
-    func scanTrash() async {
-        trashState = .loading("Measuring Trash…")
-        let trashURL = SpacePaths.url(".Trash")
-        let result: Result<[SpaceFile], SpaceError> = await engine {
-            guard let entries = try? FileManager.default.contentsOfDirectory(at: trashURL, includingPropertiesForKeys: Array(SpaceFile.keys), options: []) else {
-                return .failure(SpaceError(message: "Cannot read the Trash. Grant Full Disk Access to MacLean."))
-            }
-            var out: [SpaceFile] = []
-            for url in entries where url.lastPathComponent != ".DS_Store" {
-                guard let values = try? url.resourceValues(forKeys: SpaceFile.keys) else { continue }
-                out.append(SpaceFile.make(url, values))
-            }
-            return .success(SpaceFile.measuringFolders(out).sorted { $0.bytes > $1.bytes })
-        }
-        switch result {
-        case .success(let files): trash = files; trashState = .loaded(Date())
-        case .failure(let e): trashState = .failed(e.message)
-        }
-    }
-
-    func emptyTrash() async -> RemovalSummary {
-        let summary = await EngineActions.emptyTrash()
-        ActivityLog.shared.record("Space", "Emptied Trash", summary)
-        await scanTrash()
-        if let index = breakdown.firstIndex(where: { $0.name == "Trash" }) {
-            breakdown[index].bytes = trash.reduce(0) { $0 + $1.bytes }
-            breakdown[index].files = trash.reduce(0) { $0 + $1.files }
-        }
-        return summary
-    }
-
-    func loadVolumes() async {
-        volumesState = .loading("Reading mounted volumes…")
-        volumes = await engine { SpaceVolume.list() }
-        volumesState = .loaded(Date())
-    }
-
-    func eject(_ volume: SpaceVolume) async -> String? {
-        let url = URL(fileURLWithPath: volume.path)
-        do {
-            try NSWorkspace.shared.unmountAndEjectDevice(at: url)
-            await loadVolumes()
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
-    }
-
     // MARK: - Removal
 
     /// Removes files through the engine, deleted or moved to the Trash as
@@ -642,7 +586,6 @@ final class SpaceStore: ObservableObject {
         downloads.removeAll { gone($0.path) }
         emptyFolders.removeAll { gone($0.path) }
         archives.removeAll { gone($0.path) }
-        trash.removeAll { gone($0.path) }
         diskImages.removeAll { gone($0.path) }
         projectArtifacts.removeAll { gone($0.path) }
         mail.removeAll { gone($0.path) }

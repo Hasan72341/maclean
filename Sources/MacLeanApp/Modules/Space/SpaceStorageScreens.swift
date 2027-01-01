@@ -26,7 +26,7 @@ struct SpaceDiskImagesScreen: View {
             if store.diskImagesState.loadedAt != nil {
                 let byExt = Dictionary(grouping: files, by: \.ext)
                 TileGrid {
-                    StatTile(label: "Images", value: Format.count(items.count), icon: "opticaldiscdrive")
+                    StatTile(label: "Images", value: Format.count(items.count), icon: Glyph.diskImage.rawValue)
                     StatTile(label: "Total size", value: Format.bytes(items.reduce(0) { $0 + $1.bytes }), tint: Theme.accent, icon: "internaldrive")
                     StatTile(label: "Oldest", value: Format.relative(items.compactMap(\.modified).min()), icon: "clock")
                     StatTile(label: "Formats", value: byExt.keys.sorted().map { "." + $0 }.joined(separator: " "), icon: "square.grid.2x2")
@@ -120,7 +120,7 @@ struct PurgeFoldersCard: View {
                         } label: {
                             Image(systemName: "xmark.circle")
                         }
-                        .buttonStyle(.plain).foregroundStyle(Theme.muted)
+                        .buttonStyle(IconButtonStyle()).foregroundStyle(Theme.muted)
                         .help("Stop searching \(Format.abbreviated(path))")
                         .disabled(present.count <= 1)
                     }
@@ -144,10 +144,6 @@ struct PurgeFoldersCard: View {
                         }
                     }
                     Spacer()
-                    if let config = info?.config {
-                        Text("Saved in \(Format.abbreviated(config)), which maclean purge reads too.")
-                            .font(Type.text(11)).foregroundStyle(Theme.faint)
-                    }
                 }
             }
         }
@@ -225,7 +221,7 @@ struct SpaceCloudProviderScreen: View {
                     StatTile(label: "Large files", value: Format.count(files.count), detail: Format.bytes(files.reduce(0) { $0 + $1.bytes }), icon: "doc.badge.arrow.up")
                     StatTile(label: "Average file", value: Format.bytes(location.files > 0 ? location.bytes / Int64(location.files) : 0), icon: "divide")
                 }
-                NavRow(icon: "circle.hexagongrid", title: "Browse in Space Lens", subtitle: "See what takes space in this provider", value: Format.bytes(location.bytes), route: .space(.lens(path)))
+                NavRow(icon: "chart.pie", title: "Browse in Space Lens", subtitle: "See what takes space in this provider", value: Format.bytes(location.bytes), route: .space(.lens(path)))
                 SpaceFileList(
                     files: files,
                     title: "Large files",
@@ -315,7 +311,7 @@ struct SpaceMailList: View {
             files: items.map(SpaceFile.from),
             title: title,
             activityTitle: "Mail attachments removed",
-            confirmMessage: "Selected attachment folders are \(settings.removal.done) via the engine's artifact cleaner.",
+            confirmMessage: "Selected attachment folders are \(settings.removal.done).",
             detail: { f in "\(f.note) · \(Format.count(f.files)) files · \(Format.relative(f.modified))" },
             remove: { chosen in
                 let set = Set(chosen.map(\.path))
@@ -343,108 +339,3 @@ struct SpaceMailAccountScreen: View {
     }
 }
 
-// MARK: - Trash
-
-struct SpaceTrashScreen: View {
-    @ObservedObject private var store = SpaceStore.shared
-    @State private var failures: [(path: String, reason: String)] = []
-    @State private var busy = false
-
-    var body: some View {
-        let total = store.trash.reduce(Int64(0)) { $0 + $1.bytes }
-        ScreenScaffold("Trash", subtitle: "~/.Trash") {
-            ConfirmButton(
-                title: "Empty Trash",
-                message: "Permanently delete \(Format.count(store.trash.count)) items (\(Format.bytes(total))). This cannot be undone.",
-                kind: .destructive,
-                disabled: store.trash.isEmpty || busy
-            ) {
-                busy = true
-                Task {
-                    let s = await store.emptyTrash()
-                    failures = s.failures
-                    busy = false
-                }
-            }
-        } content: {
-            RefreshLine(state: store.trashState) { Task { await store.scanTrash() } }
-            if case .failed(let m) = store.trashState { ErrorPanel(message: m) }
-            if busy { LoadingPanel(text: "Emptying Trash") }
-            FailureList(failures: failures)
-            if store.trashState.loadedAt != nil {
-                TileGrid {
-                    StatTile(label: "Items", value: Format.count(store.trash.count), icon: "trash")
-                    StatTile(label: "Size", value: Format.bytes(total), tint: Theme.accent, icon: "internaldrive")
-                    StatTile(label: "Files inside", value: Format.count(store.trash.reduce(0) { $0 + $1.files }), icon: "doc.on.doc")
-                    StatTile(label: "Oldest", value: Format.relative(store.trash.compactMap(\.modified).min()), icon: "clock")
-                }
-                if store.trash.isEmpty {
-                    EmptyPanel(icon: "trash.slash", title: "Trash is empty")
-                } else {
-                    Card("Contents", trailing: "\(store.trash.count)") {
-                        let top = Double(store.trash.first?.bytes ?? 1)
-                        ForEach(store.trash.prefix(300)) { f in
-                            BarRow(label: f.name, value: Double(f.bytes), total: max(top, 1),
-                                   valueText: "\(Format.bytes(f.bytes))\(f.isDirectory ? " · \(Format.count(f.files)) files" : "")",
-                                   tint: f.isDirectory ? Theme.info : f.kind.color) {
-                                EngineActions.reveal(f.path)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .task { if store.trashState == .idle { await store.scanTrash() } }
-    }
-}
-
-// MARK: - Volumes
-
-struct SpaceVolumesScreen: View {
-    @ObservedObject private var store = SpaceStore.shared
-    @EnvironmentObject private var nav: Navigator
-    @State private var message: String?
-
-    var body: some View {
-        ScreenScaffold("Volumes", subtitle: "Mounted disks") {
-            RefreshLine(state: store.volumesState) { Task { await store.loadVolumes() } }
-            if let message { ErrorPanel(message: message) }
-            if store.volumesState.loadedAt != nil {
-                let total = store.volumes.reduce(Int64(0)) { $0 + $1.total }
-                let free = store.volumes.reduce(Int64(0)) { $0 + $1.available }
-                TileGrid {
-                    StatTile(label: "Volumes", value: Format.count(store.volumes.count), icon: "externaldrive")
-                    StatTile(label: "Total capacity", value: Format.bytes(total), icon: "internaldrive")
-                    StatTile(label: "Free", value: Format.bytes(free), tint: Theme.success, icon: "externaldrive.badge.checkmark")
-                    StatTile(label: "Removable", value: Format.count(store.volumes.filter(\.isRemovable).count), icon: "eject")
-                }
-                ForEach(store.volumes) { v in
-                    Card(v.name, trailing: v.format) {
-                        HStack(spacing: 20) {
-                            RingGauge(value: v.usedFraction, label: Format.percent(v.usedFraction), caption: "used",
-                                      tint: v.usedFraction > 0.9 ? Theme.danger : Theme.accent, size: 90, lineWidth: 8)
-                            VStack(alignment: .leading, spacing: 5) {
-                                KeyValueRow(key: "Mount point", value: v.path, mono: true)
-                                KeyValueRow(key: "Capacity", value: Format.bytes(v.total), mono: true)
-                                KeyValueRow(key: "Used", value: Format.bytes(v.used), mono: true)
-                                KeyValueRow(key: "Available", value: Format.bytes(v.available), mono: true)
-                                KeyValueRow(key: "Type", value: [v.isRoot ? "Startup" : nil, v.isInternal ? "Internal" : "External", v.isRemovable ? "Removable" : nil].compactMap { $0 }.joined(separator: " · "))
-                            }
-                            Spacer()
-                            VStack(spacing: 8) {
-                                Button("Space Lens") { nav.push(.space(.lens(v.path))) }.buttonStyle(EditorialButtonStyle(kind: .secondary))
-                                Button("Reveal") { EngineActions.reveal(v.path) }.buttonStyle(EditorialButtonStyle(kind: .ghost))
-                                if v.isEjectable && !v.isRoot {
-                                    ConfirmButton(title: "Eject", message: "Unmount and eject \(v.name)?", kind: .secondary) {
-                                        Task { message = await store.eject(v) }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .task { await store.loadVolumes() }
-    }
-}

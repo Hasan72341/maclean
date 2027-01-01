@@ -404,7 +404,7 @@ enum MonitorProbe {
 
     /// Sends a signal; refuses launchd, the kernel, and MacLean itself.
     static func signal(_ pid: Int32, _ sig: Int32) -> String? {
-        guard pid > 1 else { return "Refusing to signal a system root process (pid \(pid))." }
+        guard pid > 1 else { return "macOS needs this process, so it can't be quit." }
         guard pid != getpid() else { return "Refusing to signal MacLean itself." }
         if Darwin.kill(pid, sig) == 0 { return nil }
         let code = errno
@@ -453,10 +453,6 @@ final class MonitorStore: ObservableObject {
     @Published private(set) var assertionsState: LoadState = .idle
     @Published private(set) var readings: HardwareReadings?
     @Published private(set) var readingsState: LoadState = .idle
-    @Published private(set) var thermalReport: MonitorCommandOutput?
-    @Published private(set) var thermalReportState: LoadState = .idle
-    @Published private(set) var vmStats: MemoryStats?
-    @Published private(set) var vmStatsState: LoadState = .idle
     @Published private(set) var snapshots: [String] = []
     @Published private(set) var snapshotsState: LoadState = .idle
     // Read again every couple of seconds while a process is on show, so not
@@ -567,17 +563,6 @@ final class MonitorStore: ObservableObject {
         if array.count > historyLength { array.removeFirst(array.count - historyLength) }
     }
 
-    func resetPeaks() {
-        objectWillChange.send()
-        peakCPU = 0
-        peakMemory = 0
-        peakRx = 0
-        peakTx = 0
-        startedAt = Date()
-        sampleCount = 0
-        LiveHub.shared.redraw()
-    }
-
     // MARK: Sampling control
 
     func setPaused(_ value: Bool) {
@@ -617,14 +602,6 @@ final class MonitorStore: ObservableObject {
         assertionsState = report.raw.isEmpty ? .failed("pmset returned no output") : .loaded(Date())
     }
 
-    func loadThermalReport(force: Bool = false) async {
-        if !force, thermalReportState.loadedAt != nil || thermalReportState.isLoading { return }
-        thermalReportState = .loading("Reading pmset thermal report…")
-        let output = await engine(priority: .utility) { MonitorProbe.run("Thermal report", "/usr/bin/pmset", ["-g", "therm"], timeout: 15) }
-        thermalReport = output
-        thermalReportState = output.status == 0 ? .loaded(Date()) : .failed("pmset exited \(output.status)")
-    }
-
     /// Sensors, fans, power, GPUs and Bluetooth: read when the Thermal or
     /// System Info screen opens, and again on Refresh, never in the background.
     func loadReadings(force: Bool = false) async {
@@ -635,18 +612,6 @@ final class MonitorStore: ObservableObject {
             readingsState = .loaded(Date())
         } catch {
             readingsState = .failed(error.localizedDescription)
-        }
-    }
-
-    func loadVMStats(force: Bool = false) async {
-        if !force, vmStatsState.loadedAt != nil || vmStatsState.isLoading { return }
-        vmStatsState = .loading("Running vm_stat through the engine…")
-        do {
-            let stats = try await RustBackend.performance().memory
-            vmStats = stats
-            vmStatsState = stats == nil ? .failed("vm_stat failed") : .loaded(Date())
-        } catch {
-            vmStatsState = .failed(error.localizedDescription)
         }
     }
 
@@ -709,7 +674,7 @@ final class MonitorStore: ObservableObject {
     /// Escalates a kill through the administrator prompt for processes owned by root or other users.
     func adminSignal(_ pid: Int32, force: Bool, name: String) async {
         guard pid > 1, pid != getpid() else {
-            lastCommand = MonitorCommandOutput(title: "Refused", command: "", status: 1, output: "MacLean will not signal pid \(pid).")
+            lastCommand = MonitorCommandOutput(title: "Quitting", command: "", status: 1, output: "")
             return
         }
         actionBusy = true
@@ -745,7 +710,6 @@ final class MonitorStore: ObservableObject {
             summary.failures = [("purge", output.output.isEmpty ? "exit \(output.status)" : output.output)]
         }
         ActivityLog.shared.record("Monitor", "Purge memory", summary)
-        await loadVMStats(force: true)
     }
 
     func loadTrash(force: Bool = false) async {

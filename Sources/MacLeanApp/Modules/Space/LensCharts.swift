@@ -119,7 +119,7 @@ struct LensSunburst: View {
                         let r = geometry.inner + geometry.ring * 0.5
                         let point = CGPoint(x: geometry.center.x + cos(mid) * r, y: geometry.center.y + sin(mid) * r)
                         let name = arc.item.name.count > 14 ? String(arc.item.name.prefix(13)) + "…" : arc.item.name
-                        ctx.draw(Text(name).font(.system(size: 10, weight: .semibold)).foregroundColor(.white), at: point)
+                        ctx.draw(Text(name).font(Typeface.font(11, .semibold)).foregroundColor(Theme.readable(on: arc.color)), at: point)
                     }
                 }
                 Circle()
@@ -134,7 +134,7 @@ struct LensSunburst: View {
                     if hovered == nil, onUp != nil {
                         Text("click to go up").font(Type.text(9)).foregroundStyle(Theme.faint)
                     } else if let hovered, item.bytes > 0 {
-                        Text(Format.percent(Double(hovered.bytes) / Double(item.bytes), digits: 1)).font(Type.mono(10)).foregroundStyle(Theme.accent)
+                        Text(Format.percent(Double(hovered.bytes) / Double(item.bytes), digits: 1)).font(Type.number(10)).foregroundStyle(Theme.accent)
                     }
                 }
                 .frame(width: geometry.inner * 1.6)
@@ -294,10 +294,10 @@ struct LensBubbles: View {
                     let labelY = bubble.inner.isEmpty ? bubble.center.y : bubble.center.y + bubble.radius * 0.62
                     let name = bubble.item.name.count > 18 ? String(bubble.item.name.prefix(17)) + "…" : bubble.item.name
                     let size = min(13, max(9, bubble.radius / 6))
-                    ctx.draw(Text(name).font(.system(size: size, weight: .semibold)).foregroundColor(Theme.ink),
+                    ctx.draw(Text(name).font(Typeface.font(size, .semibold)).foregroundColor(Theme.ink),
                              at: CGPoint(x: bubble.center.x, y: labelY - (bubble.radius > 40 ? size * 0.6 : 0)))
                     if bubble.radius > 40 {
-                        ctx.draw(Text(Format.bytes(bubble.item.bytes)).font(.system(size: size - 1, design: .monospaced)).foregroundColor(Theme.muted),
+                        ctx.draw(Text(Format.bytes(bubble.item.bytes)).font(Typeface.font(size - 1, .regular)).foregroundColor(Theme.muted),
                                  at: CGPoint(x: bubble.center.x, y: labelY + size * 0.75))
                     }
                 }
@@ -411,22 +411,22 @@ struct LensTreemapChart: View {
                 for cell in cells {
                     let rect = cell.rect.insetBy(dx: 1, dy: 1)
                     guard rect.width > 0, rect.height > 0 else { continue }
-                    let shape = Path(roundedRect: rect, cornerRadius: cell.level == 0 ? 5 : 2)
+                    let shape = Path(roundedRect: rect, cornerRadius: Box.radius(rect.size, most: 10), style: .continuous)
                     let isFocus = focus.map { cell.item === $0 } ?? false
                     if cell.level == 0 {
                         ctx.fill(shape, with: .color(cell.color.opacity(cell.item.isDirectory && cell.rect.height > 46 ? 0.2 : 0.55)))
                         ctx.stroke(shape, with: .color(isFocus ? Theme.ink : cell.color.opacity(0.8)), lineWidth: isFocus ? 2 : 1)
                         if rect.width > 46, rect.height > 16 {
                             let name = cell.item.name
-                            ctx.draw(Text("\(name)  \(Format.bytes(cell.item.bytes))").font(.system(size: 10, weight: .semibold)).foregroundColor(Theme.ink),
+                            ctx.draw(Text("\(name)  \(Format.bytes(cell.item.bytes))").font(Typeface.font(11, .semibold)).foregroundColor(Theme.ink),
                                      in: CGRect(x: rect.minX + 5, y: rect.minY + 2, width: rect.width - 10, height: 14))
                         }
                     } else {
-                        let shade = cell.item.isDirectory ? 0.7 : 0.48
-                        ctx.fill(shape, with: .color(cell.color.opacity(isFocus ? 0.95 : shade)))
+                        let shade = cell.item.isDirectory ? 0.34 : 0.22
+                        ctx.fill(shape, with: .color(cell.color.opacity(isFocus ? 0.5 : shade)))
                         if isFocus { ctx.stroke(shape, with: .color(Theme.ink), lineWidth: 1.5) }
                         if rect.width > 54, rect.height > 16 {
-                            ctx.draw(Text(cell.item.name).font(.system(size: 9, weight: .medium)).foregroundColor(.white),
+                            ctx.draw(Text(cell.item.name).font(Typeface.font(10.5, .medium)).foregroundColor(Theme.ink),
                                      in: CGRect(x: rect.minX + 3, y: rect.minY + 2, width: rect.width - 6, height: 12))
                         }
                     }

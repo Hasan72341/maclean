@@ -30,7 +30,7 @@ struct DeveloperHubScreen: View {
                 StatTile(label: "Build folders", value: scanned ? Format.bytes(projects) : (scanFailed ? "—" : "…"),
                          detail: scanned ? "\(Format.count(space.projectArtifacts.count)) in \(Format.count(Set(space.projectArtifacts.map { ProjectPurgeList.project(of: $0.allowedRoot) }).count)) projects"
                              : (scanFailed ? "scan did not finish" : "searching your code folders"),
-                         tint: Theme.warning, icon: "folder.badge.gearshape")
+                         tint: Theme.look, icon: "folder.badge.gearshape")
                 ForEach(["xcode", "android"], id: \.self) { id in
                     let tool = dev.tool(id)
                     StatTile(label: DeveloperModule.info(id)?.name ?? id,
@@ -51,20 +51,20 @@ struct DeveloperHubScreen: View {
                     let tool = dev.tool(info.id)
                     NavRow(icon: info.icon, title: info.name, subtitle: toolSubtitle(info.id, tool),
                            value: tool.map { Format.bytes($0.bytes) } ?? (dev.state.isLoading ? "…" : "—"),
-                           tint: tool?.running == true ? Theme.warning : Theme.accent,
+                           tint: tool?.running == true ? Theme.look : Theme.accent,
                            route: .developer(.tool(info.id)))
                 }
-                NavRow(icon: "sparkles", title: "AI Tool Data", subtitle: "Models and caches",
+                NavRow(icon: Glyph.models.rawValue, title: "AI Tool Data", subtitle: "Models and caches",
                        value: cleanup.hasResults ? Format.bytes(cleanup.items(in: .ai).reduce(0) { $0 + $1.bytes }) : "Scan", route: .cleanup(.aiData))
             }
 
             SectionHeader(title: "Packages & Terminal")
             TileGrid(minWidth: 300) {
-                NavRow(icon: "cup.and.saucer", title: "Homebrew", subtitle: brewSubtitle,
+                NavRow(icon: "mug", title: "Homebrew", subtitle: brewSubtitle,
                        value: brew.installedState.loadedAt == nil ? nil : Format.count(brew.packages.count), route: .homebrew(.overview))
                 NavRow(icon: "terminal", title: "Command-Line Tool", subtitle: settings.shellStatusError ?? "maclean purge, maclean dev and the rest in Terminal",
                        value: terminalValue,
-                       tint: settings.shellStatus?.onPathIsCurrent == true ? Theme.success : (settings.shellStatusError == nil ? Theme.accent : Theme.warning),
+                       tint: settings.shellStatus?.onPathIsCurrent == true ? Theme.success : (settings.shellStatusError == nil ? Theme.accent : Theme.look),
                        route: .settings(.cliInstall))
             }
         }

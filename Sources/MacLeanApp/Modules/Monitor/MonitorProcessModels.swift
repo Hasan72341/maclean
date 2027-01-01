@@ -344,7 +344,7 @@ final class MonitorProcessFocus: ObservableObject {
         let sample = list.first { $0.pid == pid }
         let details = store.details[pid]
         let app = NSRunningApplication(processIdentifier: pid)
-        var shape = Shape(name: app?.localizedName ?? sample?.name ?? details?.name ?? "pid \(pid)")
+        var shape = Shape(name: app?.localizedName ?? sample?.name ?? details?.name ?? "Unknown process")
         shape.identifier = app?.bundleIdentifier ?? (details?.path ?? "—")
         shape.path = details?.path
         shape.bundlePath = app?.bundleURL?.path
@@ -362,7 +362,7 @@ final class MonitorProcessFocus: ObservableObject {
         let children = store.children(of: pid)
         shape.childCount = children.count
         shape.children = Array(children.prefix(30))
-        shape.childNames = shape.children.map { names[$0] ?? "pid \($0)" }
+        shape.childNames = shape.children.map { names[$0] ?? "Unknown process" }
         return shape
     }
 }

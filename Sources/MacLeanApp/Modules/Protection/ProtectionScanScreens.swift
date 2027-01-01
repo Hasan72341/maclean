@@ -9,7 +9,7 @@ struct ProtectionOverviewScreen: View {
     @EnvironmentObject private var nav: Navigator
 
     var body: some View {
-        ScreenScaffold("Protection", subtitle: "Malware scanning, quarantine, realtime monitoring and protected-store deep scan", liveContent: false) {
+        ScreenScaffold("Protection", subtitle: "Find malware and keep watch for new threats", liveContent: false) {
             HStack(spacing: 8) {
                 if store.scanState.isLoading {
                     Button("View Running Scan") { nav.push(.protection(.scanRun)) }
@@ -25,6 +25,7 @@ struct ProtectionOverviewScreen: View {
         } content: {
             LazyVStack(alignment: .leading, spacing: 16) {
                 ProtectionOverviewTiles()
+                ProtectionDatabaseCard()
                 if let error = scanError {
                     ErrorPanel(message: error) { store.runScan(profileID: store.selectedProfile) }
                 }
@@ -53,7 +54,6 @@ struct ProtectionOverviewScreen: View {
             // cached overview without starting any of these probes.
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
             if store.quarantineState == .idle { await store.loadQuarantine() }
-            if !Task.isCancelled, store.rulesState == .idle { await store.loadRules() }
             if !Task.isCancelled, store.corpusState == .idle { await store.loadCorpus() }
             if !Task.isCancelled { await store.refreshRealtime() }
         }
@@ -76,41 +76,17 @@ struct ProtectionSeverityBar: View {
     }
 }
 
-enum ProtectionDeepTotals {
-    @MainActor static func reclaimable(_ store: ProtectionStore) -> Int64 {
-        let mail: Int64 = store.mail?.totalBytes ?? 0
-        let photos: Int64 = store.photos?.wastedBytes ?? 0
-        let docs: Int64 = store.documents?.selectedBytes ?? 0
-        let system: Int64 = store.stores?.totalBytes ?? 0
-        let thin: Int64 = store.stores?.universalSavings ?? 0
-        return mail + photos + docs + system + thin
-    }
-}
-
 // MARK: - Profiles
 
 struct ProtectionProfilesScreen: View {
     @ObservedObject private var store = ProtectionStore.shared
 
     var body: some View {
-        ScreenScaffold("Scan Profiles", subtitle: "Six engine configurations, from seconds to exhaustive") {
+        ScreenScaffold("Scan Profiles", subtitle: "From a quick look to everything") {
             TileGrid {
                 StatTile(label: "Profiles", value: "\(ProtectionProfile.all.count)", icon: "slider.horizontal.3")
-                StatTile(label: "Detectors", value: store.profileDetails.map { "\($0.detectors.count)" } ?? "—", detail: "available in the engine", icon: "sensor")
                 StatTile(label: "Selected", value: ProtectionProfile.find(store.selectedProfile)?.title ?? "—", icon: "checkmark.circle")
                 StatTile(label: "Last profile", value: store.reportProfile.flatMap { ProtectionProfile.find($0)?.title } ?? "—", icon: "clock")
-            }
-            if let details = store.profileDetails {
-                Card("Detector coverage") {
-                    ForEach(ProtectionProfile.all) { profile in
-                        if let config = details.profiles[profile.id] {
-                            BarRow(label: profile.title, value: Double(config.scanOption.names.count), total: Double(details.detectors.count),
-                                   valueText: "\(config.scanOption.names.count) detectors · depth \(config.maxEnumerationDepth < 0 ? "∞" : String(config.maxEnumerationDepth))")
-                        }
-                    }
-                }
-            } else {
-                ProtectionProfileStatus()
             }
             VStack(spacing: 8) {
                 ForEach(ProtectionProfile.all) { profile in
@@ -120,7 +96,6 @@ struct ProtectionProfilesScreen: View {
                 }
             }
         }
-        .task(id: store.folderPaths) { await store.loadProfiles() }
     }
 }
 
@@ -143,65 +118,13 @@ struct ProtectionProfileDetailScreen: View {
                 Card("About") {
                     Text(profile.detail).font(Type.text(12)).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true)
                 }
-                if let details = store.profileDetails, let config = details.profiles[profile.id] {
-                    let enabled = Set(config.scanOption.names)
-                    TileGrid {
-                        StatTile(label: "Mode", value: config.scanMode.title, detail: "engine mode \(config.scanMode.rawValue)", icon: profile.icon)
-                        StatTile(label: "Detectors", value: "\(enabled.count)", unit: "/ \(details.detectors.count)", icon: "sensor")
-                        StatTile(label: "Depth", value: config.maxEnumerationDepth < 0 ? "Unlimited" : "\(config.maxEnumerationDepth)", detail: "folder enumeration", icon: "arrow.down.to.line")
-                        StatTile(label: "Archives", value: config.isArchiveScanEnabled ? "On" : "Off",
-                                 detail: "nesting \(config.maxArchiveNestingDepth)", icon: "doc.zipper")
-                        StatTile(label: "Previous runs", value: "\(store.history.filter { $0.profile == profile.id }.count)", icon: "clock.arrow.circlepath")
-                    }
-                    Card("Detectors", trailing: "\(enabled.count) enabled") {
-                        ForEach(details.detectors, id: \.self) { name in
-                            HStack {
-                                Image(systemName: enabled.contains(name) ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(enabled.contains(name) ? Theme.success : Theme.faint)
-                                Text(name.prefix(1).uppercased() + name.dropFirst()).font(Type.text(12)).foregroundStyle(enabled.contains(name) ? Theme.ink : Theme.muted)
-                                Spacer()
-                            }
-                        }
-                    }
-                    Card("Limits") {
-                        KeyValueRow(key: "DMG inspection", value: config.isDMGScanEnabled ? "On" : "Off")
-                        KeyValueRow(key: "PKG inspection", value: config.isPKGScanEnabled ? "On" : "Off")
-                        KeyValueRow(key: "PUA detection", value: config.isPUAScanEnabled ? "On" : "Off")
-                        KeyValueRow(key: "Extended corpus rules", value: config.extendedRulesUsageEnabled ? "On" : "Off")
-                        KeyValueRow(key: "Package depth", value: config.maxPackageEnumerationDepth < 0 ? "Unlimited" : "\(config.maxPackageEnumerationDepth)")
-                        KeyValueRow(key: "Max archive file", value: Format.bytes(config.maxArchiveFileSize))
-                        KeyValueRow(key: "Max archive uncompressed", value: Format.bytes(config.maxArchiveTotalUncompressedSize))
-                        KeyValueRow(key: "Max extracted files", value: Format.count(config.maxArchiveExtractedFilesCount))
-                        KeyValueRow(key: "Max compression ratio", value: String(format: "%.0f×", config.maxArchiveCompressionRatio))
-                        KeyValueRow(key: "Max PKG size", value: Format.bytes(config.maxPKGFileSize))
-                        KeyValueRow(key: "Concurrency", value: "\(config.maxConcurrentOperationCount)")
-                        KeyValueRow(key: "Privileged prompt allowed", value: config.scanMode.canAskPrivilegedAgentAuthorizationOnScan ? "Yes (never requested)" : "No")
-                    }
-                } else {
-                    ProtectionProfileStatus()
-                }
                 ProtectionScanOptionsCard()
                 if profile.needsPaths || !store.folderPaths.isEmpty {
                     ProtectionFolderPickerCard(required: profile.needsPaths)
                 }
             }
-            .task(id: store.folderPaths) { await store.loadProfiles() }
-        } else {
+            } else {
             ScreenScaffold("Profile") { EmptyPanel(icon: "questionmark", title: "Unknown profile") }
-        }
-    }
-}
-
-private struct ProtectionProfileStatus: View {
-    @ObservedObject private var store = ProtectionStore.shared
-
-    var body: some View {
-        if let error = store.profileError {
-            ErrorPanel(message: error) { Task { await store.loadProfiles() } }
-        } else if store.profileDetails != nil {
-            EmptyPanel(icon: "slider.horizontal.3", title: "Profile configuration unavailable")
-        } else {
-            LoadingPanel(text: "Loading scan profiles…")
         }
     }
 }
@@ -210,22 +133,47 @@ struct ProtectionScanOptionsCard: View {
     @ObservedObject private var store = ProtectionStore.shared
 
     var body: some View {
-        Card("Signature sources") {
-            Toggle("Use Panther malware corpus (hash, path, TeamID, section rules)", isOn: $store.useCorpus)
-                .font(Type.text(12))
+        Card("What to check for") {
+            Toggle("Known malware", isOn: $store.useCorpus).font(Type.text(12))
             if store.useCorpus {
-                TextField("Corpus URL or local .sqlite path", text: $store.corpusSource)
-                    .textFieldStyle(.roundedBorder).font(Type.mono(11))
-                Toggle("Run corpus YARA rules", isOn: $store.corpusYara).font(Type.text(12))
+                Toggle("Look inside files too (slower)", isOn: $store.corpusYara).font(Type.text(12))
             }
-            Toggle("Run bundled YARA rules (\(store.ruleFiles.count) files, \(Format.count(store.totalRuleCount)) rules)", isOn: $store.bundledRules)
-                .font(Type.text(12))
-            Text(store.useCorpus
-                 ? "The corpus is downloaded once and cached for 24 hours."
-                 : "Without a corpus the scan is a heuristic persistence and security audit.")
-                .font(Type.text(11)).foregroundStyle(Theme.muted)
+            Toggle("Suspicious Mac software", isOn: $store.bundledRules).font(Type.text(12))
         }
-        .task { if store.rulesState == .idle { await store.loadRules() } }
+    }
+}
+
+/// The one thing to know about the virus database: how new it is.
+struct ProtectionDatabaseCard: View {
+    @ObservedObject private var store = ProtectionStore.shared
+
+    var body: some View {
+        let info = store.corpus?.info
+        Card {
+            HStack(spacing: 12) {
+                Image(systemName: "checkmark.shield").foregroundStyle(Theme.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Virus database").font(Type.text(13, weight: .semibold)).foregroundStyle(Theme.ink)
+                    Text(text(info)).font(Type.text(12)).foregroundStyle(Theme.muted)
+                }
+                Spacer()
+                if store.corpusState.isLoading { ProgressView().controlSize(.small) }
+                Button("Update Now") { Task { await store.loadCorpus(refresh: true) } }
+                    .buttonStyle(EditorialButtonStyle(kind: .secondary)).disabled(store.corpusState.isLoading)
+            }
+        }
+    }
+
+    /// "2026-12-10" as the reader writes dates; anything else as it came.
+    static func day(_ text: String) -> String {
+        guard let date = try? Date(text.prefix(10), strategy: .iso8601.year().month().day()) else { return text }
+        return date.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: .gmt))
+    }
+
+    private func text(_ info: CorpusInfo?) -> String {
+        if case .failed = store.corpusState { return "Could not update. Check your internet connection and try again." }
+        guard let info else { return store.corpusState.isLoading ? "Checking…" : "Not downloaded yet" }
+        return ["Version \(info.version ?? "unknown")", info.updateDate.map { "from \(Self.day($0))" }].compactMap { $0 }.joined(separator: " ")
     }
 }
 
@@ -283,42 +231,12 @@ struct ProtectionScanRunScreen: View {
                     let elapsed = context.date.timeIntervalSince(started)
                     TileGrid {
                         StatTile(label: "Elapsed", value: String(format: "%.1f", elapsed), unit: "s", detail: profile?.title, icon: "timer")
-                        LiveStatTile(
-                            label: "CPU", icon: "cpu", tint: Theme.accent,
-                            value: { Format.percent($0.s.cpu.total) }, history: { $0.monitor.cpuHistory }
-                        )
-                        LiveStatTile(
-                            label: "Disk read", icon: "internaldrive", tint: Theme.info,
-                            value: { Format.rate($0.s.disk.readPerSec) }, history: { $0.monitor.diskReadHistory }
-                        )
                         StatTile(label: "Typical duration", value: typical(profile?.id).map { Format.duration($0) } ?? "—",
                                  detail: "average of previous runs", icon: "clock")
                     }
                 }
-                Card("Live engine activity", trailing: "CPU % · disk read") {
-                    LiveChartView(
-                        spec: LiveChartSpec(
-                            series: [.init(label: "CPU %", color: { _ in Theme.accent }, values: { $0.monitor.cpuHistory })],
-                            maxValue: 1, format: { Format.percent($0) }
-                        ),
-                        height: 110
-                    )
-                    LiveChartView(
-                        spec: LiveChartSpec(
-                            series: [
-                                .init(label: "Read", color: { _ in Theme.info }, values: { $0.monitor.diskReadHistory }),
-                                .init(label: "Write", color: { _ in Theme.warning }, fill: false, values: { $0.monitor.diskWriteHistory }),
-                            ],
-                            format: { Format.rate($0) }
-                        ),
-                        height: 90
-                    )
-                }
-                let detectors = profile.flatMap { store.profileDetails?.profiles[$0.id]?.optionsDescription }
-                LoadingPanel(text: "Scanning persistence, disk locations and signatures…",
-                             detail: detectors.map { "Detectors: \($0)" })
-                    .task(id: store.folderPaths) { await store.loadProfiles() }
-            } else if case .failed(let message) = store.scanState {
+                LoadingPanel(text: "Looking for threats…")
+                        } else if case .failed(let message) = store.scanState {
                 ErrorPanel(message: message) { store.runScan(profileID: profile?.id ?? "smart") }
             } else if let report = store.report {
                 TileGrid {
@@ -326,18 +244,8 @@ struct ProtectionScanRunScreen: View {
                              tint: report.findings.contains { $0.severity >= .medium } ? Theme.danger : Theme.success, icon: "exclamationmark.shield")
                     StatTile(label: "Files scanned", value: Format.count(report.scannedFiles), icon: "doc.text.magnifyingglass")
                     StatTile(label: "Duration", value: store.lastDuration.map { Format.duration($0) } ?? "—", icon: "timer")
-                    StatTile(label: "Corpus", value: report.corpus?.version.map { "v\($0)" } ?? "Off", detail: report.corpus?.updateDate, icon: "server.rack")
-                    StatTile(label: "YARA matches", value: Format.count((report.yara?.matches ?? 0) + (report.corpusYara?.matches ?? 0)),
-                             detail: report.yara?.note ?? report.corpusYara?.note, icon: "list.bullet.rectangle")
                 }
                 Card("Severity") { ProtectionSeverityBar() }
-                Card("Configuration") {
-                    KeyValueRow(key: "Mode", value: "\(report.configuration.scanMode.title) (\(report.configuration.scanMode.rawValue))")
-                    KeyValueRow(key: "Detectors", value: report.configuration.optionsDescription)
-                    KeyValueRow(key: "Options mask", value: "0x" + String(report.configuration.scanOption.rawValue, radix: 16, uppercase: true), mono: true)
-                    if let path = report.yara?.rulesPath { KeyValueRow(key: "Bundled rules", value: Format.abbreviated(path), mono: true) }
-                    if let engine = report.yara?.enginePath ?? report.corpusYara?.enginePath { KeyValueRow(key: "YARA engine", value: engine, mono: true) }
-                }
                 NavRow(icon: "exclamationmark.triangle", title: "Review all findings", value: Format.count(report.findings.count), route: .protection(.findings))
                 if !report.findings.isEmpty {
                     Card("Top findings") {
@@ -562,8 +470,9 @@ struct ProtectionFindingSelectList: View {
             title: finding.title,
             subtitle: entry.displayPath,
             value: file?.label,
-            badge: finding.requiresRoot ? "ADMIN" : (checked && file == nil ? "NO FILE" : finding.kind),
+            badge: finding.requiresRoot ? "Admin" : (checked && file == nil ? "No file" : finding.kind),
             badgeTint: ProtectionUI.tint(finding.severity),
+            deletes: false,
             selectable: selectable,
             tracksHover: false,
             onOpen: { nav.push(.protection(.findingDetail(entry.id))) },
@@ -601,7 +510,7 @@ struct ProtectionFindingDetailScreen: View {
     var body: some View {
         if let finding = store.finding(findingID) {
             let handled = store.handledFindings.contains(findingID)
-            ScreenScaffold(finding.title, subtitle: finding.kind) {
+            ScreenScaffold(finding.title) {
                 HStack(spacing: 8) {
                     if info?.exists == true {
                         Button("Reveal") { EngineActions.reveal(finding.path) }.buttonStyle(EditorialButtonStyle(kind: .secondary))
@@ -616,33 +525,24 @@ struct ProtectionFindingDetailScreen: View {
                     StatTile(label: "Status", value: handled ? "Reviewed" : "Open", tint: handled ? Theme.success : Theme.warning, icon: "checkmark.circle")
                 }
                 Card("Details") {
-                    KeyValueRow(key: "Title", value: finding.title)
-                    KeyValueRow(key: "Detector", value: finding.kind)
-                    KeyValueRow(key: "Severity", value: finding.severity.label)
                     KeyValueRow(key: "Path", value: finding.path, mono: true)
                     KeyValueRow(key: "Type", value: info.map { $0.isDir ? "Folder" : "File" } ?? "—")
-                    KeyValueRow(key: "Requires admin", value: finding.requiresRoot ? "Yes" : "No")
                     if !finding.detail.isEmpty {
-                        Text(finding.detail).font(Type.mono(11)).foregroundStyle(Theme.ink).textSelection(.enabled)
+                        Text(finding.detail).font(Type.text(12)).foregroundStyle(Theme.ink).textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 if let error { ErrorPanel(message: error) }
                 Card("Actions") {
                     if finding.requiresRoot {
-                        Text("This item is in a system location. Remove it manually with admin rights:")
+                        Text("This item is in a system folder, so MacLean leaves it alone. Delete it in Finder with your password.")
                             .font(Type.text(12)).foregroundStyle(Theme.muted)
-                        HStack {
-                            Text("sudo mv \(ProtectionUI.shellQuote(finding.path)) ~/.Trash/").font(Type.mono(11)).textSelection(.enabled)
-                            Spacer()
-                            Button("Copy") { ProtectionUI.copy("sudo mv \(ProtectionUI.shellQuote(finding.path)) ~/.Trash/") }
-                        }
                     }
                     HStack(spacing: 10) {
                         ConfirmButton(
                             title: "Quarantine",
                             message: "Move \(URL(fileURLWithPath: finding.path).lastPathComponent) into MacLean's quarantine? It can be restored later.",
-                            kind: .destructive,
+                            kind: .primary,
                             disabled: working || info?.exists != true || finding.requiresRoot || handled
                         ) {
                             working = true
@@ -720,13 +620,13 @@ struct ProtectionHistoryScreen: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("\(ProtectionProfile.find(entry.profile)?.title ?? entry.profile) · \(Format.date(entry.date))")
                                     .font(Type.text(12, weight: .medium)).foregroundStyle(Theme.ink)
-                                Text("\(Format.count(entry.scannedFiles)) files · \(Format.duration(entry.duration))\(entry.corpusVersion.map { " · corpus v\($0)" } ?? "")")
+                                Text("\(Format.count(entry.scannedFiles)) files · \(Format.duration(entry.duration))")
                                     .font(Type.text(11)).foregroundStyle(Theme.muted)
                             }
                             Spacer()
-                            if entry.high > 0 { RiskBadge(text: "\(entry.high) HIGH", tint: Theme.danger) }
+                            if entry.high > 0 { RiskBadge(text: "\(entry.high) high", tint: Theme.danger) }
                             if entry.medium > 0 { RiskBadge(text: "\(entry.medium) MED", tint: Theme.warning) }
-                            Text("\(entry.total)").font(Type.mono(12, weight: .semibold)).monospacedDigit()
+                            Text("\(entry.total)").font(Type.number(12, weight: .semibold)).monospacedDigit()
                         }
                     }
                 }
@@ -752,12 +652,10 @@ struct ProtectionOverviewTiles: View {
                 StatTile(label: "Files scanned", value: Format.count(store.report?.scannedFiles ?? 0),
                          detail: store.lastDuration.map { "in \(Format.duration($0))" } ?? "last report", icon: "doc.text.magnifyingglass")
                 StatTile(label: "Realtime", value: monitor.status?.running == true ? "On" : "Off",
-                         detail: monitor.agentInstalled ? "\(monitor.status?.watchedPaths.count ?? 0) folders watched" : "agent not installed",
+                         detail: monitor.agentInstalled ? "\(monitor.status?.watchedPaths.count ?? 0) folders watched" : "not set up",
                          tint: monitor.status?.running == true ? Theme.success : Theme.warning, icon: "dot.radiowaves.left.and.right")
                 StatTile(label: "Quarantine", value: Format.count(store.quarantine.count),
-                         detail: Format.bytes(store.quarantineBytes), icon: "archivebox")
-                StatTile(label: "YARA rules", value: Format.count(store.totalRuleCount),
-                         detail: "\(store.ruleFiles.count) bundled files", icon: "list.bullet.rectangle")
+                         detail: Format.bytes(store.quarantineBytes), icon: "lock.doc")
             }
 
     }
@@ -786,29 +684,12 @@ struct ProtectionOverviewLinks: View {
 
             SectionHeader(title: "Defense")
             VStack(spacing: 8) {
-                NavRow(icon: "archivebox", title: "Quarantine", subtitle: "Restore or delete isolated files",
+                NavRow(icon: "lock.doc", title: "Quarantine", subtitle: "Restore or delete isolated files",
                        value: "\(store.quarantine.count) · \(Format.bytes(store.quarantineBytes))", route: .protection(.quarantine))
                 NavRow(icon: "dot.radiowaves.left.and.right", title: "Realtime monitor", subtitle: monitor.status?.running == true ? "Watching for changes" : "Not running",
                        value: monitor.status?.running == true ? "On" : "Off", route: .protection(.realtime))
-                NavRow(icon: "bell.badge", title: "Alerts", subtitle: "Files flagged by the realtime monitor",
+                NavRow(icon: "bell.badge", title: "Alerts", subtitle: "Files flagged while you work",
                        value: Format.count(store.alerts.count), route: .protection(.alerts))
-                NavRow(icon: "list.bullet.rectangle", title: "YARA rules", subtitle: "Bundled macOS signature base",
-                       value: "\(store.ruleFiles.count) files", route: .protection(.yaraRules))
-                NavRow(icon: "server.rack", title: "Malware corpus", subtitle: "Hash, path, TeamID and YARA rule database",
-                       value: store.corpus?.info?.version.map { "v\($0)" }, route: .protection(.corpus))
-            }
-
-            SectionHeader(title: "Deep scan")
-            VStack(spacing: 8) {
-                NavRow(icon: "scope", title: "Deep scan overview", subtitle: "Mail, Photos, document versions, protected stores",
-                       value: store.deepState.loadedAt == nil ? nil : Format.bytes(ProtectionDeepTotals.reclaimable(store)),
-                       route: .protection(.deepScan))
-                NavRow(icon: "envelope", title: "Mail Trash", value: store.mail.map { Format.bytes($0.totalBytes) }, route: .protection(.mailTrash))
-                NavRow(icon: "photo.on.rectangle", title: "Photos duplicates", value: store.photos.map { Format.bytes($0.wastedBytes) }, route: .protection(.photosDuplicates))
-                NavRow(icon: "doc.on.doc", title: "Document versions", value: store.documents.map { Format.bytes($0.selectedBytes) }, route: .protection(.documentVersions))
-                NavRow(icon: "person.crop.circle.badge.xmark", title: "Deleted users", value: store.stores.map { Format.bytes($0.deletedUsers.reduce(0) { $0 + $1.bytes }) }, route: .protection(.deletedUsers))
-                NavRow(icon: "internaldrive", title: "System caches & logs", value: store.stores.map { Format.bytes($0.systemCaches.reduce(0) { $0 + $1.bytes }) }, route: .protection(.systemCaches))
-                NavRow(icon: "cpu", title: "Universal binaries", value: store.stores.map { Format.bytes($0.universalSavings) }, route: .protection(.universalBinaries))
             }
         }
     }

@@ -68,6 +68,9 @@ cp "$BIN_DIR/MacLeanApp" "$APP/Contents/MacOS/MacLeanApp"
 if [[ -d "$BIN_DIR/maclean_MacLeanCore.bundle" ]]; then
   cp -R "$BIN_DIR/maclean_MacLeanCore.bundle" "$APP/Contents/Resources/"
 fi
+if [[ -d "$BIN_DIR/maclean_MacLeanApp.bundle" ]]; then
+  cp -R "$BIN_DIR/maclean_MacLeanApp.bundle" "$APP/Contents/Resources/"
+fi
 # The engine, so screens that ask it (Thermal, System Info) show real readings.
 ENGINE="$(cd "$(dirname "$0")/.." && pwd)/rust/target/release/maclean"
 if [[ -x "$ENGINE" ]]; then

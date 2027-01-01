@@ -16,9 +16,6 @@ enum ProtectionRoute: Hashable {
     case watchedPaths
     case alerts
     case alertDetail(String)
-    case yaraRules
-    case yaraRuleFile(String)
-    case corpus
     case deepScan
     case mailTrash
     case mailbox(String)
@@ -58,10 +55,7 @@ enum ProtectionModule {
         case .watchedPaths: ProtectionWatchedPathsScreen()
         case .alerts: ProtectionAlertsScreen()
         case .alertDetail(let id): ProtectionAlertDetailScreen(alertID: id)
-        case .yaraRules: ProtectionRulesScreen()
-        case .yaraRuleFile(let name): ProtectionRuleFileScreen(name: name)
-        case .corpus: ProtectionCorpusScreen()
-        case .deepScan: ProtectionDeepScanScreen()
+        case .deepScan: DeepCleanScreen()
         case .mailTrash: ProtectionMailTrashScreen()
         case .mailbox(let path): ProtectionMailboxScreen(path: path)
         case .photosDuplicates: ProtectionPhotosScreen()
@@ -94,10 +88,7 @@ enum ProtectionModule {
         case .watchedPaths: return "Watched Folders"
         case .alerts: return "Alerts"
         case .alertDetail: return "Alert"
-        case .yaraRules: return "YARA Rules"
-        case .yaraRuleFile(let name): return name
-        case .corpus: return "Malware Corpus"
-        case .deepScan: return "Deep Scan"
+        case .deepScan: return "Deep Clean"
         case .mailTrash: return "Mail Trash"
         case .mailbox: return "Mailbox"
         case .photosDuplicates: return "Photos Duplicates"

@@ -45,13 +45,13 @@ struct DeveloperToolScreen: View {
             StatTile(label: "Safe to remove", value: Format.bytes(tool.reclaimable), detail: "comes back when needed", tint: Theme.success, icon: "checkmark.seal")
             StatTile(label: "Selected", value: Format.bytes(chosen.reduce(0) { $0 + $1.item.bytes }), detail: "\(chosen.count) of \(removable.count)", tint: Theme.accent, icon: "checklist")
             if tool.running {
-                StatTile(label: "Status", value: "Running", detail: "items in use are left alone", tint: Theme.warning, icon: "bolt.horizontal")
+                StatTile(label: "Status", value: "Running", detail: "items in use are left alone", tint: Theme.look, icon: "play.circle")
             }
         }
         if tool.running {
             Card {
                 Label("\(tool.name) is running: quit it first to free the most space.", systemImage: "exclamationmark.triangle")
-                    .font(Type.text(12)).foregroundStyle(Theme.warning).fixedSize(horizontal: false, vertical: true)
+                    .font(Type.text(12)).foregroundStyle(Theme.look).fixedSize(horizontal: false, vertical: true)
             }
         }
         ForEach(tool.groups) { group in
@@ -118,7 +118,7 @@ struct DeveloperToolScreen: View {
                             subtitle: itemSubtitle(item),
                             value: Format.bytes(item.bytes),
                             badge: badge(item),
-                            badgeTint: item.note?.localizedCaseInsensitiveContains("running") == true ? Theme.warning : Theme.muted,
+                            badgeTint: item.note?.localizedCaseInsensitiveContains("running") == true ? Theme.look : Theme.muted,
                             selectable: group.removable,
                             onReveal: store.existing.contains(item.path) ? { EngineActions.reveal(item.path) } : nil
                         )
@@ -135,9 +135,9 @@ struct DeveloperToolScreen: View {
 
     private func badge(_ item: DevItem) -> String? {
         if item.note?.localizedCaseInsensitiveContains("running") == true || item.note?.localizedCaseInsensitiveContains("is open") == true {
-            return "IN USE"
+            return "In use"
         }
-        return item.isSafe ? nil : "REVIEW"
+        return item.isSafe ? nil : "Review"
     }
 }
 

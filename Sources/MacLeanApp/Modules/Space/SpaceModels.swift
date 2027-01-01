@@ -117,24 +117,24 @@ enum SpaceKind: String, CaseIterable, Sendable, Hashable, Identifiable {
 
     var icon: String {
         switch self {
-        case .video: return "film"
+        case .video: return "play.rectangle"
         case .audio: return "music.note"
         case .images: return "photo"
         case .documents: return "doc.text"
-        case .archives: return "archivebox"
-        case .code: return "chevron.left.forwardslash.chevron.right"
+        case .archives: return "doc.zipper"
+        case .code: return Glyph.developer.rawValue
         case .other: return "doc"
         }
     }
 
     var color: Color {
         switch self {
-        case .video: return Theme.accent
-        case .audio: return Theme.info
-        case .images: return Theme.success
-        case .documents: return Theme.warning
-        case .archives: return Theme.danger
-        case .code: return Color(nsColor: .systemPurple)
+        case .video: return Theme.ramp[0]
+        case .audio: return Theme.ramp[1]
+        case .images: return Theme.ramp[2]
+        case .documents: return Theme.ramp[3]
+        case .archives: return Theme.ramp[4]
+        case .code: return Theme.ramp[5]
         case .other: return Theme.faint
         }
     }
@@ -296,47 +296,6 @@ struct SpaceTypeReport: Sendable {
     var extensions: [String: SpaceKindStat] = [:]
     var totalBytes: Int64 { stats.values.reduce(0) { $0 + $1.bytes } }
     var totalCount: Int { stats.values.reduce(0) { $0 + $1.count } }
-}
-
-struct SpaceVolume: Sendable, Identifiable, Hashable {
-    var name: String
-    var path: String
-    var total: Int64
-    var available: Int64
-    var important: Int64
-    var format: String
-    var isRemovable: Bool
-    var isEjectable: Bool
-    var isInternal: Bool
-    var isRoot: Bool
-    var id: String { path }
-    var used: Int64 { max(0, total - available) }
-    var usedFraction: Double { total > 0 ? Double(used) / Double(total) : 0 }
-
-    static func list() -> [SpaceVolume] {
-        let keys: [URLResourceKey] = [
-            .volumeNameKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey,
-            .volumeAvailableCapacityForImportantUsageKey, .volumeIsRemovableKey,
-            .volumeIsEjectableKey, .volumeIsInternalKey, .volumeLocalizedFormatDescriptionKey,
-            .volumeIsRootFileSystemKey,
-        ]
-        let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []
-        return urls.compactMap { url in
-            guard let v = try? url.resourceValues(forKeys: Set(keys)) else { return nil }
-            return SpaceVolume(
-                name: v.volumeName ?? url.lastPathComponent,
-                path: url.path,
-                total: Int64(v.volumeTotalCapacity ?? 0),
-                available: Int64(v.volumeAvailableCapacity ?? 0),
-                important: v.volumeAvailableCapacityForImportantUsage ?? 0,
-                format: v.volumeLocalizedFormatDescription ?? "",
-                isRemovable: v.volumeIsRemovable ?? false,
-                isEjectable: v.volumeIsEjectable ?? false,
-                isInternal: v.volumeIsInternal ?? false,
-                isRoot: v.volumeIsRootFileSystem ?? false
-            )
-        }
-    }
 }
 
 struct SpaceFileDetail: Sendable {

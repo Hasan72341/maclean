@@ -136,9 +136,9 @@ final class LiveDrawingTests: XCTestCase {
         var s = MetricsSnapshot()
         s.cpu.user = 0.42
         s.battery = BatterySample(percent: 80, isCharging: true, onAC: true)
-        XCTAssertEqual(LiveContent.stripStats(s, level: 0).map(\.label), ["CPU", "MEM", "FREE"])
-        XCTAssertEqual(LiveContent.stripStats(s, level: 1).map(\.label), ["CPU", "MEM", "FREE", "↓", "↑"])
-        XCTAssertEqual(LiveContent.stripStats(s, level: 2).map(\.label), ["CPU", "MEM", "FREE", "↓", "↑", "BAT"])
+        XCTAssertEqual(LiveContent.stripStats(s, level: 0).map(\.label), ["CPU", "Memory", "Free"])
+        XCTAssertEqual(LiveContent.stripStats(s, level: 1).map(\.label), ["CPU", "Memory", "Free", "↓", "↑"])
+        XCTAssertEqual(LiveContent.stripStats(s, level: 2).map(\.label), ["CPU", "Memory", "Free", "↓", "↑", "Battery"])
         XCTAssertEqual(LiveContent.stripStats(s, level: 3), LiveContent.stripStats(s, level: 2))
         XCTAssertEqual(LiveContent.stripStats(s, level: 0)[0].value, "42%")
         XCTAssertFalse(LiveContent.stripStats(s, level: 1)[1].value.contains("/"), "memory in use only")
@@ -146,7 +146,7 @@ final class LiveDrawingTests: XCTestCase {
         XCTAssertTrue(LiveContent.stripStats(s, level: 2)[5].value.hasPrefix("80%"))
 
         s.battery = nil
-        XCTAssertEqual(LiveContent.stripStats(s, level: 3).map(\.label), ["CPU", "MEM", "FREE", "↓", "↑"], "a Mac without a battery")
+        XCTAssertEqual(LiveContent.stripStats(s, level: 3).map(\.label), ["CPU", "Memory", "Free", "↓", "↑"], "a Mac without a battery")
     }
 
     @MainActor
@@ -162,7 +162,7 @@ final class LiveDrawingTests: XCTestCase {
         XCTAssertTrue(full.contains("↓"))
 
         let least = strip(40).map(\.text)
-        XCTAssertEqual(least.filter { ["CPU", "MEM", "FREE"].contains($0) }.count, 3, "these three are always shown")
+        XCTAssertEqual(least.filter { ["CPU", "Memory", "Free"].contains($0) }.count, 3, "these three are always shown")
         XCTAssertFalse(least.contains("↓"))
         XCTAssertFalse(least.contains("LAST: Cleanup"))
         XCTAssertTrue(least.contains("12 GB"), "the short form of the total")
@@ -378,7 +378,7 @@ final class LiveDrawingTests: XCTestCase {
     @MainActor
     func testStatisticsOfAHistory() {
         let stats = LiveStatsLine.stats([2, 4, 9])
-        XCTAssertEqual(stats.map(\.label), ["NOW", "AVG", "MIN", "PEAK"])
+        XCTAssertEqual(stats.map(\.label), ["Now", "Average", "Lowest", "Peak"])
         XCTAssertEqual(stats.map(\.value), [9, 5, 2, 9])
         XCTAssertEqual(LiveStatsLine.stats([]).map(\.value), [0, 0, 0, 0])
     }
@@ -547,7 +547,6 @@ final class LiveDrawingTests: XCTestCase {
         XCTAssertEqual(arrange().0, [11, 12, 10, 13])
         XCTAssertEqual(arrange(sort: .memory).0, [12, 10, 11, 13])
         XCTAssertEqual(arrange(sort: .name).0, [12, 13, 10, 11])
-        XCTAssertEqual(arrange(sort: .pid).0, [10, 11, 12, 13])
 
         let (found, totals) = arrange(query: "SAFARI")
         XCTAssertEqual(found, [11, 10], "the search ignores case")
@@ -593,7 +592,7 @@ final class LiveDrawingTests: XCTestCase {
         XCTAssertTrue(outlined(plain), "an empty box to tick")
         XCTAssertEqual(texts(plain).map(\.text).filter { $0 == "Notes" }.count, 1)
         XCTAssertFalse(texts(plain).contains { $0.text == "ROOT" || $0.text == "PROTECTED" })
-        XCTAssertTrue(texts(plain).contains { $0.text.hasPrefix("pid 500 · me · ") })
+        XCTAssertTrue(texts(plain).contains { $0.text.hasPrefix("me · ") })
 
         let picked = paint(process(500, "Notes"), picked: true)
         XCTAssertFalse(outlined(picked))

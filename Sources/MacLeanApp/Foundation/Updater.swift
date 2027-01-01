@@ -402,7 +402,7 @@ struct UpdateSheet: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title).font(Type.display(22, weight: .semibold)).foregroundStyle(Theme.ink)
                     Text("You have \(Updater.currentVersion)\(updater.release?.size.map { " · download \(Format.bytes($0))" } ?? "")")
-                        .font(Type.mono(11)).foregroundStyle(Theme.muted)
+                        .font(Type.number(11)).foregroundStyle(Theme.muted)
                 }
                 Spacer()
             }
@@ -412,9 +412,10 @@ struct UpdateSheet: View {
                     Text(Self.cleanNotes(notes)).font(Type.text(12)).foregroundStyle(Theme.ink)
                         .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                 }
+                .softScroll(on: Theme.canvas)
                 .frame(maxHeight: 160)
                 .padding(10)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.canvas))
+                .background(Box().fill(Theme.canvas))
             }
 
             progress
@@ -460,7 +461,7 @@ struct UpdateSheet: View {
         case .downloading(let received, let total, let rate):
             UpdateProgressBar(received: received, total: total, rate: rate)
         case .verifying:
-            HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Verifying the download (SHA-256)…").font(Type.text(12)).foregroundStyle(Theme.muted) }
+            HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Checking the download…").font(Type.text(12)).foregroundStyle(Theme.muted) }
         case .installing:
             HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Installing — MacLean will reopen by itself in a moment.").font(Type.text(12)).foregroundStyle(Theme.muted) }
         case .failed(let message):
@@ -489,8 +490,8 @@ struct UpdateProgressBar: View {
         VStack(alignment: .leading, spacing: 5) {
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Theme.line.opacity(0.6))
-                    Capsule().fill(Theme.accent).frame(width: max(4, proxy.size.width * fraction))
+                    Box().fill(Theme.line.opacity(0.6))
+                    Box().fill(Theme.blue).frame(width: max(4, proxy.size.width * fraction))
                 }
             }
             .frame(height: compact ? 5 : 8)
@@ -503,7 +504,7 @@ struct UpdateProgressBar: View {
                     Text("\(Format.rate(rate)) · \(remaining < 1 ? "almost done" : "\(Int(remaining.rounded(.up)))s left")")
                 }
             }
-            .font(Type.mono(compact ? 9 : 11)).foregroundStyle(Theme.muted)
+            .font(Type.number(compact ? 9 : 11)).foregroundStyle(Theme.muted)
         }
     }
 }

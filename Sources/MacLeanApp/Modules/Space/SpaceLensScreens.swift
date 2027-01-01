@@ -24,11 +24,11 @@ struct SpaceLensHomeScreen: View {
             Place(title: "Macintosh HD", path: "/", icon: "internaldrive"),
             Place(title: "Home", path: home, icon: "house"),
             Place(title: "Desktop", path: home + "/Desktop", icon: "menubar.dock.rectangle"),
-            Place(title: "Documents", path: home + "/Documents", icon: "doc.on.doc"),
+            Place(title: "Documents", path: home + "/Documents", icon: "doc.text"),
             Place(title: "Downloads", path: home + "/Downloads", icon: "arrow.down.circle"),
-            Place(title: "Library", path: home + "/Library", icon: "building.columns"),
+            Place(title: "Library", path: home + "/Library", icon: "folder.badge.gearshape"),
             Place(title: "Applications", path: "/Applications", icon: "square.grid.2x2"),
-            Place(title: "Movies", path: home + "/Movies", icon: "film"),
+            Place(title: "Movies", path: home + "/Movies", icon: "play.rectangle"),
             Place(title: "Pictures", path: home + "/Pictures", icon: "photo.on.rectangle"),
             Place(title: "Music", path: home + "/Music", icon: "music.note.list"),
             Place(title: "iCloud Drive", path: home + "/Library/Mobile Documents/com~apple~CloudDocs", icon: "icloud"),
@@ -60,7 +60,7 @@ struct SpaceLensHomeScreen: View {
                                 KeyValueRow(key: "Found by last scan", value: Format.bytes(scanned.bytes))
                                 KeyValueRow(key: "Purgeable (counted as available)", value: Format.bytes(max(0, disk.physicalUsed - (disk.total - disk.available))))
                                 if scanned.bytes > disk.physicalUsed {
-                                    Text("More than the disk reports in use: files that share blocks are counted once each.")
+                                    Text("More than the disk shows in use, because some files share the same space.")
                                         .font(Type.text(11)).foregroundStyle(Theme.muted).fixedSize(horizontal: false, vertical: true)
                                 } else {
                                     KeyValueRow(key: "Outside scanned folders (snapshots, system)", value: Format.bytes(disk.physicalUsed - scanned.bytes))
@@ -88,15 +88,15 @@ struct SpaceLensHomeScreen: View {
                 Card("Saved maps", trailing: "open instantly · \(savedOnly.count)") {
                     ForEach(savedOnly, id: \.root) { header in
                         HStack(spacing: 10) {
-                            Image(systemName: "externaldrive.badge.checkmark").foregroundStyle(Theme.info)
+                            Image(icon: "externaldrive.badge.checkmark").foregroundStyle(Theme.info)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(SpacePaths.display(header.root)).font(Type.text(12, weight: .semibold)).foregroundStyle(Theme.ink)
-                                Text("\(Format.count(header.files)) files · \(Format.count(header.folders)) folders · scanned \(Format.relative(header.scanned))").font(Type.mono(10)).foregroundStyle(Theme.muted)
+                                Text("\(Format.count(header.files)) files · \(Format.count(header.folders)) folders · scanned \(Format.relative(header.scanned))").font(Type.number(10)).foregroundStyle(Theme.muted)
                             }
                             Spacer()
-                            Text(Format.bytes(header.bytes)).font(Type.mono(12, weight: .semibold)).foregroundStyle(Theme.ink)
+                            Text(Format.bytes(header.bytes)).font(Type.number(12, weight: .semibold)).foregroundStyle(Theme.ink)
                             Button("Open") { nav.push(.space(.lens(header.root))) }.buttonStyle(EditorialButtonStyle(kind: .inline))
-                            Button("Delete") { store.forget(header.root) }.buttonStyle(EditorialButtonStyle(kind: .inline))
+                            Button("Delete") { store.forget(header.root) }.buttonStyle(EditorialButtonStyle(kind: .inlineDanger))
                         }
                         .padding(.vertical, 3)
                     }
@@ -106,18 +106,18 @@ struct SpaceLensHomeScreen: View {
                 Card("Open maps", trailing: "\(store.recent.count)") {
                     ForEach(store.recent) { session in
                         HStack(spacing: 10) {
-                            Image(systemName: session.state.isLoading ? "hourglass" : "checkmark.circle").foregroundStyle(session.state.isLoading ? Theme.warning : Theme.success)
+                            Image(systemName: session.state.isLoading ? "hourglass" : "checkmark.circle").foregroundStyle(session.state.isLoading ? Theme.look : Theme.success)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(SpacePaths.display(session.root)).font(Type.text(12, weight: .semibold)).foregroundStyle(Theme.ink)
                                 Text(session.result.map { "\(Format.count($0.root.files)) files · \(Format.count($0.root.folders)) folders · \(String(format: "%.1f", $0.duration)) s" } ?? "scanning · \(Format.count(session.live.files)) files")
-                                    .font(Type.mono(10)).foregroundStyle(Theme.muted)
+                                    .font(Type.number(11)).foregroundStyle(Theme.muted)
                             }
                             Spacer()
-                            Text(Format.bytes(session.result?.root.bytes ?? session.live.bytes)).font(Type.mono(12, weight: .semibold)).foregroundStyle(Theme.ink)
+                            Text(Format.bytes(session.result?.root.bytes ?? session.live.bytes)).font(Type.number(12, weight: .semibold)).foregroundStyle(Theme.ink)
                             Button("Open") { nav.push(.space(.lens(session.root))) }.buttonStyle(EditorialButtonStyle(kind: .inline))
                             Button("Rescan") { store.scan(session.root, force: true) }.buttonStyle(EditorialButtonStyle(kind: .inline))
                                 .disabled(session.state.isLoading)
-                            Button("Forget") { store.forget(session.root) }.buttonStyle(EditorialButtonStyle(kind: .inline))
+                            Button("Forget") { store.forget(session.root) }.buttonStyle(EditorialButtonStyle(kind: .inlineDanger))
                         }
                         .padding(.vertical, 3)
                     }
@@ -156,15 +156,17 @@ private struct LensPlaceTile: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                Image(systemName: place.icon).font(.system(size: 20)).foregroundStyle(Theme.accent).frame(width: 30)
+                Image(icon: place.icon, size: 20).font(.system(size: 20)).foregroundStyle(Theme.accent).frame(width: 30)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(place.title).font(Type.text(13, weight: .semibold)).foregroundStyle(Theme.ink)
                     if running {
-                        Text("Scanning…").font(Type.text(11)).foregroundStyle(Theme.warning)
+                        Text("Scanning…").font(Type.text(11)).foregroundStyle(Theme.look)
                     } else if let item {
-                        Text("\(Format.bytes(item.bytes)) · \(Format.count(item.files)) files").font(Type.mono(10)).foregroundStyle(Theme.muted)
+                        Text("\(Format.bytes(item.bytes)) · \(Format.count(item.files)) files").font(Type.number(10)).foregroundStyle(Theme.muted)
                     } else if let saved {
-                        Text("\(Format.bytes(saved.bytes)) · saved \(Format.relative(saved.scanned))").font(Type.mono(10)).foregroundStyle(Theme.muted)
+                        Text("\(Format.bytes(saved.bytes)) · \(Format.relative(saved.scanned))").font(Type.number(10)).foregroundStyle(Theme.muted)
+                            .lineLimit(1).minimumScaleFactor(0.85)
+                            .accessibilityLabel("\(Format.bytes(saved.bytes)), scanned \(Format.relative(saved.scanned))")
                     } else {
                         Text("Not scanned").font(Type.text(11)).foregroundStyle(Theme.faint)
                     }
@@ -173,8 +175,8 @@ private struct LensPlaceTile: View {
                 Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.faint)
             }
             .padding(14)
-            .background(RoundedRectangle(cornerRadius: 10).fill(hovering ? Theme.line.opacity(0.45) : Theme.canvas))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line))
+            .background(Box().fill(hovering ? Theme.line.opacity(0.45) : Theme.canvas))
+            .overlay(Box().stroke(Theme.line))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -232,7 +234,7 @@ struct SpaceLensScreen: View {
         LensBreadcrumb(item: item) { LensStore.open($0, nav: nav) }
         if let session, let scanned = session.scanned {
             HStack(spacing: 8) {
-                Image(systemName: session.fromDisk ? "externaldrive.badge.checkmark" : "checkmark.circle").foregroundStyle(session.fromDisk ? Theme.info : Theme.success)
+                Image(icon: session.fromDisk ? "externaldrive.badge.checkmark" : "checkmark.circle").foregroundStyle(session.fromDisk ? Theme.info : Theme.success)
                 Text((session.fromDisk
                     ? (session.verified.map { "Saved map from \(Format.relative(scanned)) · checked \(Format.relative($0)) · no changes" }
                         ?? "Saved map from \(Format.relative(scanned)) — files may have changed since.")
@@ -254,7 +256,7 @@ struct SpaceLensScreen: View {
             if item.unreadable > 0 {
                 StatTile(label: "Unreadable", value: Format.count(item.unreadable), detail: "folders · needs Full Disk Access", tint: Theme.warning, icon: "lock")
             } else if let session {
-                StatTile(label: "Scan", value: String(format: "%.1f s", session.result?.duration ?? 0), detail: "\(Format.relative(session.finished)) · \(SpacePaths.display(session.root))", icon: "timer")
+                StatTile(label: "Scanned", value: Format.relative(session.finished), detail: SpacePaths.display(session.root), icon: "timer")
             }
         }
 
@@ -369,8 +371,8 @@ struct SpaceLensScreen: View {
                             .padding(8)
                     }
             }
-            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.canvas))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line))
+            .background(Box().fill(Theme.canvas))
+            .overlay(Box().stroke(Theme.line))
         }
         .onChange(of: search) { _ in anchorPath = nil }
         .onChange(of: sortByName) { _ in anchorPath = nil }
@@ -429,10 +431,10 @@ private struct LensBreadcrumb: View {
                         HStack(spacing: 4) {
                             Image(systemName: index == 0 ? "scope" : "folder").font(.system(size: 10))
                             Text(index == 0 && node.path == "/" ? "Macintosh HD" : node.name).font(Type.text(11, weight: index == lineage.count - 1 ? .semibold : .regular))
-                            Text(Format.bytes(node.bytes)).font(Type.mono(9)).foregroundStyle(Theme.faint)
+                            Text(Format.bytes(node.bytes)).font(Type.number(9)).foregroundStyle(Theme.faint)
                         }
                         .padding(.horizontal, 7).padding(.vertical, 3)
-                        .background(Capsule().fill(index == lineage.count - 1 ? Theme.accent.opacity(0.15) : Theme.line.opacity(0.35)))
+                        .background(Box().fill(index == lineage.count - 1 ? Theme.accent.opacity(0.15) : Theme.line.opacity(0.35)))
                         .foregroundStyle(index == lineage.count - 1 ? Theme.accent : Theme.ink)
                     }
                     .buttonStyle(.plain)
@@ -454,16 +456,16 @@ private struct LensHoverLine: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: LensColors.icon(item)).foregroundStyle(item.isDirectory ? Theme.info : LensColors.kind(item.kind)).frame(width: 18)
+            Image(icon: LensColors.icon(item)).foregroundStyle(item.isDirectory ? Theme.info : LensColors.kind(item.kind)).frame(width: 18)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name).font(Type.text(12, weight: .semibold)).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.middle)
                 Text(detail).font(Type.mono(10)).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
             }
             Spacer()
             if isHover, parent.bytes > 0 {
-                Text(Format.percent(Double(item.bytes) / Double(parent.bytes), digits: 1)).font(Type.mono(11)).foregroundStyle(Theme.accent)
+                Text(Format.percent(Double(item.bytes) / Double(parent.bytes), digits: 1)).font(Type.number(11)).foregroundStyle(Theme.accent)
             }
-            Text(Format.bytes(item.bytes)).font(Type.mono(13, weight: .semibold)).foregroundStyle(Theme.ink)
+            Text(Format.bytes(item.bytes)).font(Type.number(13, weight: .semibold)).foregroundStyle(Theme.ink)
             if isHover, selectable {
                 // The chart is a picture; asking for a click inside a small
                 // bubble is a precision test. Hovering is easy, so the item
@@ -473,8 +475,8 @@ private struct LensHoverLine: View {
                         .font(Type.text(11, weight: .medium))
                         .foregroundStyle(selected ? Theme.accent : Theme.ink)
                         .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(Capsule().fill(selected ? Theme.accent.opacity(0.14) : Theme.paper))
-                        .overlay(Capsule().stroke(selected ? Theme.accent.opacity(0.6) : Theme.line))
+                        .background(Box().fill(selected ? Theme.accent.opacity(0.14) : Theme.paper))
+                        .overlay(Box().stroke(selected ? Theme.accent.opacity(0.6) : Theme.line))
                 }
                 .buttonStyle(.plain)
                 .help(selected ? "Deselect this item" : "Select this item")
@@ -492,7 +494,7 @@ private struct LensHoverLine: View {
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.line.opacity(0.3)))
+        .background(Box().fill(Theme.line.opacity(0.3)))
     }
 
     private var detail: String {
@@ -540,21 +542,21 @@ struct LensRow: View {
             } label: {
                 HStack(spacing: 9) {
                     checkbox
-                    RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 4, height: 26)
-                    Image(systemName: LensColors.icon(item)).foregroundStyle(item.isDirectory ? Theme.info : LensColors.kind(item.kind)).frame(width: 16)
+                    Box().fill(color).frame(width: 4, height: 26)
+                    Image(icon: LensColors.icon(item)).foregroundStyle(item.isDirectory ? Theme.info : LensColors.kind(item.kind)).frame(width: 16)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(item.name).font(Type.text(12, weight: .medium)).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.middle)
                         GeometryReader { proxy in
                             ZStack(alignment: .leading) {
-                                Capsule().fill(Theme.line.opacity(0.5))
-                                Capsule().fill(color).frame(width: max(2, proxy.size.width * CGFloat(min(1, fraction))))
+                                Box().fill(Theme.line.opacity(0.5))
+                                Box().fill(color).frame(width: max(2, proxy.size.width * CGFloat(min(1, fraction))))
                             }
                         }
                         .frame(height: 3)
                     }
                     VStack(alignment: .trailing, spacing: 1) {
-                        Text(Format.bytes(item.bytes)).font(Type.mono(11, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
-                        Text(Format.percent(fraction, digits: 1)).font(Type.mono(9)).foregroundStyle(Theme.muted)
+                        Text(Format.bytes(item.bytes)).font(Type.number(11, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
+                        Text(Format.percent(fraction, digits: 1)).font(Type.number(9)).foregroundStyle(Theme.muted)
                     }
                     .frame(width: 72, alignment: .trailing)
                 }
@@ -578,7 +580,7 @@ struct LensRow: View {
         .background(rowBackground)
         .overlay(alignment: .leading) {
             if selected {
-                RoundedRectangle(cornerRadius: 1.5)
+                Box()
                     .fill(Theme.accent)
                     .frame(width: 2.5, height: 20)
                     .padding(.leading, 2)
@@ -606,9 +608,9 @@ struct LensRow: View {
 
     private var checkbox: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 5)
+            Box()
                 .fill(selected ? Theme.accent : Color.clear)
-            RoundedRectangle(cornerRadius: 5)
+            Box()
                 .strokeBorder(selected ? Theme.accent : (hovering && selectable ? Theme.muted : Theme.lineStrong), lineWidth: 1.4)
             if item.isAggregate {
                 Image(systemName: "minus").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.muted)
@@ -815,23 +817,13 @@ struct SpaceFileDetailScreen: View {
                     Card("Information") {
                         KeyValueRow(key: "Kind", value: d.typeDescription)
                         KeyValueRow(key: "Category", value: f.isDirectory ? "Folder" : f.kind.title)
-                        KeyValueRow(key: "Type identifier", value: d.uti, mono: true)
                         if let dimensions { KeyValueRow(key: "Dimensions", value: dimensions, mono: true) }
-                        KeyValueRow(key: "Bytes", value: Format.count(Int(clamping: f.bytes)), mono: true)
                         KeyValueRow(key: "Added to folder", value: Format.date(f.added))
                         KeyValueRow(key: "Location", value: Format.abbreviated((path as NSString).deletingLastPathComponent), mono: true)
-                        KeyValueRow(key: "Package", value: d.isPackage ? "Yes" : "No")
-                        KeyValueRow(key: "Hidden", value: d.isHidden ? "Yes" : "No")
-                    }
-                    Card("Permissions") {
-                        KeyValueRow(key: "Mode", value: d.permissions, mono: true)
-                        KeyValueRow(key: "Owner", value: d.owner, mono: true)
-                        KeyValueRow(key: "Group", value: d.group, mono: true)
-                        KeyValueRow(key: "Writable by you", value: d.isWritable ? "Yes" : "No")
                     }
                 }
                 if f.isDirectory {
-                    NavRow(icon: "circle.hexagongrid", title: "Open in Space Lens", subtitle: "Browse this folder's contents by size", value: Format.bytes(f.bytes), route: .space(.lens(path)))
+                    NavRow(icon: "chart.pie", title: "Open in Space Lens", subtitle: "Browse this folder's contents by size", value: Format.bytes(f.bytes), route: .space(.lens(path)))
                 }
                 Card("Actions") {
                     HStack(spacing: 10) {
@@ -845,7 +837,7 @@ struct SpaceFileDetailScreen: View {
                             .buttonStyle(EditorialButtonStyle(kind: .secondary))
                         Spacer()
                         if let reason = SpaceSafety.refusal(path) {
-                            RiskBadge(text: "Protected: \(reason)", tint: Theme.danger)
+                            RiskBadge(text: "Protected: \(reason)", tint: Theme.ink)
                         } else {
                             ConfirmButton(
                                 title: settings.removal.actionTitle,
@@ -885,7 +877,6 @@ struct SpaceFileDetailScreen: View {
         }
     }
 }
-
 
 // MARK: - Smaller items
 

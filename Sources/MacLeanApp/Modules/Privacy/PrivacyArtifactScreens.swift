@@ -76,7 +76,7 @@ struct PrivacyArtifactListScreen: View {
                     HStack {
                         PrivacySortPicker(sort: $sort)
                         Spacer()
-                        Text("\(visible.count) of \(all.count)").font(Type.mono(10)).foregroundStyle(Theme.faint)
+                        Text("\(visible.count) of \(all.count)").font(Type.number(10)).foregroundStyle(Theme.faint)
                     }
                     ForEach(visible, id: \.path) { artifact in
                         let badge = PrivacyGroupStyle.badge(artifact)
@@ -86,7 +86,7 @@ struct PrivacyArtifactListScreen: View {
                             subtitle: Format.abbreviated(artifact.path),
                             value: Format.bytes(artifact.bytes),
                             badge: badge.0,
-                            badgeTint: badge.1 ? Theme.warning : Theme.success,
+                            badgeTint: badge.1 ? Theme.look : Theme.success,
                             onOpen: { nav.push(.privacy(.artifact(artifact.path))) },
                             onReveal: { EngineActions.reveal(artifact.path) }
                         )
@@ -96,7 +96,7 @@ struct PrivacyArtifactListScreen: View {
                     selectedCount: chosen.count,
                     totalCount: all.count,
                     selectedBytes: chosen.reduce(0) { $0 + $1.bytes },
-                    actionTitle: "Clean Selected",
+                    actionTitle: settings.removal.actionTitle,
                     confirmMessage: "Selected traces are \(settings.removal.done). Quit the browsers that own them first.",
                     busy: store.busy,
                     onSelectAll: { store.selected.formUnion(visible.map(\.path)) },
@@ -127,7 +127,7 @@ struct PrivacyArtifactListScreen: View {
 
     private func breakdown(_ all: [Artifact]) -> some View {
         let groups = Dictionary(grouping: all, by: \.group).map { ($0.key, $0.value.reduce(Int64(0)) { $0 + $1.bytes }) }.sorted { $0.1 > $1.1 }
-        let palette: [Color] = [Theme.accent, Theme.info, Theme.warning, Theme.success, Theme.plum, Theme.danger, Theme.sand, Theme.muted]
+        let palette: [Color] = Theme.ramp
         return Card("Composition") {
             StackedBar(segments: groups.enumerated().map { index, entry in
                 StackedBar.Segment(label: entry.0, value: Double(entry.1), color: palette[index % palette.count], text: Format.bytes(entry.1))
@@ -186,12 +186,10 @@ struct PrivacyArtifactDetailScreen: View {
                 KeyValueRow(key: "Owner", value: owner ?? "macOS")
                 if let profile = PrivacyBrowsers.profile(of: artifact) { KeyValueRow(key: "Profile", value: profile) }
                 KeyValueRow(key: "Path", value: Format.abbreviated(artifact.path), mono: true)
-                KeyValueRow(key: "Allowed root", value: Format.abbreviated(artifact.allowedRoot), mono: true)
                 KeyValueRow(key: "Risk", value: artifact.risk.rawValue)
-                if let inode = artifact.inode { KeyValueRow(key: "Inode", value: "\(inode)", mono: true) }
                 HStack(spacing: 6) {
-                    RiskBadge(text: badge.0, tint: badge.1 ? Theme.warning : Theme.success)
-                    if let owner, store.running.contains(owner) { RiskBadge(text: "\(owner) running", tint: Theme.danger) }
+                    RiskBadge(text: badge.0, tint: badge.1 ? Theme.look : Theme.success)
+                    if let owner, store.running.contains(owner) { RiskBadge(text: "\(owner) running", tint: Theme.ink) }
                 }
             }
             Card("What removing it does") {
@@ -208,7 +206,7 @@ struct PrivacyArtifactDetailScreen: View {
             }
             PrivacyCleanOptions(browsers: owner.map { [$0] } ?? [])
             HStack(spacing: 10) {
-                ConfirmButton(title: "Clean This Item", message: "\(Format.abbreviated(artifact.path)) (\(Format.bytes(artifact.bytes))) will be \(settings.removal.done).", disabled: store.busy) {
+                ConfirmButton(title: SelectionDockView.label(settings.removal.actionTitle, bytes: artifact.bytes), message: "\(Format.abbreviated(artifact.path)) (\(Format.bytes(artifact.bytes))) will be \(settings.removal.done).", kind: .destructive, disabled: store.busy) {
                     Task { await store.clean([artifact], title: "Clean \(artifact.group)") }
                 }
                 Button("Open \(artifact.group)") { nav.push(.privacy(.group(artifact.group))) }.buttonStyle(EditorialButtonStyle(kind: .ghost))
@@ -266,17 +264,17 @@ struct PrivacyBrowsersScreen: View {
     private func content(names: [String], rows: [(String, [Artifact], Int64)], peak: Double) -> some View {
         RefreshLine(state: store.artifactState) { Task { await store.loadArtifacts() } }
         TileGrid(minWidth: 150) {
-            StatTile(label: "Detected", value: "\(names.count)", detail: "of \(PrivacyBrowsers.all.count) supported", icon: "globe")
-            StatTile(label: "Running", value: "\(store.running.count)", detail: store.running.sorted().joined(separator: ", "), tint: store.running.isEmpty ? Theme.success : Theme.warning, history: store.runningHistory.count > 1 ? store.runningHistory : nil, icon: "play.circle")
+            StatTile(label: "Detected", value: "\(names.count)", detail: "of \(PrivacyBrowsers.all.count) supported", icon: Glyph.browser.rawValue)
+            StatTile(label: "Running", value: "\(store.running.count)", detail: store.running.sorted().joined(separator: ", "), tint: store.running.isEmpty ? Theme.success : Theme.look, history: store.runningHistory.count > 1 ? store.runningHistory : nil, icon: "play.circle")
             StatTile(label: "Browser data", value: Format.bytes(rows.reduce(0) { $0 + $1.2 }), tint: Theme.accent, icon: "externaldrive")
             StatTile(label: "Profiles", value: "\(Set(store.artifacts.compactMap { a in PrivacyBrowsers.owner(of: a).map { "\($0)|\(PrivacyBrowsers.profile(of: a) ?? "")" } }).count)", icon: "person.2")
         }
         if names.isEmpty {
-            EmptyPanel(icon: "globe", title: store.artifactState.isLoading ? "Scanning…" : "No browser data found")
+            EmptyPanel(icon: Glyph.browser.rawValue, title: store.artifactState.isLoading ? "Scanning…" : "No browser data found")
         } else {
             Card("Data per browser") {
                 ForEach(rows, id: \.0) { row in
-                    BarRow(label: row.0, value: Double(row.2), total: peak, valueText: Format.bytes(row.2), tint: store.running.contains(row.0) ? Theme.warning : Theme.accent) {
+                    BarRow(label: row.0, value: Double(row.2), total: peak, valueText: Format.bytes(row.2), tint: store.running.contains(row.0) ? Theme.look : Theme.accent) {
                         nav.push(.privacy(.browser(row.0)))
                     }
                 }
@@ -284,11 +282,11 @@ struct PrivacyBrowsersScreen: View {
             ForEach(rows, id: \.0) { row in
                 let profiles = Set(row.1.compactMap(PrivacyBrowsers.profile)).count
                 NavRow(
-                    icon: PrivacyBrowsers.info(row.0)?.icon ?? "globe",
+                    icon: PrivacyBrowsers.info(row.0)?.icon ?? Glyph.browser.rawValue,
                     title: row.0,
                     subtitle: "\(row.1.count) items · \(max(profiles, 1)) profile\(profiles == 1 ? "" : "s") · " + (store.running.contains(row.0) ? "running" : "not running"),
                     value: Format.bytes(row.2),
-                    tint: store.running.contains(row.0) ? Theme.warning : Theme.accent,
+                    tint: store.running.contains(row.0) ? Theme.look : Theme.accent,
                     route: .privacy(.browser(row.0))
                 )
             }
@@ -319,7 +317,7 @@ struct PrivacyBrowserScreen: View {
                 StatTile(label: "Items", value: Format.count(items.count), icon: "number")
                 StatTile(label: "Size", value: Format.bytes(bytes), tint: Theme.accent, icon: "externaldrive")
                 StatTile(label: "Profiles", value: "\(max(1, profiles.count))", detail: profiles.prefix(3).joined(separator: ", "), icon: "person.2")
-                StatTile(label: "State", value: isRunning ? "Running" : "Closed", tint: isRunning ? Theme.warning : Theme.success, icon: isRunning ? "play.circle" : "stop.circle")
+                StatTile(label: "State", value: isRunning ? "Running" : "Closed", tint: isRunning ? Theme.look : Theme.success, icon: isRunning ? "play.circle" : "stop.circle")
             }
             Card("Categories") {
                 ForEach(PrivacyCategory.allCases, id: \.self) { category in
@@ -329,7 +327,7 @@ struct PrivacyBrowserScreen: View {
                         title: category.rawValue,
                         subtitle: sub.isEmpty ? "nothing found" : "\(sub.count) items · " + Set(sub.map(\.group)).sorted().joined(separator: ", "),
                         value: Format.bytes(sub.reduce(0) { $0 + $1.bytes }),
-                        tint: category == .autofill ? Theme.warning : Theme.accent,
+                        tint: category == .autofill ? Theme.look : Theme.accent,
                         route: .privacy(.browserCategory(name, category.rawValue))
                     )
                 }
@@ -346,7 +344,7 @@ struct PrivacyBrowserScreen: View {
             }
             PrivacyCleanOptions(browsers: [name])
             HStack(spacing: 10) {
-                ConfirmButton(title: "Clean \(name) Traces", message: "\(safe.count) items (\(Format.bytes(safe.reduce(0) { $0 + $1.bytes }))): history, cookies, sessions and website data. Passwords and autofill are kept.", disabled: safe.isEmpty || store.busy) {
+                ConfirmButton(title: "Clean \(name) Traces", message: "\(safe.count) items (\(Format.bytes(safe.reduce(0) { $0 + $1.bytes }))): history, cookies, sessions and website data. Passwords and autofill are kept.", kind: .destructive, disabled: safe.isEmpty || store.busy) {
                     Task { await store.clean(safe, title: "Clean \(name)") }
                 }
                 if store.busy { ProgressView().controlSize(.small) }

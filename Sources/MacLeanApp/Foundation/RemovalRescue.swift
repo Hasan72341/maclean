@@ -186,6 +186,7 @@ struct RemovalRescueSheet: View {
                         ForEach(rescue.items) { item in RescueRow(item: item) }
                     }
                 }
+                .softScroll()
                 .frame(minHeight: 120, maxHeight: 340)
             }
             if rescue.stage == .done, !rescue.manualPaths.isEmpty {
@@ -241,7 +242,7 @@ struct RemovalRescueSheet: View {
     private var manualBox: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Terminal").font(Type.mono(10, weight: .semibold)).foregroundStyle(Theme.muted)
+                Text("Terminal").font(Type.number(10, weight: .semibold)).foregroundStyle(Theme.muted)
                 Spacer()
                 Button("Copy all paths") { rescue.copy(rescue.items.map(\.path).joined(separator: "\n")) }
                     .buttonStyle(EditorialButtonStyle(kind: .inline))
@@ -250,12 +251,12 @@ struct RemovalRescueSheet: View {
             }
             ScrollView(.horizontal) {
                 Text(rescue.manualCommands)
-                    .font(Type.mono(11)).foregroundStyle(Theme.ink).textSelection(.enabled)
+                    .font(Type.number(11)).foregroundStyle(Theme.ink).textSelection(.enabled)
                     .padding(10)
             }
             .frame(maxHeight: 110)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.canvas))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.line))
+            .background(Box().fill(Theme.canvas))
+            .overlay(Box().stroke(Theme.line))
             Text("These commands delete permanently: check each path first.")
                 .font(Type.text(10)).foregroundStyle(Theme.danger)
         }
@@ -295,9 +296,9 @@ private struct RescueRow: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button { rescue.copy(item.path) } label: { Image(systemName: "doc.on.doc") }
-                    .buttonStyle(.plain).foregroundStyle(Theme.muted).help("Copy path")
+                    .buttonStyle(IconButtonStyle()).foregroundStyle(Theme.muted).help("Copy path")
                 Button { EngineActions.reveal(item.path) } label: { Image(systemName: "magnifyingglass") }
-                    .buttonStyle(.plain).foregroundStyle(Theme.muted).help("Show in Finder")
+                    .buttonStyle(IconButtonStyle()).foregroundStyle(Theme.muted).help("Show in Finder")
             }
             Text(status).font(Type.text(11)).foregroundStyle(Theme.muted).padding(.leading, 24)
                 .fixedSize(horizontal: false, vertical: true)
@@ -307,7 +308,7 @@ private struct RescueRow: View {
             }
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.canvas))
+        .background(Box().fill(Theme.canvas))
     }
 
     private var status: String {

@@ -27,9 +27,6 @@ enum SpaceRoute: Hashable {
     case mailAccount(String)
     case emptyFolders
     case archives
-    case trash
-    case volumes
-    case diskActivity
 }
 
 enum SpaceModule {
@@ -66,9 +63,6 @@ enum SpaceModule {
         case .mailAccount(let account): SpaceMailAccountScreen(account: account)
         case .emptyFolders: SpaceEmptyFoldersScreen()
         case .archives: SpaceArchivesScreen()
-        case .trash: SpaceTrashScreen()
-        case .volumes: SpaceVolumesScreen()
-        case .diskActivity: SpaceDiskActivityScreen()
         }
     }
 
@@ -99,9 +93,6 @@ enum SpaceModule {
         case .mailAccount(let account): return account.isEmpty ? "Mail" : account
         case .emptyFolders: return "Empty Folders"
         case .archives: return "Archives & Installers"
-        case .trash: return "Trash"
-        case .volumes: return "Volumes"
-        case .diskActivity: return "Disk Activity"
         }
     }
 }

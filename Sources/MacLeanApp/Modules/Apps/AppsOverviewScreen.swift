@@ -20,12 +20,12 @@ struct AppsOverviewScreen: View {
             let apps = store.apps
             let unused = store.unused(days: 90)
             TileGrid {
-                StatTile(label: "Installed", value: store.appsState.loadedAt == nil && apps.isEmpty ? "…" : Format.count(apps.count), unit: "apps", detail: "\(Format.count(apps.filter(\.inUserFolder).count)) in ~/Applications", icon: "square.stack.3d.up")
+                StatTile(label: "Installed", value: store.appsState.loadedAt == nil && apps.isEmpty ? "…" : Format.count(apps.count), unit: "apps", detail: "\(Format.count(apps.filter(\.inUserFolder).count)) in ~/Applications", icon: "square.grid.2x2")
                 StatTile(label: "Total size", value: Format.bytes(store.totalBytes), detail: apps.isEmpty ? nil : "avg \(Format.bytes(store.totalBytes / Int64(max(1, apps.count))))", tint: Theme.accent, icon: "internaldrive")
-                StatTile(label: "Unused 90 days", value: Format.count(unused.count), unit: "apps", detail: Format.bytes(unused.reduce(0) { $0 + $1.bytes }) + " reclaimable", tint: Theme.warning, icon: "moon.zzz")
-                StatTile(label: "Leftovers", value: store.orphansState.loadedAt == nil ? "…" : Format.bytes(store.orphanBytes), detail: "\(Format.count(store.visibleOrphans.count)) removed apps · \(Format.count(store.orphanItemCount)) items", tint: Theme.danger, icon: "trash")
+                StatTile(label: "Unused 90 days", value: Format.count(unused.count), unit: "apps", detail: Format.bytes(unused.reduce(0) { $0 + $1.bytes }) + " reclaimable", tint: Theme.look, icon: "calendar.badge.clock")
+                StatTile(label: "Leftovers", value: store.orphansState.loadedAt == nil ? "…" : Format.bytes(store.orphanBytes), detail: "\(Format.count(store.visibleOrphans.count)) removed apps · \(Format.count(store.orphanItemCount)) items", tint: Theme.ink, icon: "folder.badge.questionmark")
                 LiveStatTile(
-                    label: "Running apps", icon: "bolt.horizontal", tint: Theme.info,
+                    label: "Running apps", icon: "play.circle", tint: Theme.info,
                     value: { _ in Format.count(AppsStore.shared.totals.regular) },
                     detail: { _ in Format.memory(AppsStore.shared.totals.memory) + " memory" },
                     history: { _ in AppsStore.shared.runningMemoryHistory }
@@ -78,7 +78,7 @@ struct AppsOverviewScreen: View {
                            : Format.bytes(AppsSlim.candidates(protection, store)
                                .filter { $0.blocked == nil }.reduce(0) { $0 + $1.total }),
                        tint: Theme.success, route: .apps(.slimApps))
-                NavRow(icon: "arrow.down.circle", title: "App Updates", subtitle: "Newer versions",
+                NavRow(icon: "arrow.down.app", title: "App Updates", subtitle: "Newer versions",
                        value: updates.state.loadedAt == nil ? "Check" : Format.count(updates.updates.count), tint: Theme.success, route: .homebrew(.appUpdates))
                 NavRow(icon: "character.bubble", title: "Unused Translations", subtitle: "Unread languages",
                        value: protection.translations.map { Format.bytes($0.bytes + $0.adminBytes) } ?? "Scan", tint: Theme.accent, route: .protection(.translations))
@@ -93,26 +93,26 @@ struct AppsOverviewScreen: View {
             SectionHeader(title: "Browse")
             TileGrid(minWidth: 300) {
                 NavRow(icon: "list.bullet", title: "All Applications", subtitle: "Search and sort", value: Format.count(apps.count), route: .apps(.allApps))
-                NavRow(icon: "moon.zzz", title: "Unused Apps", subtitle: "Unopened for 30+ days", value: Format.count(unused.count), tint: Theme.warning, route: .apps(.unusedApps))
+                NavRow(icon: "moon.zzz", title: "Unused Apps", subtitle: "Unopened for 30+ days", value: Format.count(unused.count), tint: Theme.look, route: .apps(.unusedApps))
                 NavRow(icon: "externaldrive", title: "Large Apps", subtitle: "Bundles over 500 MB", value: Format.count(apps.filter { $0.bytes > 500_000_000 }.count), route: .apps(.largeApps))
                 NavRow(icon: "clock.arrow.circlepath", title: "Recently Installed", subtitle: "Newest additions first", value: Format.count(apps.filter { ($0.added ?? .distantPast) > Date().addingTimeInterval(-30 * 86_400) }.count), tint: Theme.info, route: .apps(.recentApps))
                 NavRow(icon: "building.2", title: "Vendors", subtitle: "Grouped by maker", value: Format.count(Set(apps.map(\.vendor)).count), route: .apps(.vendors))
                 NavRow(icon: "bag", title: "App Store Apps", subtitle: "From the App Store", value: Format.count(apps.filter(\.isAppStore).count), tint: Theme.success, route: .apps(.appStoreApps))
-                NavRow(icon: "shippingbox", title: "Other Sources", subtitle: "Outside the App Store", value: Format.count(apps.filter { !$0.isAppStore }.count), route: .apps(.otherApps))
+                NavRow(icon: "globe", title: "Other Sources", subtitle: "Outside the App Store", value: Format.count(apps.filter { !$0.isAppStore }.count), route: .apps(.otherApps))
                 NavRow(icon: "cpu", title: "Architectures", subtitle: "Built for which chips", value: store.archState.loadedAt == nil ? "Scan" : Format.count(store.archMap.values.filter { AppsScan.architectureClass($0) == "Intel" }.count) + " Intel", route: .apps(.architectures))
             }
 
             SectionHeader(title: "Clean & manage")
             TileGrid(minWidth: 300) {
-                NavRow(icon: "trash", title: "Leftovers", subtitle: "Of removed apps", value: store.orphansState.loadedAt == nil ? "Scan" : Format.bytes(store.orphanBytes), tint: Theme.danger, route: .apps(.orphans))
+                NavRow(icon: "folder.badge.questionmark", title: "Leftovers", subtitle: "Of removed apps", value: store.orphansState.loadedAt == nil ? "Scan" : Format.bytes(store.orphanBytes), tint: Theme.ink, route: .apps(.orphans))
                 NavRow(icon: "puzzlepiece.extension", title: "Extensions", subtitle: "Panes and plug-ins", value: store.extensionsState.loadedAt == nil ? "Scan" : Format.count(store.extensions.count), route: .apps(.extensions))
-                NavRow(icon: "power", title: "Launch Items", subtitle: "Agents and daemons", value: store.launchState.loadedAt == nil ? "Scan" : Format.count(store.launchItems.count), tint: Theme.warning, route: .apps(.loginItems))
+                NavRow(icon: "power", title: "Startup Items", subtitle: "What apps start in the background", value: store.launchState.loadedAt == nil ? "Scan" : Format.count(store.launchItems.count), tint: Theme.look, route: .apps(.loginItems))
                 NavRow(
-                    icon: "bolt.horizontal", title: "Running Apps", subtitle: "Memory and CPU, live",
+                    icon: "play.circle", title: "Running Apps", subtitle: "Memory and CPU, live",
                     liveValue: { _ in Format.count(AppsStore.shared.totals.regular) }, liveSample: "000",
                     tint: Theme.info, route: .apps(.runningApps)
                 )
-                NavRow(icon: "arrow.down.circle", title: "System Updates", subtitle: "macOS updates", value: store.updatesState.loadedAt == nil ? "Check" : Format.count(store.updates.filter { $0.contains("—") }.count), tint: Theme.success, route: .apps(.systemUpdates))
+                NavRow(icon: "laptopcomputer.and.arrow.down", title: "System Updates", subtitle: "macOS updates", value: store.updatesState.loadedAt == nil ? "Check" : Format.count(store.updates.filter { $0.contains("—") }.count), tint: Theme.success, route: .apps(.systemUpdates))
             }
 
 

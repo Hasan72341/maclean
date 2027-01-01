@@ -543,21 +543,6 @@ final class RuleLab: ObservableObject {
         do { try EngineRules.resetAll(); tests = [:]; changed("Rule book cleared: built-in rules restored, custom rules removed") } catch { failed(error) }
     }
 
-    func reload() {
-        guard !retrying else { return }
-        retrying = true
-        Task {
-            EngineRules.reload()
-            let catalog = await EngineRules.load()
-            retrying = false
-            if let failure = catalog.failure {
-                ToastCenter.shared.show(failure, error: true)
-            } else {
-                ToastCenter.shared.show("Reloaded \(bookURL.lastPathComponent) from disk")
-            }
-        }
-    }
-
     func exportRules() {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "maclean-rules.json"

@@ -37,9 +37,9 @@ struct SettingsHistoryScreen: View {
         } content: {
             TileGrid {
                 StatTile(label: "Entries", value: Format.count(list.count), detail: "of \(Format.count(log.entries.count)) total", icon: "list.bullet")
-                StatTile(label: "Freed", value: Format.bytes(list.reduce(0) { $0 + $1.bytes }), tint: Theme.success, icon: "arrow.down.circle")
+                StatTile(label: "Freed", value: Format.bytes(list.reduce(0) { $0 + $1.bytes }), tint: Theme.success, icon: "internaldrive")
                 StatTile(label: "Items", value: Format.count(list.reduce(0) { $0 + $1.items }), icon: "doc.on.doc")
-                StatTile(label: "Failures", value: Format.count(list.reduce(0) { $0 + $1.failures }), tint: Theme.danger, icon: "exclamationmark.triangle")
+                StatTile(label: "Failures", value: Format.count(list.reduce(0) { $0 + $1.failures }), tint: Theme.failures(list.reduce(0) { $0 + $1.failures }), icon: "exclamationmark.triangle")
                 StatTile(label: "Last run", value: Format.relative(log.entries.first?.date), icon: "clock")
             }
 
@@ -81,8 +81,8 @@ struct SettingsHistoryScreen: View {
 
     static func icon(_ module: String) -> String {
         switch module.lowercased() {
-        case let m where m.contains("clean"): return "archivebox"
-        case let m where m.contains("app"): return "square.stack.3d.up"
+        case let m where m.contains("clean"): return "trash"
+        case let m where m.contains("app"): return "square.grid.2x2"
         case let m where m.contains("privacy"): return "hand.raised"
         case let m where m.contains("perf"): return "speedometer"
         case let m where m.contains("space"): return "internaldrive"
@@ -105,9 +105,9 @@ struct SettingsHistoryEntryScreen: View {
             }
         } content: {
             if let entry {
-                let paths = entry.detail.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+                let paths = entry.detail.split(separator: "\n").map(String.init).filter { $0.hasPrefix("/") || $0.hasPrefix("~") }
                 TileGrid {
-                    StatTile(label: "Freed", value: Format.bytes(entry.bytes), tint: Theme.success, icon: "arrow.down.circle")
+                    StatTile(label: "Freed", value: Format.bytes(entry.bytes), tint: Theme.success, icon: "internaldrive")
                     StatTile(label: "Items", value: Format.count(entry.items), icon: "doc.on.doc")
                     StatTile(label: "Failures", value: Format.count(entry.failures), tint: entry.failures > 0 ? Theme.danger : Theme.ink, icon: "exclamationmark.triangle")
                     StatTile(label: "When", value: Format.relative(entry.date), detail: Format.date(entry.date), icon: "clock")
@@ -116,20 +116,16 @@ struct SettingsHistoryEntryScreen: View {
                     VStack(spacing: 0) {
                         KeyValueRow(key: "Module", value: entry.module)
                         KeyValueRow(key: "Action", value: entry.title)
-                        KeyValueRow(key: "Date", value: entry.date.formatted(date: .complete, time: .standard))
-                        KeyValueRow(key: "Bytes", value: "\(CountFormat.string(entry.bytes)) bytes", mono: true)
-                        KeyValueRow(key: "Average per item", value: entry.items > 0 ? Format.bytes(entry.bytes / Int64(entry.items)) : "—")
-                        KeyValueRow(key: "Success rate", value: entry.items + entry.failures > 0 ? Format.percent(Double(entry.items) / Double(entry.items + entry.failures), digits: 1) : "—")
-                        KeyValueRow(key: "Entry ID", value: entry.id.uuidString, mono: true)
+                        KeyValueRow(key: "Date", value: entry.date.formatted(date: .complete, time: .shortened))
                     }
                 }
                 if !paths.isEmpty {
-                    Card("Recorded detail", trailing: "\(paths.count) lines") {
+                    Card("What was cleaned", trailing: "\(paths.count)") {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(Array(paths.prefix(400).enumerated()), id: \.offset) { item in
                                 let expanded = (item.element as NSString).expandingTildeInPath
                                 HStack {
-                                    Text(item.element).font(Type.mono(11)).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                                    Text(item.element).font(Type.number(11)).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                                     Spacer()
                                     if FileManager.default.fileExists(atPath: expanded) {
                                         Button("Reveal") { EngineActions.reveal(expanded) }.buttonStyle(EditorialButtonStyle(kind: .inline))
@@ -177,7 +173,7 @@ struct SettingsDailyBars: View {
                 }
                 Spacer()
             }
-            .font(Type.mono(11)).foregroundStyle(Theme.muted)
+            .font(Type.number(11)).foregroundStyle(Theme.muted)
             GeometryReader { geo in
                 Canvas { context, size in
                     let count = max(1, days.count)
@@ -194,7 +190,7 @@ struct SettingsDailyBars: View {
                         let h = day.1 > 0 ? max(2, size.height * CGFloat(Double(day.1) / Double(peak))) : 1
                         let rect = CGRect(x: CGFloat(index) * slot + (slot - barWidth) / 2, y: size.height - h, width: barWidth, height: h)
                         let color = index == hover ? Theme.ink : (day.1 > 0 ? tint : Theme.line)
-                        context.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(color))
+                        context.fill(Path(roundedRect: rect, cornerRadius: Box.radius(rect.size, most: 5)), with: .color(color))
                     }
                 }
                 .contentShape(Rectangle())
@@ -235,7 +231,7 @@ struct SettingsStatisticsScreen: View {
             EditorialPicker(label: "Range", selection: $range, options: [7, 30, 90]) { "\($0) days" }
         } content: {
             TileGrid {
-                StatTile(label: "Total freed", value: Format.bytes(total), tint: Theme.success, icon: "arrow.down.circle")
+                StatTile(label: "Total freed", value: Format.bytes(total), tint: Theme.success, icon: "internaldrive")
                 StatTile(label: "Last \(range) days", value: Format.bytes(windowBytes), detail: "avg \(Format.bytes(windowBytes / Int64(range)))/day", history: days.map { Double($0.1) }, icon: "calendar")
                 StatTile(label: "Items cleaned", value: Format.count(items), icon: "doc.on.doc")
                 StatTile(label: "Failures", value: Format.count(failures), detail: items + failures > 0 ? Format.percent(Double(failures) / Double(items + failures), digits: 1) + " failure rate" : nil, tint: failures > 0 ? Theme.danger : Theme.ink, icon: "exclamationmark.triangle")
@@ -275,7 +271,7 @@ struct SettingsStatisticsScreen: View {
         }
     }
 
-    static let palette: [Color] = [Theme.accent, Theme.info, Theme.success, Theme.warning, Theme.plum, Theme.danger, Theme.sand, Theme.muted]
+    static let palette: [Color] = Theme.ramp
 }
 
 struct SettingsStatisticsModuleScreen: View {
@@ -288,10 +284,10 @@ struct SettingsStatisticsModuleScreen: View {
         let total = entries.reduce(Int64(0)) { $0 + $1.bytes }
         ScreenScaffold(module, subtitle: "Statistics for this module") {
             TileGrid {
-                StatTile(label: "Freed", value: Format.bytes(total), tint: Theme.success, icon: "arrow.down.circle")
+                StatTile(label: "Freed", value: Format.bytes(total), tint: Theme.success, icon: "internaldrive")
                 StatTile(label: "Runs", value: Format.count(entries.count), icon: "play.circle")
                 StatTile(label: "Items", value: Format.count(entries.reduce(0) { $0 + $1.items }), icon: "doc.on.doc")
-                StatTile(label: "Failures", value: Format.count(entries.reduce(0) { $0 + $1.failures }), tint: Theme.danger, icon: "exclamationmark.triangle")
+                StatTile(label: "Failures", value: Format.count(entries.reduce(0) { $0 + $1.failures }), tint: Theme.failures(entries.reduce(0) { $0 + $1.failures }), icon: "exclamationmark.triangle")
                 StatTile(label: "Largest run", value: Format.bytes(entries.map(\.bytes).max() ?? 0), icon: "arrow.up.circle")
             }
             if entries.isEmpty {
@@ -330,13 +326,13 @@ struct SettingsAppDataScreen: View {
         let entries = store.appDataEntries
         let total = entries.reduce(Int64(0)) { $0 + $1.bytes }
         let selectedBytes = entries.filter { selected.contains($0.path) }.reduce(Int64(0)) { $0 + $1.bytes }
-        ScreenScaffold("App Data", subtitle: Format.abbreviated(SettingsStore.appSupport.path)) {
+        ScreenScaffold("App Data", subtitle: "What MacLean keeps on this Mac") {
             RefreshLine(state: store.appDataState) { Task { await store.loadAppData() } }
         } content: {
             TileGrid {
                 StatTile(label: "Total size", value: Format.bytes(total), icon: "folder")
                 StatTile(label: "Entries", value: Format.count(entries.count), detail: "\(Format.count(entries.reduce(0) { $0 + $1.files })) files", icon: "doc.on.doc")
-                StatTile(label: "History", value: Format.count(log.entries.count), detail: "activity.json", icon: "clock.arrow.circlepath")
+                StatTile(label: "History", value: Format.count(log.entries.count), icon: "clock.arrow.circlepath")
                 StatTile(label: "Largest", value: entries.first.map { Format.bytes($0.bytes) } ?? "—", detail: entries.first?.name, icon: "arrow.up.circle")
             }
 
@@ -382,7 +378,7 @@ struct SettingsAppDataScreen: View {
                 }
                 SelectionBar(selectedCount: selected.count, totalCount: entries.count, selectedBytes: selectedBytes,
                              actionTitle: store.removal.actionTitle,
-                             confirmMessage: "Selected data files are \(store.removal.done). Removing activity.json clears history.",
+                             confirmMessage: "Selected data files are \(store.removal.done). This can clear your history.",
                              busy: store.removalBusy,
                              onSelectAll: { selected = Set(entries.map(\.path)) },
                              onSelectNone: { selected = [] }) {
@@ -412,13 +408,13 @@ struct SettingsCachesScreen: View {
         let lensBytes = entries.filter { $0.name == "Space Lens maps" }.reduce(Int64(0)) { $0 + $1.bytes }
         let threatBytes = entries.filter { $0.name == "Threat corpus" || $0.name == "YARA rules" }.reduce(Int64(0)) { $0 + $1.bytes }
         let files = entries.reduce(0) { $0 + $1.files }
-        ScreenScaffold("Caches", subtitle: Format.abbreviated(SettingsStore.primaryCacheRoot.path)) {
+        ScreenScaffold("Caches", subtitle: "Temporary files MacLean made") {
             RefreshLine(state: store.cacheState) { Task { await store.loadCaches() } }
         } content: {
             TileGrid {
                 StatTile(label: "Total", value: Format.bytes(total), icon: "internaldrive")
-                StatTile(label: "Space Lens", value: Format.bytes(lensBytes), detail: "saved maps", icon: "circle.hexagongrid")
-                StatTile(label: "Threat data", value: Format.bytes(threatBytes), detail: "corpus and signatures", icon: "shield.checkered")
+                StatTile(label: "Space Lens", value: Format.bytes(lensBytes), detail: "saved maps", icon: "chart.pie")
+                StatTile(label: "Threat data", value: Format.bytes(threatBytes), detail: "virus database", icon: "checkmark.shield")
                 StatTile(label: "Files", value: Format.count(files), detail: "\(entries.count) caches", icon: "doc.on.doc")
             }
 
@@ -445,7 +441,7 @@ struct SettingsCachesScreen: View {
                 Card("Breakdown") {
                     VStack(spacing: 6) {
                         ForEach(entries) { entry in
-                            BarRow(label: entry.name, value: Double(entry.bytes), total: Double(max(1, total)), valueText: Format.bytes(entry.bytes))
+                            BarRow(label: Self.name(entry.name), value: Double(entry.bytes), total: Double(max(1, total)), valueText: Format.bytes(entry.bytes))
                         }
                     }
                 }
@@ -454,28 +450,28 @@ struct SettingsCachesScreen: View {
             if store.cacheState.isLoading && entries.isEmpty {
                 LoadingPanel(text: "Measuring caches…")
             } else if entries.isEmpty {
-                EmptyPanel(icon: "internaldrive", title: "No caches", message: "MacLean has not written a cache yet. They appear as you scan.")
+                EmptyPanel(icon: "tray.full", title: "No caches", message: "MacLean has not written a cache yet. They appear as you scan.")
             } else {
                 Card("Contents") {
                     VStack(spacing: 6) {
                         ForEach(entries) { entry in
                             HStack(spacing: 10) {
-                                Image(systemName: Self.icon(entry.name)).foregroundStyle(Theme.accent).frame(width: 16)
+                                Image(icon: Self.icon(entry.name)).foregroundStyle(Theme.accent).frame(width: 16)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(entry.name).font(Type.text(12, weight: .medium)).foregroundStyle(Theme.ink)
+                                    Text(Self.name(entry.name)).font(Type.text(12, weight: .medium)).foregroundStyle(Theme.ink)
                                     Text("\(Format.count(entry.files)) files · modified \(Format.relative(entry.modified))")
-                                        .font(Type.mono(10)).foregroundStyle(Theme.muted)
+                                        .font(Type.number(10)).foregroundStyle(Theme.muted)
                                 }
                                 Spacer()
-                                Text(Format.bytes(entry.bytes)).font(Type.mono(11, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
+                                Text(Format.bytes(entry.bytes)).font(Type.number(11, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
                                 Button("Reveal") { EngineActions.reveal(entry.path) }.buttonStyle(EditorialButtonStyle(kind: .inline))
                                 Button("Clear") { Task { await store.clearCaches([entry.path]) } }
-                                    .buttonStyle(EditorialButtonStyle(kind: .inline))
+                                    .buttonStyle(EditorialButtonStyle(kind: .inlineDanger))
                                     .disabled(store.removalBusy || (scanning && entry.name.hasPrefix("Space Lens")))
                             }
                             .padding(.horizontal, 12).padding(.vertical, 8)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.canvas))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.line))
+                            .background(Box().fill(Theme.canvas))
+                            .overlay(Box().stroke(Theme.line))
                         }
                     }
                 }
@@ -487,13 +483,21 @@ struct SettingsCachesScreen: View {
         .onAppear { store.loadCachesIfNeeded() }
     }
 
+    private static func name(_ name: String) -> String {
+        switch name {
+        case "Threat corpus": return "Virus database"
+        case "YARA rules": return "Malware checks"
+        default: return name
+        }
+    }
+
     private static func icon(_ name: String) -> String {
         switch name {
-        case "Space Lens maps": return "circle.hexagongrid"
+        case "Space Lens maps": return "chart.pie"
         case "Space Lens working files": return "arrow.triangle.2.circlepath"
-        case "Threat corpus": return "shield.checkered"
+        case "Threat corpus": return "checkmark.shield"
         case "YARA rules": return "doc.text"
-        default: return "internaldrive"
+        default: return "tray.full"
         }
     }
 }

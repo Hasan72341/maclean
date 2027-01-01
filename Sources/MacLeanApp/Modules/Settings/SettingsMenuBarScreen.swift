@@ -61,8 +61,8 @@ struct SettingsMenuBarScreen: View {
                         HStack(spacing: 4) { MenuBarLabel() }
                             .font(.system(size: 13))
                             .padding(.horizontal, 10).padding(.vertical, 4)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.canvas))
-                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Theme.line))
+                            .background(Box().fill(Theme.canvas))
+                            .overlay(Box().stroke(Theme.line))
                             .help("Preview")
                     }
                 }
@@ -72,7 +72,7 @@ struct SettingsMenuBarScreen: View {
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(MenuBarSettings.PanelSection.allCases) { section in
                         HStack(spacing: 10) {
-                            Image(systemName: section.icon).frame(width: 18).foregroundStyle(Theme.accent)
+                            Image(icon: section.icon).frame(width: 18).foregroundStyle(Theme.accent)
                             Text(section.rawValue).font(Type.text(13, weight: .medium)).foregroundStyle(Theme.ink)
                             Spacer()
                             Toggle("", isOn: Binding(

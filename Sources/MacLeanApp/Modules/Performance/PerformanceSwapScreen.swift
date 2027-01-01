@@ -13,7 +13,7 @@ struct PerformanceSwapScreen: View {
             TileGrid {
                 LiveStatTile(
                     label: "Swap used", icon: "arrow.left.arrow.right",
-                    liveTint: { $0.s.memory.swapUsed > 0 ? Theme.warning : Theme.ink },
+                    liveTint: { $0.s.memory.swapUsed > 0 ? Theme.look : Theme.ink },
                     value: { Format.memory($0.s.memory.swapUsed) }, detail: { "of \(Format.memory($0.s.memory.swapTotal))" },
                     history: { $0.monitor.swapHistory }
                 )
@@ -39,7 +39,7 @@ struct PerformanceSwapScreen: View {
             Card("Swap · live") {
                 LiveChartView(
                     spec: LiveChartSpec(
-                        series: [.init(label: "Swap used", color: { _ in Theme.warning }, values: { $0.monitor.swapHistory })],
+                        series: [.init(label: "Swap used", color: { _ in Theme.look }, values: { $0.monitor.swapHistory })],
                         liveMax: { max(Double($0.s.memory.swapTotal), ($0.monitor.swapHistory.max() ?? 0) * 1.1, 1) },
                         format: { MonitorFmt.memory($0) }
                     ),
@@ -71,10 +71,10 @@ struct PerformanceSwapScreen: View {
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(holder.name).font(Type.text(13, weight: .medium)).foregroundStyle(Theme.ink).lineLimit(1)
-                Text(detail(holder)).font(Type.mono(10)).foregroundStyle(Theme.muted).lineLimit(1)
+                Text(detail(holder)).font(Type.number(10)).foregroundStyle(Theme.muted).lineLimit(1)
             }
             Spacer()
-            Text(Format.memory(holder.outOfRamBytes)).font(Type.mono(12)).foregroundStyle(Theme.warning)
+            Text(Format.memory(holder.outOfRamBytes)).font(Type.number(12)).foregroundStyle(Theme.look)
                 .frame(minWidth: 80, alignment: .trailing)
             Group {
                 if let reason = holder.protected {
@@ -103,7 +103,6 @@ struct PerformanceSwapScreen: View {
 
     private func detail(_ holder: SwapReport.Holder) -> String {
         var parts: [String] = []
-        if let pid = holder.pid { parts.append("pid \(pid)") }
         if holder.processes > 1 { parts.append("\(holder.processes) processes") }
         parts.append("\(Format.memory(holder.memoryBytes)) in all")
         return parts.joined(separator: " · ")

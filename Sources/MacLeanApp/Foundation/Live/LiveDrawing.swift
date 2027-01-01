@@ -31,7 +31,7 @@ typealias LiveValue<T> = @MainActor (LiveSource) -> T
 
 /// A font both SwiftUI (to size the slot) and Core Text (to draw into it) can build.
 struct LiveFont: Hashable, Sendable {
-    enum Design: Sendable { case standard, rounded, mono }
+    enum Design: Sendable { case standard, mono }
     enum Weight: Sendable { case regular, medium, semibold, bold }
 
     var size: CGFloat
@@ -42,17 +42,22 @@ struct LiveFont: Hashable, Sendable {
 
     /// Mirrors `Type.text`.
     static func text(_ size: CGFloat = 14, weight: Weight = .regular, tabular: Bool = false) -> LiveFont {
-        LiveFont(size: size * Type.scale, weight: weight, tabular: tabular)
+        LiveFont(size: max(Type.smallest, size) * Type.scale, weight: weight, tabular: tabular)
+    }
+
+    /// Mirrors `Type.number`: readings that change while they are looked at.
+    static func number(_ size: CGFloat = 11, weight: Weight = .regular) -> LiveFont {
+        text(size, weight: weight, tabular: true)
     }
 
     /// Mirrors `Type.mono`.
     static func mono(_ size: CGFloat = 11, weight: Weight = .regular) -> LiveFont {
-        LiveFont(size: size * Type.scale, weight: weight, design: .mono)
+        LiveFont(size: max(10.5, size) * Type.scale, weight: weight, design: .mono)
     }
 
-    /// The big rounded numerals of tiles and gauges (not scaled, like the originals).
+    /// The big numerals of tiles and gauges (not scaled, like the originals).
     static func numeral(_ size: CGFloat) -> LiveFont {
-        LiveFont(size: size, weight: .semibold, design: .rounded, tabular: true)
+        LiveFont(size: size, weight: .bold, tabular: true)
     }
 
     func scaled(by factor: CGFloat) -> LiveFont {
@@ -68,12 +73,10 @@ struct LiveFont: Hashable, Sendable {
         case .semibold: .semibold
         case .bold: .bold
         }
-        let design: Font.Design = switch self.design {
-        case .standard: .default
-        case .rounded: .rounded
-        case .mono: .monospaced
+        let font: Font = switch design {
+        case .standard: Typeface.font(size, weight)
+        case .mono: .system(size: size, weight: weight, design: .monospaced)
         }
-        let font = Font.system(size: size, weight: weight, design: design)
         return tabular ? font.monospacedDigit() : font
     }
 
@@ -88,11 +91,8 @@ struct LiveFont: Hashable, Sendable {
         switch design {
         case .mono:
             font = .monospacedSystemFont(ofSize: size, weight: weight)
-        case .rounded:
-            let base = NSFont.systemFont(ofSize: size, weight: weight)
-            font = base.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: size) } ?? base
         case .standard:
-            font = .systemFont(ofSize: size, weight: weight)
+            font = Typeface.nsFont(size, weight)
         }
         if tabular {
             let descriptor = font.fontDescriptor.addingAttributes([
@@ -338,7 +338,7 @@ struct LivePainter {
 
 /// The readings along the foot of the window.
 struct LiveStripSpec {
-    /// "LAST: …", shown only when there is room for everything.
+    /// "Last: …", shown only when there is room for everything.
     var last: String?
     var freedLong: String
     var freedShort: String
@@ -383,18 +383,18 @@ enum LiveContent {
             let peak = spec.peak(all, from: source)
             for (series, values) in zip(spec.series, all) {
                 canvas.plot(
-                    values, in: rect, slots: spec.capacity, peak: peak, color: series.color(source),
-                    lineWidth: 1.6, fillTop: series.fill ? 0.35 : 0, fillBottom: series.fill ? 0.02 : 0, cornerRadius: 6
+                    values, in: rect, slots: spec.capacity, peak: peak, color: Theme.lead(series.color(source)),
+                    lineWidth: 1.6, fillTop: series.fill ? 0.35 : 0, fillBottom: series.fill ? 0.02 : 0, cornerRadius: 0
                 )
             }
 
         case .legend(let spec):
             let all = spec.series.map { $0.values(source) }
             let nameFont = LiveFont.text(11)
-            let valueFont = LiveFont.mono(11, weight: .semibold)
+            let valueFont = LiveFont.number(11, weight: .semibold)
             var x = rect.minX
             for (series, values) in zip(spec.series, all) {
-                canvas.fill(CGRect(x: x, y: rect.midY - 3.5, width: 7, height: 7), radius: 3.5, color: series.color(source))
+                canvas.fill(CGRect(x: x, y: rect.midY - 3.5, width: 7, height: 7), radius: 3.5, color: Theme.lead(series.color(source)))
                 x += 12
                 let name = canvas.width(of: series.label, font: nameFont)
                 canvas.text(series.label, font: nameFont, color: Theme.muted, in: CGRect(x: x, y: rect.minY, width: name + 1, height: rect.height))
@@ -406,8 +406,9 @@ enum LiveContent {
             }
             let scale = "max \(spec.format(spec.peak(all, from: source)))"
             let room = rect.maxX - x
-            if room > 20 {
-                canvas.text(scale, font: .mono(9), color: Theme.faint, in: CGRect(x: x, y: rect.minY, width: room, height: rect.height), align: .trailing)
+            // Left out rather than cut: half a number misleads.
+            if room > canvas.width(of: scale, font: .number(9)) {
+                canvas.text(scale, font: .number(9), color: Theme.faint, in: CGRect(x: x, y: rect.minY, width: room, height: rect.height), align: .trailing)
             }
 
         case .ring(let lineWidth, let tint, let value):
@@ -431,22 +432,24 @@ enum LiveContent {
     struct StripStat: Equatable {
         var label: String
         var value: String
+        /// Shown in red.
+        var alarm = false
     }
 
     /// The readings for a level of detail, 3 (everything) down to 0.
     @MainActor
     static func stripStats(_ s: MetricsSnapshot, level: Int) -> [StripStat] {
         var stats = [
-            StripStat(label: "CPU", value: String(format: "%.0f%%", s.cpu.total * 100)),
-            StripStat(label: "MEM", value: level >= 2 ? "\(Format.memory(s.memory.used)) / \(Format.memory(s.memory.total))" : Format.memory(s.memory.used)),
-            StripStat(label: "FREE", value: Format.bytes(s.disk.available)),
+            StripStat(label: "CPU", value: String(format: "%.0f%%", s.cpu.total * 100), alarm: s.cpu.total >= 0.85),
+            StripStat(label: "Memory", value: level >= 2 ? "\(Format.memory(s.memory.used)) / \(Format.memory(s.memory.total))" : Format.memory(s.memory.used), alarm: s.memory.pressureLevel >= 4),
+            StripStat(label: "Free", value: Format.bytes(s.disk.available), alarm: s.disk.usedFraction >= 0.85),
         ]
         if level >= 1 {
             stats.append(StripStat(label: "↓", value: Format.rate(s.network.rxPerSec)))
             stats.append(StripStat(label: "↑", value: Format.rate(s.network.txPerSec)))
         }
         if level >= 2, let battery = s.battery {
-            stats.append(StripStat(label: "BAT", value: "\(battery.percent)%\(battery.isCharging ? " ⚡︎" : "")"))
+            stats.append(StripStat(label: "Battery", value: "\(battery.percent)%\(battery.isCharging ? " ⚡︎" : "")", alarm: battery.percent < 20 && !battery.onAC))
         }
         return stats
     }
@@ -455,9 +458,9 @@ enum LiveContent {
     /// first level whose content fits is the one drawn.
     @MainActor
     private static func paintStrip(_ spec: LiveStripSpec, in rect: CGRect, from source: LiveSource, on canvas: inout LiveCanvas) {
-        let labelFont = LiveFont.mono(9, weight: .semibold)
-        let valueFont = LiveFont.mono(10)
-        let lastFont = LiveFont.mono(9)
+        let labelFont = LiveFont.number(9, weight: .semibold)
+        let valueFont = LiveFont.number(10)
+        let lastFont = LiveFont.number(9)
         for level in stride(from: 3, through: 0, by: -1) {
             let stats = stripStats(source.s, level: level)
             let widths = stats.map { (canvas.width(of: $0.label, font: labelFont), canvas.width(of: $0.value, font: valueFont)) }
@@ -474,7 +477,7 @@ enum LiveContent {
             for (stat, width) in zip(stats, widths) {
                 canvas.text(stat.label, font: labelFont, color: Theme.faint, in: CGRect(x: x, y: rect.minY, width: width.0 + 1, height: rect.height))
                 x += width.0 + 5
-                canvas.text(stat.value, font: valueFont, color: Theme.ink, in: CGRect(x: x, y: rect.minY, width: width.1 + 1, height: rect.height))
+                canvas.text(stat.value, font: valueFont, color: stat.alarm ? Theme.danger : Theme.ink, in: CGRect(x: x, y: rect.minY, width: width.1 + 1, height: rect.height))
                 x += width.1 + 18
             }
             canvas.text(freed, font: labelFont, color: Theme.success, in: CGRect(x: rect.maxX - freedWidth - 1, y: rect.minY, width: freedWidth + 1, height: rect.height), align: .trailing)

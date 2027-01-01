@@ -75,11 +75,16 @@ keychains, and symbolic links.
 - **Search (⌘K)** finds any screen or tool by name, by its initials or by what
   it is for ("dns", "fda", "uninstall"), wherever it lives, and opens it. Before
   anything is typed it lists the screens you were on last.
-- **The sidebar** lists the main pages of the section you are in, one click
-  apart; ⌘1–⌘9 jump to the sections.
+- **The sidebar** lists the nine sections in groups: Free up space (Cleanup,
+  Storage, Applications, Developer), This Mac (Monitor, Performance) and Safety
+  (Protection, Privacy), with Settings and the free space at the bottom. ⌘1–⌘9
+  open them from the top down. The app opens on Cleanup.
+- **The tabs** under a screen's title are the main pages of that section. Pages
+  that do not fit, and the less used ones, are in the More menu at the end.
 - **Back and Forward** (⌘[ and ⌘], or a mouse's side buttons) return to
-  wherever you were, in this section or another. The trail above a screen's
-  title goes up within the section, as do Esc and ⌘↑.
+  wherever you were, in this section or another. A page keeps
+  its scroll position when you come back to it. Esc and ⌘↑ go up within the
+  section.
 
 ## Screen sizes and interface size
 
@@ -158,15 +163,15 @@ For the Rust command alone, run `scripts/build-rust.sh`.
 A native frontend lives in `Sources/MacLeanApp` with ~200 screens across nine
 sections. Every section keeps its own stack of screens (breadcrumbs, Esc), the
 window keeps a history across them (Back and Forward), a catalog of the screens
-feeds the search and the sidebar (`Foundation/NavCatalog.swift`), and every
+feeds the search and the tabs (`Foundation/NavCatalog.swift`), and every
 screen calls MacLeanCore directly:
 
-- **Dashboard** — live CPU/per-core/memory/swap/disk I/O/network/battery graphs
-  (2 s sampling by default, drawn by Metal), health score, processes with quit/force quit, volumes, system info
-- **Cleanup** — Smart Scan with per-category progress and a live verbose scan
-  console (every rule, folder, skipped entry and finding, with per-rule timings),
+- **Monitor** — live CPU/per-core/memory/swap/disk I/O/network/battery graphs
+  (2 s sampling by default), health score, processes with quit/force quit, volumes, system info
+- **Cleanup** — Smart Scan with per-category progress,
   category → rule → item drill-down, selective cleaning, Trash bins, editable rules,
-  custom rules, scan options, history
+  custom rules, scan options, history, and Deep Clean (Mail Trash, Photos duplicates,
+  document versions, deleted users, system caches)
 - **Applications** — app detail, uninstall plans with leftovers, reset, unused/large/
   recent apps, vendors, orphaned leftovers, extensions, running apps, updates, and
   uninstall entry points: drag an `.app` onto the window, use the Finder Quick
@@ -187,13 +192,12 @@ screen calls MacLeanCore directly:
   and app, saved state, quarantine events, shell history, clipboard, Wi-Fi networks
 - **Performance** — startup items/agents/daemons/login items with disable/remove,
   snapshots, memory, heavy consumers, and maintenance tasks with live output
-- **Space & Files** — Space Lens drill-down, large & old files, duplicates, similar
+- **Storage** — Space Lens drill-down, large & old files, duplicates, similar
   images, disk images, project build files, downloads, file types, cloud, mail attachments, empty folders
 - **Protection** — scan profiles, findings, quarantine vault, realtime monitor and
-  alerts, YARA rules, corpus, and Deep Scan (Mail Trash, Photos duplicates, document
-  versions, deleted users, system caches, universal binaries)
+  alerts, and the virus database
 - **Settings** — appearance, monitoring, history, statistics, Full Disk Access,
-  engine/CLI info, app data, diagnostics, licenses
+  Command-Line Tool, app data, licenses
 
 Removals always ask for confirmation, go through the engine's validating cleaners,
 and are recorded in `~/Library/Application Support/MacLean/activity.json`. They
@@ -206,8 +210,15 @@ add `--env MACLEAN_SMOKE_SCAN=1` to also capture a read-only Smart Scan in progr
 them end to end from the Leftovers screens):
 
 ```sh
-open -n --env MACLEAN_SMOKE_DIR=/tmp/maclean-smoke dist/MacLean.app
+open -g -n --env MACLEAN_SMOKE_DIR=/tmp/maclean-smoke dist/MacLean.app
 ```
+
+A smoke run stays out of your way: no Dock icon, never in front, its windows behind
+the wallpaper. `--env MACLEAN_SMOKE_PRESS=cleanup,space` (or `screen` with
+`MACLEAN_SMOKE_SECTION` and `MACLEAN_SMOKE_SCREEN`) presses every button of those
+sections and lists the ones that do not react in `press.txt`. It lets go outside the
+button, so nothing runs. On Project Build Files it also makes real clicks that open,
+tick, untick and fold projects.
 
 ### Menu bar
 
@@ -244,7 +255,7 @@ panel in light and dark mode.
 
 ### Space Lens
 
-**Space & Files › Space Lens** maps a disk or folder by size.
+**Storage › Space Lens** maps a disk or folder by size.
 
 - **Engine** (`LensTree.swift`): one parallel walk builds the whole tree. Drilling into
   any folder afterwards is instant, with no rescan. Sizes are allocated bytes and match `du`.
@@ -367,7 +378,7 @@ never touch Keychains, Mail, Messages, Photos, iCloud Drive, cookies, SSH/GPG/AW
 or MacLean's own data. Custom rules never run as root.
 
 Scan logs are written to `~/Library/Application Support/MacLean/scan-logs` (the 20
-most recent are kept). The log detail is Summary, Detailed (default) or Trace.
+most recent are kept).
 
 ```sh
 swift run MacLeanApp
@@ -427,7 +438,7 @@ deletion path.
 
 ### Deep scan and protected stores
 
-The **Deep Scan** screen and `maclean deep` combine the modules that macOS
+The **Cleanup → Deep Clean** screen and `maclean deep` combine the modules that macOS
 protects:
 
 - **TCC permissions** — reads `~/Library/Application Support/com.apple.TCC/TCC.db`
@@ -443,7 +454,7 @@ protects:
   library first and let Photos repair it.
 - **Deleted users** — `.dmg` installers left in `/Users/DeletedUsers` (matching the
   original task, which does not scan whole deleted home directories).
-- **Document versions** — `documentversions` and Deep Scan use the disassembly-confirmed
+- **Document versions** — `documentversions` and Deep Clean use the disassembly-confirmed
   Sketch and Apple iWork content types, `NSFileVersion`, and the original
   4-hour sibling-version selection window. Removal is per version through
   `NSFileVersion`, not container deletion.
@@ -546,6 +557,7 @@ maclean permissions --reset kTCCServiceCamera --bundle com.example.app --apply -
 maclean photos --similar
 maclean mail --trash
 maclean system
+maclean system --no-apps      # folders only, without reading every app
 maclean deep --json
 maclean mail --trash --apply --yes
 maclean photos --apply --yes

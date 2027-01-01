@@ -8,18 +8,20 @@ struct PrivacyBrowserInfo: Sendable, Hashable {
     let name: String
     let bundleID: String
     let processMarker: String
-    let icon: String
+
+    /// The browser's own icon, or a plain browser window when it is not installed.
+    var icon: String { Glyph.app(bundleID) }
 }
 
 enum PrivacyBrowsers {
     static let all: [PrivacyBrowserInfo] = [
-        PrivacyBrowserInfo(name: "Safari", bundleID: "com.apple.Safari", processMarker: "/safari.app/contents/macos/safari", icon: "safari"),
-        PrivacyBrowserInfo(name: "Google Chrome", bundleID: "com.google.Chrome", processMarker: "/google chrome.app/contents/macos/", icon: "globe"),
-        PrivacyBrowserInfo(name: "Firefox", bundleID: "org.mozilla.firefox", processMarker: "/firefox.app/contents/macos/", icon: "flame"),
-        PrivacyBrowserInfo(name: "Microsoft Edge", bundleID: "com.microsoft.edgemac", processMarker: "/microsoft edge.app/contents/macos/", icon: "globe.americas"),
-        PrivacyBrowserInfo(name: "Brave", bundleID: "com.brave.Browser", processMarker: "/brave browser.app/contents/macos/", icon: "shield"),
-        PrivacyBrowserInfo(name: "Chromium", bundleID: "org.chromium.Chromium", processMarker: "/chromium.app/contents/macos/", icon: "circle.hexagongrid"),
-        PrivacyBrowserInfo(name: "Arc", bundleID: "company.thebrowser.Browser", processMarker: "/arc.app/", icon: "rainbow"),
+        PrivacyBrowserInfo(name: "Safari", bundleID: "com.apple.Safari", processMarker: "/safari.app/contents/macos/safari"),
+        PrivacyBrowserInfo(name: "Google Chrome", bundleID: "com.google.Chrome", processMarker: "/google chrome.app/contents/macos/"),
+        PrivacyBrowserInfo(name: "Firefox", bundleID: "org.mozilla.firefox", processMarker: "/firefox.app/contents/macos/"),
+        PrivacyBrowserInfo(name: "Microsoft Edge", bundleID: "com.microsoft.edgemac", processMarker: "/microsoft edge.app/contents/macos/"),
+        PrivacyBrowserInfo(name: "Brave", bundleID: "com.brave.Browser", processMarker: "/brave browser.app/contents/macos/"),
+        PrivacyBrowserInfo(name: "Chromium", bundleID: "org.chromium.Chromium", processMarker: "/chromium.app/contents/macos/"),
+        PrivacyBrowserInfo(name: "Arc", bundleID: "company.thebrowser.Browser", processMarker: "/arc.app/"),
     ]
 
     static func info(_ name: String) -> PrivacyBrowserInfo? {
@@ -109,9 +111,9 @@ enum PrivacyGroupStyle {
         case "Autofill": return "character.cursor.ibeam"
         case "Saved passwords": return "key.fill"
         case "Session data": return "rectangle.stack"
-        case "Downloads history": return "arrow.down.circle"
+        case "Downloads history": return "tray.and.arrow.down"
         case "Website data": return "externaldrive.badge.icloud"
-        case "Recent items": return "doc.badge.clock"
+        case "Recent items": return "clock"
         default: return "hand.raised"
         }
     }
@@ -234,7 +236,6 @@ enum PrivacyTCC {
     }
 
     /// Where macOS keeps the user's permission grants.
-    static var userDatabase: String { NSHomeDirectory() + "/Library/Application Support/com.apple.TCC/TCC.db" }
 
     static let names: [String: String] = [
         "kTCCServiceCamera": "Camera",

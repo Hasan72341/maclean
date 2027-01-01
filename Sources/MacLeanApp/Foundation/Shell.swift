@@ -20,9 +20,9 @@ struct RootShell: View {
     var body: some View {
         GeometryReader { proxy in
             let collapsed = sidebar.collapsed(windowWidth: proxy.size.width)
-            let sidebarWidth: CGFloat = collapsed ? 64 : 232 * min(1.15, max(0.9, Type.scale))
+            let sidebarWidth: CGFloat = collapsed ? 64 : 212 * min(1.15, max(0.9, Type.scale))
             shell(collapsed: collapsed)
-                .environment(\.contentWidth, max(320, proxy.size.width - sidebarWidth - 1))
+                .environment(\.contentWidth, max(320, proxy.size.width - sidebarWidth))
                 .environment(\.sidebarWidth, sidebarWidth)
                 .environment(\.windowWidth, proxy.size.width)
         }
@@ -30,6 +30,7 @@ struct RootShell: View {
         .id(scale.value)
         .background(WindowAccessor { window in
             WindowFitter.fit(window)
+            WindowButtons.follow(window)
             window.minSize = NSSize(width: 760, height: 520)
         })
     }
@@ -38,7 +39,6 @@ struct RootShell: View {
     private func shell(collapsed: Bool) -> some View {
         HStack(spacing: 0) {
             ShellSidebar(collapsed: collapsed)
-            Rectangle().fill(Theme.line).frame(width: 1)
             VStack(spacing: 0) {
                 RoutedContent()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -232,11 +232,11 @@ private struct DropOverlay: View {
     var body: some View {
         ZStack {
             Theme.paper.opacity(0.94)
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(Theme.accent, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+            Box()
+                .strokeBorder(Theme.ink, lineWidth: 3)
                 .padding(22)
             VStack(spacing: 10) {
-                Image(systemName: "arrow.down.app.fill")
+                Image(systemName: "xmark.bin.fill")
                     .font(.system(size: 38, weight: .medium))
                     .foregroundStyle(Theme.accent)
                 Text("Drop an app to uninstall")
@@ -257,19 +257,15 @@ private struct ShellSidebar: View {
     @Environment(\.sidebarWidth) private var width
     @Environment(\.windowWidth) private var windowWidth
     @ObservedObject private var sidebar = SidebarState.shared
-    /// The selected section's pill, sliding from one row to the next.
-    @Namespace private var sectionSelection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The mark behind the chosen icon, sliding from one to the next.
+    @Namespace private var areaSelection
 
-    private var groups: [(String, [AppSection])] {
-        var result: [(String, [AppSection])] = []
-        for section in AppSection.allCases {
-            if let index = result.firstIndex(where: { $0.0 == section.group }) {
-                result[index].1.append(section)
-            } else {
-                result.append((section.group, [section]))
-            }
-        }
-        return result
+    /// What a wide sidebar lists above its foot, where Settings is.
+    private var groups: [SectionGroup] { SectionGroup.allCases.filter { $0 != .app } }
+
+    private var slide: Animation? {
+        reduceMotion || nav.section == .protection ? nil : .spring(response: 0.32, dampingFraction: 0.9)
     }
 
     var body: some View {
@@ -278,17 +274,16 @@ private struct ShellSidebar: View {
 
     private var searchButton: some View {
         Button { QuickOpen.shared.open() } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").font(.system(size: 11, weight: .medium))
-                Text("Search").font(Type.text(12))
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass").font(.system(size: 12, weight: .medium))
+                Text("Search").font(Type.text(13))
                 Spacer(minLength: 4)
-                KeyCap("⌘K")
+                Text("⌘K").font(Type.text(12)).foregroundStyle(Theme.faint)
             }
             .foregroundStyle(Theme.muted)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 7).fill(Theme.paper))
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.line))
+            .padding(.horizontal, 11)
+            .frame(height: 32 * max(1, Type.scale))
+            .background(Capsule().fill(Theme.fill))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -312,11 +307,8 @@ private struct ShellSidebar: View {
     /// Narrow windows: icons only.
     private var rail: some View {
         VStack(spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                Text("m").font(Type.display(24, weight: .semibold)).foregroundStyle(Theme.ink)
-                Text(".").font(Type.display(24, weight: .semibold)).foregroundStyle(Theme.accent)
-            }
-            .padding(.top, 40)
+            Text("m.").font(Type.display(22)).tracking(-0.8).foregroundStyle(Theme.ink)
+            .padding(.top, 12)
             toggleButton.padding(.top, 8)
             Button { QuickOpen.shared.open() } label: {
                 Image(systemName: "magnifyingglass")
@@ -331,22 +323,22 @@ private struct ShellSidebar: View {
             .padding(.bottom, 4)
             ScrollView {
                 VStack(spacing: 4) {
-                    ForEach(groups, id: \.0) { group in
+                    ForEach(SectionGroup.allCases) { group in
                         Rectangle().fill(Theme.line).frame(width: 24, height: 1).padding(.vertical, 6)
-                        ForEach(group.1) { section in
+                        ForEach(group.sections) { section in
                             let selected = nav.section == section
                             Button {
                                 if selected { nav.popToRoot() } else { nav.section = section }
                             } label: {
-                                Image(systemName: section.icon)
+                                Image(icon: section.icon, size: 15)
                                     .font(.system(size: 15, weight: .medium))
-                                    .foregroundStyle(selected ? Theme.accent : Theme.muted)
+                                    .foregroundStyle(selected ? Theme.onRed : Theme.muted)
                                     .frame(width: 40, height: 34)
                                     .background {
                                         if selected {
-                                            RoundedRectangle(cornerRadius: 8)
-                                                .fill(Theme.accent.opacity(0.14))
-                                                .matchedGeometryEffect(id: "rail-selection", in: sectionSelection)
+                                            Box()
+                                                .fill(Theme.blue)
+                                                .matchedGeometryEffect(id: "rail-selection", in: areaSelection)
                                         }
                                     }
                                     .contentShape(Rectangle())
@@ -358,87 +350,113 @@ private struct ShellSidebar: View {
                     }
                 }
                 .frame(maxWidth: .infinity)
-                .animation(.spring(response: 0.32, dampingFraction: 0.86), value: nav.section)
+                .animation(slide, value: nav.section)
             }
             .scrollIndicators(.hidden)
             .padding(.bottom, 10)
         }
-        .frame(width: width)
-        .background(Theme.canvas)
+        .modifier(SidebarPanel(width: width))
     }
 
     private var full: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 2) {
-                Text("maclean").font(Type.display(26)).foregroundStyle(Theme.ink)
-                Text(".").font(Type.display(26)).foregroundStyle(Theme.accent)
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                Wordmark(size: 20)
                 Spacer()
-                toggleButton.alignmentGuide(.firstTextBaseline) { $0[.bottom] - 4 }
+                toggleButton.alignmentGuide(.firstTextBaseline) { $0[.bottom] - 5 }
             }
-            .padding(.leading, 20)
+            .padding(.leading, 18)
             .padding(.trailing, 10)
-            .padding(.top, 44)
-            .padding(.bottom, 12)
+            .padding(.top, 6)
+            .padding(.bottom, 14)
 
             searchButton
                 .padding(.horizontal, 12)
-                .padding(.bottom, 12)
+                .padding(.bottom, 14)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    ForEach(groups, id: \.0) { group in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(group.0.uppercased())
-                                .font(Type.label)
-                                .tracking(1.1)
-                                .foregroundStyle(Theme.faint)
-                                .padding(.horizontal, 20)
-                                .padding(.bottom, 4)
-                            ForEach(group.1) { section in
-                                let selected = nav.section == section
-                                ShellSidebarRow(
-                                    section: section,
-                                    selected: selected,
-                                    atRoot: !selected || nav.path.isEmpty,
-                                    namespace: sectionSelection
-                                ) {
-                                    if selected {
-                                        nav.popToRoot()
-                                    } else {
-                                        nav.section = section
-                                    }
-                                }
-                                // The section's main pages, a click apart from one another.
-                                if selected {
-                                    ForEach(NavCatalog.pinned(in: section)) { page in
-                                        ShellSidebarPage(page: page, current: page.route.map(nav.path.contains) ?? false) {
-                                            nav.open(page)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                .padding(.vertical, 6)
-                .animation(nav.section == .protection ? nil : .spring(response: 0.32, dampingFraction: 0.86), value: nav.section)
+            // A low window drops the headings before it hides a section.
+            ViewThatFits(in: .vertical) {
+                sections(headings: true)
+                sections(headings: false)
+                ScrollView { sections(headings: false) }.scrollIndicators(.hidden)
             }
-            .scrollIndicators(.hidden)
+            .frame(maxHeight: .infinity, alignment: .top)
 
-            SidebarMeters()
-                .padding(.horizontal, 20)
-                .padding(.bottom, 18)
+            row(.settings).padding(.horizontal, 10)
+            SidebarDisk()
+                .padding(12)
         }
-        .frame(width: width)
-        .background(Theme.canvas)
+        .modifier(SidebarPanel(width: width))
+    }
+
+    private func sections(headings: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(groups) { group in
+                if headings {
+                    Text(group.title)
+                        .font(Type.text(11, weight: .semibold))
+                        .foregroundStyle(Theme.faint)
+                        .padding(.leading, 10)
+                        .padding(.top, group == groups.first ? 0 : 14)
+                        .padding(.bottom, 3)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                ForEach(group.sections) { section in row(section) }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.bottom, headings ? 12 : 4)
+        .animation(slide, value: nav.section)
+    }
+
+    /// A section opens where it was left; pressed again, its first screen.
+    private func row(_ section: AppSection) -> some View {
+        let selected = nav.section == section
+        return SidebarRow(section: section, selected: selected, namespace: areaSelection) {
+            if selected { nav.popToRoot() } else { nav.section = section }
+        }
     }
 }
 
-private struct ShellSidebarRow: View {
+/// The name, closed by a red dot like the one of the app icon.
+struct Wordmark: View {
+    let size: CGFloat
+
+    var body: some View {
+        (Text("maclean").foregroundColor(Theme.ink) + Text(".").foregroundColor(Theme.red))
+            .font(Type.display(size)).tracking(-0.5)
+            .accessibilityLabel("MacLean")
+    }
+}
+
+/// The ground of the sidebar: a rounded panel of the system's material that
+/// floats in the window, with the window's buttons on it.
+private struct SidebarPanel: ViewModifier {
+    let width: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .frame(width: width - 10)
+            .background {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Theme.canvas.opacity(0.55))
+                    .background(SidebarMaterial())
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Theme.line.opacity(0.8)))
+                    .shadow(color: .black.opacity(0.08), radius: 12, y: 3)
+                    .padding(.top, 8)
+                    .ignoresSafeArea(edges: .top)
+            }
+            .padding(.leading, 8)
+            .padding(.trailing, 2)
+            .padding(.bottom, 8)
+    }
+}
+
+/// One part of the app.
+private struct SidebarRow: View {
     let section: AppSection
     let selected: Bool
-    /// The section's first screen is showing, not a page under it.
-    let atRoot: Bool
     let namespace: Namespace.ID
     let action: () -> Void
     @State private var hovering = false
@@ -446,70 +464,30 @@ private struct ShellSidebarRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                Image(systemName: section.icon)
-                    .font(.system(size: 13, weight: .medium))
-                    .frame(width: 18)
+                Image(icon: section.icon, size: 15)
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(selected ? Theme.accent : Theme.muted)
+                    .frame(width: 20)
                 Text(section.title)
-                    .font(Type.text(13, weight: selected ? .semibold : .regular))
+                    .font(Type.text(13.5, weight: selected ? .semibold : .medium))
                     .foregroundStyle(Theme.ink)
-                Spacer()
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background {
-                // The chosen row is one pill that slides between sections;
-                // while a page under it shows, it is quieter.
-                if selected {
-                    RoundedRectangle(cornerRadius: 7)
-                        .fill(Theme.accent.opacity(atRoot ? 0.12 : (hovering ? 0.09 : 0.05)))
-                        .matchedGeometryEffect(id: "section-selection", in: namespace)
-                } else if hovering {
-                    RoundedRectangle(cornerRadius: 7).fill(Theme.line.opacity(0.5))
-                }
-            }
-            .padding(.horizontal, 8)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .help(selected && !atRoot ? "Back to \(section.title)" : section.title)
-    }
-}
-
-/// One of a section's main pages, listed under it while it is selected.
-private struct ShellSidebarPage: View {
-    let page: NavDestination
-    let current: Bool
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: page.icon)
-                    .font(.system(size: 10, weight: .medium))
-                    .frame(width: 14)
-                    .foregroundStyle(current ? Theme.accent : Theme.faint)
-                Text(page.title)
-                    .font(Type.text(12, weight: current ? .semibold : .regular))
-                    .foregroundStyle(current || hovering ? Theme.ink : Theme.muted)
                     .lineLimit(1)
                 Spacer(minLength: 0)
             }
-            .padding(.leading, 24)
-            .padding(.trailing, 10)
-            .padding(.vertical, 4.5)
-            .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(current ? Theme.accent.opacity(0.12) : (hovering ? Theme.line.opacity(0.5) : .clear))
-            )
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 9)
+            .frame(height: 32 * max(1, Type.scale))
+            .background {
+                if selected {
+                    Box().fill(Theme.accent.opacity(0.16)).matchedGeometryEffect(id: "section", in: namespace)
+                } else if hovering {
+                    Box().fill(Theme.hover)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .accessibilityLabel("\(page.title), \(page.section.title)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -724,38 +702,21 @@ struct SwipeIndicator: View {
     }
 }
 
-/// The three live meters at the foot of the sidebar: SwiftUI draws the labels
-/// and tracks, the surface's Metal layer the bars and percentages.
-private struct SidebarMeters: View {
+/// What the app is for, at the foot of the sidebar: how full the disk is.
+private struct SidebarDisk: View {
     var body: some View {
         LiveSurface {
             VStack(alignment: .leading, spacing: 8) {
-                Hairline()
-                MiniMeter(label: "CPU", tint: Theme.accent) { $0.s.cpu.total }
-                MiniMeter(label: "RAM", tint: Theme.info) { $0.s.memory.usedFraction }
-                MiniMeter(label: "DISK", tint: Theme.warning) { $0.s.disk.usedFraction }
+                VStack(alignment: .leading, spacing: 1) {
+                    LiveText(.numeral(20 * Type.scale), color: { $0.s.disk.total > 0 ? Theme.vividLoad($0.s.disk.usedFraction) : Theme.ink }, fit: .shrink(0.6), label: "Free space") { $0.s.disk.total > 0 ? Format.bytes($0.s.disk.available) : "" }
+                    LiveText(.text(12), color: { _ in Theme.muted }, label: "Disk size") { $0.s.disk.total > 0 ? "free of \(Format.bytes($0.s.disk.total))" : "" }
+                }
+                Capsule().fill(Theme.raisedLine)
+                    .frame(height: 8)
+                    .overlay { LiveSlot(content: .meter(tint: { $0.s.disk.total > 0 ? Theme.vividLoad($0.s.disk.usedFraction) : .clear }, value: { $0.s.disk.usedFraction })) }
             }
-        }
-    }
-}
-
-private struct MiniMeter: View {
-    let label: String
-    let tint: Color
-    let value: LiveValue<Double>
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Text(label)
-                .font(Type.mono(9, weight: .semibold))
-                .foregroundStyle(Theme.faint)
-                .frame(width: 32, alignment: .leading)
-            Capsule().fill(Theme.line)
-                .frame(height: 5)
-                .overlay { LiveSlot(content: .meter(tint: { [tint] _ in tint }, value: value)) }
-            LiveText(.mono(9), color: { _ in Theme.muted }, width: .fixed(34), align: .trailing, label: label) { [value] in
-                String(format: "%3.0f%%", value($0) * 100)
-            }
+            .padding(12)
+            .background(Box().fill(Theme.raised))
         }
     }
 }
@@ -768,15 +729,14 @@ private struct LiveStatusStrip: View {
     var body: some View {
         LiveSurface {
             LiveSlot(content: .strip(LiveStripSpec(
-                last: activity.entries.first.map { "LAST: \($0.title) · \(Format.bytes($0.bytes))" },
-                freedLong: "FREED TOTAL \(Format.bytes(activity.totalFreed))",
-                freedShort: "FREED \(Format.bytes(activity.totalFreed))"
+                last: activity.entries.first.map { "Last: \($0.title) · \(Format.bytes($0.bytes))" },
+                freedLong: "Freed in total \(Format.bytes(activity.totalFreed))",
+                freedShort: "Freed \(Format.bytes(activity.totalFreed))"
             )))
         }
         .padding(.horizontal, 20)
         .frame(height: 28 * max(1, Type.scale))
-        .background(Theme.canvas)
-        .overlay(alignment: .top) { Hairline() }
+        .background(Theme.paper)
     }
 }
 
@@ -821,8 +781,7 @@ private struct ToastOverlay: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
-                .background(RoundedRectangle(cornerRadius: 9).fill(Theme.canvas).shadow(color: .black.opacity(0.15), radius: 10, y: 3))
-                .overlay(RoundedRectangle(cornerRadius: 9).stroke(Theme.line))
+                .modifier(Floating(radius: 18))
                 .padding(.top, 14)
                 .transition(.move(edge: .top).combined(with: .opacity))
                 .onTapGesture { toasts.current = nil }

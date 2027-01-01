@@ -21,9 +21,6 @@ enum CleanupRoute: Hashable {
     case ruleDetail(String)
     case scanOptions
     case cleanupHistory
-    case scanLog
-    case scanConsole
-    case ruleTimings
     case ruleEditor(String)
     case newRule
 }
@@ -61,9 +58,6 @@ enum CleanupModule {
         case .ruleDetail(let id): CleanupRuleDetailScreen(ruleID: id)
         case .scanOptions: CleanupOptionsScreen()
         case .cleanupHistory: CleanupHistoryScreen()
-        case .scanLog: CleanupScanLogScreen()
-        case .scanConsole: CleanupScanConsoleScreen()
-        case .ruleTimings: CleanupRuleTimingsScreen()
         case .ruleEditor(let id): CleanupRuleEditorScreen(ruleID: id)
         case .newRule: CustomRuleEditorScreen(existing: nil)
         }
@@ -90,9 +84,6 @@ enum CleanupModule {
         case .ruleDetail(let id): return EngineRules.rule(id: id)?.title ?? id
         case .scanOptions: return "Scan Options"
         case .cleanupHistory: return "Cleanup History"
-        case .scanLog: return "Scan Log"
-        case .scanConsole: return "Scan Console"
-        case .ruleTimings: return "Rule Timings"
         case .ruleEditor(let id): return "Edit " + (EngineRules.rule(id: id)?.title ?? id)
         case .newRule: return "New Rule"
         }
@@ -116,7 +107,8 @@ enum CleanupModule {
 /// Searchable, sortable, selectable list of junk items with a confirmed clean action.
 struct CleanupItemList: View {
     let items: [JunkItem]
-    var actionTitle: String = "Clean Selected"
+    /// "Delete" or "Move to Trash" when not given.
+    var actionTitle: String? = nil
     var activityTitle: String = "Cleanup"
     var showCategory: Bool = false
     @ObservedObject private var store = CleanupStore.shared
@@ -162,7 +154,7 @@ struct CleanupItemList: View {
                 selectedCount: selected.count,
                 totalCount: list.count,
                 selectedBytes: selected.reduce(0) { $0 + $1.bytes },
-                actionTitle: actionTitle,
+                actionTitle: actionTitle ?? settings.removal.actionTitle,
                 confirmMessage: store.confirmMessage,
                 busy: store.cleaning,
                 onSelectAll: { store.select(list) },
@@ -185,7 +177,7 @@ struct CleanupItemList: View {
                             subtitle: subtitle(item),
                             value: item.sizeText,
                             badge: badge(item),
-                            badgeTint: item.risk == .caution ? Theme.warning : Theme.info,
+                            badgeTint: item.risk == .caution ? Theme.look : Theme.info,
                             onOpen: { nav.push(.cleanup(.itemDetail(item.path))) },
                             onReveal: { EngineActions.reveal(item.path) }
                         )
@@ -236,12 +228,12 @@ struct CleanupBarChart: View {
                 VStack(spacing: 4) {
                     Spacer(minLength: 0)
                     if bar.value > 0 {
-                        Text(bar.text).font(Type.mono(8)).foregroundStyle(Theme.muted).lineLimit(1).minimumScaleFactor(0.5)
+                        Text(bar.text).font(Type.number(8)).foregroundStyle(Theme.muted).lineLimit(1).minimumScaleFactor(0.5)
                     }
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(bar.value > 0 ? tint : Theme.line)
+                    Box()
+                        .fill(bar.value > 0 ? Theme.lead(tint) : Theme.line)
                         .frame(height: max(2, CGFloat(bar.value / peak) * (height - 34)))
-                    Text(bar.label).font(Type.mono(8)).foregroundStyle(Theme.faint).lineLimit(1).minimumScaleFactor(0.5)
+                    Text(bar.label).font(Type.number(8)).foregroundStyle(Theme.faint).lineLimit(1).minimumScaleFactor(0.5)
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -258,7 +250,7 @@ struct CleanupNeedsScan: View {
         if store.scanState.isLoading {
             LoadingPanel(text: "Scan in progress", detail: { if case .loading(let t) = store.scanState { return t }; return nil }())
         } else {
-            EmptyPanel(icon: "archivebox", title: "No scan yet", message: "Run Smart Scan to measure junk on this Mac.", actionTitle: "Scan Now") {
+            EmptyPanel(icon: "trash", title: "No scan yet", message: "Run Smart Scan to measure junk on this Mac.", actionTitle: "Scan Now") {
                 store.scan()
             }
         }

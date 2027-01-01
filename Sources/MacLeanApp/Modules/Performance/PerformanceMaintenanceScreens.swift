@@ -20,11 +20,11 @@ struct PerformanceTaskGrid: View {
         let running = store.runs[task]?.running == true
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Image(systemName: task.icon)
+                Image(icon: task.icon)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(Theme.accent)
                     .frame(width: 30, height: 30)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Theme.accent.opacity(0.12)))
+                    .background(Box().fill(Theme.accent.opacity(0.12)))
                 Spacer()
                 if running {
                     ProgressView().controlSize(.small)
@@ -39,13 +39,13 @@ struct PerformanceTaskGrid: View {
             HStack(spacing: 6) {
                 Circle().fill(last == nil ? Theme.faint : last!.status == 0 ? Theme.success : Theme.danger).frame(width: 6, height: 6)
                 Text(running ? "Running…" : last.map { "Last run \(Format.relative($0.date)) · exit \($0.status)" } ?? "Never run")
-                    .font(Type.mono(10)).foregroundStyle(Theme.faint).lineLimit(1)
+                    .font(Type.number(10)).foregroundStyle(Theme.faint).lineLimit(1)
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.canvas))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(running ? Theme.accent : Theme.line, lineWidth: 1))
+        .background(Box().fill(Theme.canvas))
+        .overlay(Box().stroke(running ? Theme.accent : Theme.line, lineWidth: 1))
         .contentShape(Rectangle())
     }
 }
@@ -58,7 +58,7 @@ struct PerformanceMaintenanceScreen: View {
         let ran = tasks.filter { store.lastRun($0) != nil }
         let failed = tasks.filter { (store.lastRun($0)?.status ?? 0) != 0 }
         let running = tasks.filter { store.runs[$0]?.running == true }
-        ScreenScaffold("Maintenance", subtitle: "macOS housekeeping tasks, with their output") {
+        ScreenScaffold("Maintenance", subtitle: "Tasks that fix common Mac problems") {
             NavRow(icon: "list.bullet.rectangle", title: "History", value: Format.count(store.history.count), route: .performance(.maintenanceHistory))
                 .flexibleWidth(200)
         } content: {
@@ -89,70 +89,45 @@ struct PerformanceTaskScreen: View {
         let running = run?.running == true
         ScreenScaffold(task.title, subtitle: task.summary) {
             if running && store.canCancel(task) {
-                Button("Stop") { store.cancel(task) }.buttonStyle(EditorialButtonStyle(kind: .destructive))
+                Button("Stop") { store.cancel(task) }.buttonStyle(EditorialButtonStyle(kind: .secondary))
             }
             // After a run refused for lack of permission, Run itself becomes
             // Run as Administrator: no separate retry button to find.
             let elevate = store.failedForPermission(task)
             ConfirmButton(title: running ? "Running…" : (elevate ? "Run as Administrator" : "Run"),
                           message: task.details + (task.needsAdmin || elevate ? "\n\nMacLean will ask for Touch ID, or your administrator password if Touch ID is off." : ""),
+                          kind: .primary,
                           disabled: running || !task.isAvailable) {
                 store.run(task, forceAdmin: elevate)
             }
         } content: {
             if !task.isAvailable {
-                ErrorPanel(message: "\(task.executable) is not present on this version of macOS, so this task cannot run here.")
+                ErrorPanel(message: "This version of macOS can't do this task.")
             }
             TileGrid {
                 StatTile(label: "Risk", value: task.risk, tint: task.risk == "Low" ? Theme.success : Theme.warning, icon: "exclamationmark.shield")
                 StatTile(label: "Needs admin", value: task.needsAdmin ? "Yes" : "No", detail: task.needsAdmin ? "Touch ID or admin password" : "runs as you", icon: "lock")
                 StatTile(label: "Last run", value: last.map { Format.relative($0.date) } ?? "Never", detail: last.map { Format.date($0.date) }, icon: "clock")
-                StatTile(label: "Last exit", value: last.map { "\($0.status)" } ?? "—",
-                         detail: last.map { "took \(PerformanceTaskScreen.elapsed($0.duration))" },
-                         tint: last == nil ? Theme.ink : last!.status == 0 ? Theme.success : Theme.danger, icon: "flag.checkered")
                 StatTile(label: "Runs", value: Format.count(runs.count),
                          detail: "\(runs.filter { $0.status == 0 }.count) succeeded", icon: "number")
             }
 
             Card("What it does") {
                 Text(task.details).font(Type.text(12)).foregroundStyle(Theme.ink).fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 8) {
-                    Text(task.commandLine).font(Type.mono(11)).foregroundStyle(Theme.accent).textSelection(.enabled).lineLimit(2)
-                    Spacer()
-                    Button("Copy command") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(task.commandLine, forType: .string)
-                        ToastCenter.shared.show("Command copied")
-                    }
-                    .buttonStyle(EditorialButtonStyle(kind: .ghost))
-                }
-                .padding(10)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Theme.paper))
             }
 
             extra
 
             if let run {
-                Card(run.running ? "Running" : "Result", trailing: run.admin ? "as administrator" : "as \(NSUserName())") {
+                Card(run.running ? "Running" : "Result", trailing: run.status.map { $0 == 0 ? "Done" : "Didn't finish" }) {
                     HStack(spacing: 18) {
                         TimelineView(.periodic(from: .now, by: 0.1)) { _ in
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("ELAPSED").font(Type.label).foregroundStyle(Theme.muted)
+                                Text("Elapsed").font(Type.label).foregroundStyle(Theme.muted)
                                 Text(PerformanceTaskScreen.elapsed(run.elapsed))
-                                    .font(.system(size: 26, weight: .semibold, design: .rounded)).monospacedDigit()
+                                    .font(Typeface.font(26, .bold)).monospacedDigit()
                                     .foregroundStyle(run.running ? Theme.accent : Theme.ink)
                             }
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("EXIT STATUS").font(Type.label).foregroundStyle(Theme.muted)
-                            Text(run.status.map { "\($0)" } ?? "—")
-                                .font(.system(size: 26, weight: .semibold, design: .rounded)).monospacedDigit()
-                                .foregroundStyle(run.status == nil ? Theme.muted : run.status == 0 ? Theme.success : Theme.danger)
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("OUTPUT").font(Type.label).foregroundStyle(Theme.muted)
-                            Text("\(Format.count(run.output.split(separator: "\n").count)) lines")
-                                .font(.system(size: 26, weight: .semibold, design: .rounded)).monospacedDigit().foregroundStyle(Theme.ink)
                         }
                         Spacer()
                         if run.running { ProgressView().controlSize(.regular) }
@@ -161,7 +136,10 @@ struct PerformanceTaskScreen: View {
                                 .font(.system(size: 28)).foregroundStyle(status == 0 ? Theme.success : Theme.danger)
                         }
                     }
-                    PerformanceOutputPanel(text: run.output, height: 260)
+                    if !run.running, let status = run.status, !store.failedForPermission(task) {
+                        Text(status == 0 ? "Finished without problems." : "It didn't finish. Please try again.")
+                            .font(Type.text(12)).foregroundStyle(Theme.muted)
+                    }
                     if store.failedForPermission(task) {
                         Label("This needs administrator rights. Run now runs it as administrator.", systemImage: "lock")
                             .font(Type.text(11)).foregroundStyle(Theme.warning)
@@ -172,11 +150,8 @@ struct PerformanceTaskScreen: View {
                 }
             } else {
                 EmptyPanel(icon: task.icon, title: "Not run in this session",
-                           message: last == nil ? "Press Run to start. Output appears here as it is produced." : "Last run \(Format.date(last?.date)). Its saved output is below.",
+                           message: last == nil ? "Press Run to start." : "Last run \(Format.date(last?.date)).",
                            actionTitle: nil)
-                if let last, !last.outputTail.isEmpty {
-                    Card("Saved output", trailing: Format.date(last.date)) { PerformanceOutputPanel(text: last.outputTail, height: 160) }
-                }
             }
 
             if !runs.isEmpty {
@@ -186,7 +161,7 @@ struct PerformanceTaskScreen: View {
                             Circle().fill(record.status == 0 ? Theme.success : Theme.danger).frame(width: 7, height: 7)
                             Text(Format.date(record.date)).font(Type.text(12)).foregroundStyle(Theme.ink)
                             Spacer()
-                            Text("\(PerformanceTaskScreen.elapsed(record.duration)) · exit \(record.status)").font(Type.mono(11)).foregroundStyle(Theme.muted)
+                            Text("\(PerformanceTaskScreen.elapsed(record.duration)) · \(record.status == 0 ? "done" : "didn't finish")").font(Type.number(11)).foregroundStyle(Theme.muted)
                         }
                     }
                 }
@@ -207,7 +182,7 @@ struct PerformanceTaskScreen: View {
                     height: 100
                 )
                 PerformanceColors.liveMemoryBar
-                NavRow(icon: "arrow.left.arrow.right", title: "Free Up Swap", subtitle: "purge leaves swap alone; quitting the apps that hold it frees it",
+                NavRow(icon: "arrow.left.arrow.right", title: "Free Up Swap", subtitle: "Quit the apps that hold it",
                        liveValue: { Format.memory($0.s.memory.swapUsed) }, liveSample: "000.00 GB", route: .performance(.freeSwap))
                 if let purge = store.purgeResult {
                     HStack(spacing: 18) {
@@ -247,7 +222,6 @@ struct PerformanceTaskScreen: View {
 struct PerformanceHistoryScreen: View {
     @ObservedObject private var store = PerformanceStore.shared
     @EnvironmentObject private var nav: Navigator
-    @State private var expanded: Set<UUID> = []
     @State private var filter: String = "all"
 
     var body: some View {
@@ -259,7 +233,7 @@ struct PerformanceHistoryScreen: View {
             TileGrid {
                 StatTile(label: "Runs", value: Format.count(store.history.count), icon: "list.number")
                 StatTile(label: "Succeeded", value: Format.count(store.history.filter { $0.status == 0 }.count), tint: Theme.success, icon: "checkmark.circle")
-                StatTile(label: "Failed", value: Format.count(store.history.filter { $0.status != 0 }.count), tint: Theme.danger, icon: "xmark.octagon")
+                StatTile(label: "Failed", value: Format.count(store.history.filter { $0.status != 0 }.count), tint: Theme.failures(store.history.filter { $0.status != 0 }.count), icon: "xmark.octagon")
                 StatTile(label: "Time spent", value: PerformanceTaskScreen.elapsed(store.history.reduce(0) { $0 + $1.duration }), icon: "timer")
             }
             Picker("Task", selection: $filter) {
@@ -276,22 +250,15 @@ struct PerformanceHistoryScreen: View {
                         let task = PerformanceTask(rawValue: record.task)
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Image(systemName: task?.icon ?? "wrench").foregroundStyle(Theme.accent).frame(width: 20)
+                                Image(icon: task?.icon ?? "wrench").foregroundStyle(Theme.accent).frame(width: 20)
                                 Text(task?.title ?? record.task).font(Type.text(12, weight: .medium)).foregroundStyle(Theme.ink)
-                                RiskBadge(text: "exit \(record.status)", tint: record.status == 0 ? Theme.success : Theme.danger)
+                                RiskBadge(text: record.status == 0 ? "done" : "didn't finish", tint: record.status == 0 ? Theme.success : Theme.danger)
                                 Spacer()
                                 Text("\(Format.date(record.date)) · \(PerformanceTaskScreen.elapsed(record.duration))")
-                                    .font(Type.mono(10)).foregroundStyle(Theme.muted)
-                                Button(expanded.contains(record.id) ? "Hide" : "Output") {
-                                    if expanded.contains(record.id) { expanded.remove(record.id) } else { expanded.insert(record.id) }
-                                }
-                                .buttonStyle(EditorialButtonStyle(kind: .inline))
+                                    .font(Type.number(10)).foregroundStyle(Theme.muted)
                                 if let task {
                                     Button("Open") { nav.push(.performance(task.route)) }.buttonStyle(EditorialButtonStyle(kind: .inline))
                                 }
-                            }
-                            if expanded.contains(record.id) {
-                                PerformanceOutputPanel(text: record.outputTail, height: 140)
                             }
                         }
                         .padding(.vertical, 4)
@@ -311,12 +278,12 @@ private struct PerformanceSpotlightCard: View {
     var body: some View {
         Card("Spotlight processes · live") {
             if model.count == 0 {
-                Text("No mds/mdworker processes active").font(Type.text(12)).foregroundStyle(Theme.muted)
+                Text("Spotlight is not indexing now").font(Type.text(12)).foregroundStyle(Theme.muted)
             }
             ForEach(0..<model.count, id: \.self) { rank in
                 PerformanceProcessBar(
                     rank: rank, in: model,
-                    label: { "\($0.name) · pid \($0.pid)" }, value: PerformanceProcessBar.cpuAndMemory, opens: false
+                    label: { $0.name }, value: PerformanceProcessBar.cpuAndMemory, opens: false
                 )
             }
         }

@@ -6,14 +6,14 @@ enum LeftoverText {
         switch confidence {
         case .high: return Theme.success
         case .medium: return Theme.info
-        case .low: return Theme.warning
+        case .low: return Theme.look
         }
     }
 
     static func icon(_ location: String) -> String {
         switch location {
         case "Sandbox container", "Group container": return "shippingbox"
-        case "Caches", "Cached updates (Sparkle)": return "internaldrive"
+        case "Caches", "Cached updates (Sparkle)": return "tray.full"
         case "Preferences", "Preferences (ByHost)": return "slider.horizontal.3"
         case "Logs", "Crash reports", "Crash reporter": return "doc.text"
         case "Saved state", "Autosave": return "rectangle.stack"
@@ -83,11 +83,11 @@ struct AppsOrphansScreen: View {
             }
         } content: {
             TileGrid {
-                StatTile(label: "Apps", value: Format.count(all.count), detail: "\(Format.count(store.orphanItemCount)) items", icon: "square.stack.3d.up")
-                StatTile(label: "Reclaimable", value: Format.bytes(store.orphanBytes), tint: Theme.danger, icon: "internaldrive")
+                StatTile(label: "Apps", value: Format.count(all.count), detail: "\(Format.count(store.orphanItemCount)) items", icon: "square.grid.2x2")
+                StatTile(label: "Reclaimable", value: Format.bytes(store.orphanBytes), tint: Theme.ink, icon: "internaldrive")
                 StatTile(label: "High confidence", value: Format.bytes(all.filter { $0.confidence == .high }.reduce(0) { $0 + $1.bytes }), detail: "\(all.filter { $0.confidence == .high }.count) apps", tint: Theme.success, icon: "checkmark.seal")
                 StatTile(label: "App in Trash", value: Format.count(all.filter { $0.trashedApp != nil }.count), detail: "leftovers of trashed apps", tint: Theme.accent, icon: "trash")
-                StatTile(label: "Vendor installed", value: Format.count(all.filter(\.vendorInstalled).count), detail: "review before removing", tint: Theme.warning, icon: "exclamationmark.triangle")
+                StatTile(label: "Vendor installed", value: Format.count(all.filter(\.vendorInstalled).count), detail: "review before removing", tint: Theme.look, icon: "exclamationmark.triangle")
                 StatTile(label: "Ignored", value: Format.count(store.ignoredLeftovers.count), icon: "eye.slash")
             }
 
@@ -101,7 +101,7 @@ struct AppsOrphansScreen: View {
                     })
                     let peak = Double(byLocation.first?.bytes ?? 1)
                     ForEach(byLocation.prefix(8), id: \.name) { entry in
-                        BarRow(label: "\(entry.name) · \(entry.count)", value: Double(entry.bytes), total: peak, valueText: Format.bytes(entry.bytes), tint: Theme.warning)
+                        BarRow(label: "\(entry.name) · \(entry.count)", value: Double(entry.bytes), total: peak, valueText: Format.bytes(entry.bytes), tint: Theme.look)
                     }
                 }
             }
@@ -111,7 +111,7 @@ struct AppsOrphansScreen: View {
             }
 
             HStack(spacing: 10) {
-                SearchField(text: $query, prompt: "Filter by app or bundle ID")
+                SearchField(text: $query, prompt: "Filter by app")
                 Picker("Confidence", selection: $filter) {
                     ForEach(Filter.allCases) { Text($0.rawValue).tag($0) }
                 }
@@ -147,7 +147,7 @@ struct AppsOrphansScreen: View {
                 }
             )
 
-            AppsStateGate(state: store.orphansState, isEmpty: shown.isEmpty, emptyIcon: "archivebox", emptyTitle: all.isEmpty ? "No leftovers found" : "Nothing matches", emptyMessage: all.isEmpty ? "Every app-named file in ~/Library belongs to an installed app." : "Change the filter or search.", retry: { store.loadOrphans(force: true) }) {
+            AppsStateGate(state: store.orphansState, isEmpty: shown.isEmpty, emptyIcon: "checkmark.circle", emptyTitle: all.isEmpty ? "No leftovers found" : "Nothing matches", emptyMessage: all.isEmpty ? "Every app-named file in ~/Library belongs to an installed app." : "Change the filter or search.", retry: { store.loadOrphans(force: true) }) {
                 LazyVStack(spacing: 6) {
                     ForEach(shown) { group in
                         LeftoverGroupRow(group: group)
@@ -187,23 +187,23 @@ private struct LeftoverGroupRow: View {
                         HStack(spacing: 6) {
                             Text(group.displayName).font(Type.text(13, weight: .semibold)).foregroundStyle(ignored ? Theme.muted : Theme.ink).lineLimit(1)
                             RiskBadge(text: group.confidence.title, tint: LeftoverText.tint(group.confidence))
-                            if group.vendorInstalled { RiskBadge(text: "Vendor installed", tint: Theme.warning) }
+                            if group.vendorInstalled { RiskBadge(text: "Vendor installed", tint: Theme.look) }
                             if ignored { RiskBadge(text: "Ignored", tint: Theme.faint) }
                         }
                         Text("\(group.appID) · \(group.items.count) item\(group.items.count == 1 ? "" : "s") in \(group.locations.count) location\(group.locations.count == 1 ? "" : "s") · modified \(Format.relative(group.newest))")
-                            .font(Type.mono(10)).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
+                            .font(Type.number(10)).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
                         HStack(spacing: 4) {
                             ForEach(group.locations.prefix(6), id: \.self) { location in
-                                Label(location, systemImage: LeftoverText.icon(location))
+                                Label(location, icon: LeftoverText.icon(location))
                                     .font(Type.text(9)).foregroundStyle(Theme.faint)
                                     .padding(.horizontal, 5).padding(.vertical, 1)
-                                    .background(Capsule().fill(Theme.line.opacity(0.5)))
+                                    .background(Box().fill(Theme.line.opacity(0.5)))
                             }
                         }
                     }
                     Spacer(minLength: 8)
                     VStack(alignment: .trailing, spacing: 2) {
-                        Text(Format.bytes(group.bytes)).font(Type.mono(12, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
+                        Text(Format.bytes(group.bytes)).font(Type.number(12, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
                         if selected > 0 {
                             Text("\(selected)/\(paths.count) selected").font(Type.text(10)).foregroundStyle(Theme.accent)
                         }
@@ -216,8 +216,8 @@ private struct LeftoverGroupRow: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(RoundedRectangle(cornerRadius: 9).fill(hovering ? Theme.line.opacity(0.45) : Theme.canvas))
-        .overlay(RoundedRectangle(cornerRadius: 9).stroke(selected > 0 ? Theme.accent.opacity(0.5) : Theme.line, lineWidth: 1))
+        .background(Box().fill(hovering ? Theme.line.opacity(0.45) : Theme.canvas))
+        .overlay(Box().stroke(selected > 0 ? Theme.accent.opacity(0.5) : Theme.line, lineWidth: 1))
         .onHover { hovering = $0 }
         .contextMenu {
             Button(ignored ? "Stop ignoring" : "Ignore this app") { store.ignoreLeftovers(group.appID, !ignored) }
@@ -268,7 +268,7 @@ struct AppsOrphanGroupScreen: View {
 
     var body: some View {
         let group = store.orphanGroup(appID)
-        ScreenScaffold(group?.displayName ?? appID, subtitle: appID) {
+        ScreenScaffold(group?.displayName ?? appID, subtitle: "Files this app left behind") {
             if let group {
                 let ignored = store.ignoredLeftovers.contains(group.appID)
                 Button(ignored ? "Stop Ignoring" : "Ignore App") {
@@ -296,7 +296,7 @@ struct AppsOrphanGroupScreen: View {
     private func content(_ group: LeftoverGroup) -> some View {
         let chosen = group.items.filter { store.leftoverSelection.contains($0.path) }
         TileGrid {
-            StatTile(label: "Size", value: Format.bytes(group.bytes), tint: Theme.danger, icon: "internaldrive")
+            StatTile(label: "Size", value: Format.bytes(group.bytes), tint: Theme.ink, icon: "internaldrive")
             StatTile(label: "Items", value: Format.count(group.items.count), detail: "\(Format.count(group.files)) files")
             StatTile(label: "Locations", value: Format.count(group.locations.count))
             StatTile(label: "Confidence", value: group.confidence.title, tint: LeftoverText.tint(group.confidence), icon: "checkmark.seal")
@@ -317,14 +317,14 @@ struct AppsOrphanGroupScreen: View {
             }
             if group.vendorInstalled {
                 let vendor = AppsScan.vendor(of: group.appID)
-                NavRow(icon: "building.2", title: "Installed apps from \(vendor)", subtitle: "These may share some of this data", tint: Theme.warning, route: .apps(.vendorDetail(vendor)))
+                NavRow(icon: "building.2", title: "Installed apps from \(vendor)", subtitle: "These may share some of this data", tint: Theme.look, route: .apps(.vendorDetail(vendor)))
             }
         }
         let byLocation = Dictionary(grouping: group.items, by: \.group).sorted { $0.value.reduce(0) { $0 + $1.bytes } > $1.value.reduce(0) { $0 + $1.bytes } }
         Card("By location") {
             let peak = Double(byLocation.first?.value.reduce(0) { $0 + $1.bytes } ?? 1)
             ForEach(byLocation, id: \.key) { entry in
-                BarRow(label: "\(entry.key) · \(entry.value.count)", value: Double(entry.value.reduce(0) { $0 + $1.bytes }), total: peak, valueText: Format.bytes(entry.value.reduce(0) { $0 + $1.bytes }), tint: Theme.warning)
+                BarRow(label: "\(entry.key) · \(entry.value.count)", value: Double(entry.value.reduce(0) { $0 + $1.bytes }), total: peak, valueText: Format.bytes(entry.value.reduce(0) { $0 + $1.bytes }), tint: Theme.look)
             }
         }
         SelectionBar(
@@ -382,16 +382,14 @@ struct AppsOrphanDetailScreen: View {
             if let found {
                 let item = found.item
                 TileGrid {
-                    StatTile(label: "Size", value: Format.bytes(item.bytes), tint: Theme.danger, icon: "internaldrive")
+                    StatTile(label: "Size", value: Format.bytes(item.bytes), tint: Theme.ink, icon: "internaldrive")
                     StatTile(label: "Files", value: Format.count(item.files), icon: "doc.on.doc")
                     StatTile(label: "Modified", value: Format.relative(item.modified), detail: Format.date(item.modified), icon: "clock")
                     StatTile(label: "Location", value: item.group, icon: LeftoverText.icon(item.group))
                 }
                 Card("Owner") {
                     KeyValueRow(key: "App", value: found.group.displayName)
-                    KeyValueRow(key: "Bundle ID", value: found.group.appID, mono: true)
-                    KeyValueRow(key: "Confidence", value: found.group.confidence.title)
-                    KeyValueRow(key: "Allowed root", value: Format.abbreviated(item.allowedRoot), mono: true)
+                    KeyValueRow(key: "Match", value: found.group.confidence.title)
                     NavRow(icon: "square.stack", title: "All leftovers of \(found.group.displayName)", value: "\(found.group.items.count) · \(Format.bytes(found.group.bytes))", route: .apps(.orphanGroup(found.group.appID)))
                 }
                 HStack {
@@ -453,11 +451,11 @@ struct LeftoverIcon: View {
                     }
             } else {
                 let tint = LeftoverText.tint(group.confidence)
-                RoundedRectangle(cornerRadius: 7)
+                Box()
                     .fill(tint.opacity(0.16))
-                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(tint.opacity(0.35), lineWidth: 1))
+                    .overlay(Box().strokeBorder(tint.opacity(0.35), lineWidth: 1))
                     .overlay(
-                        Image(systemName: LeftoverText.icon(group.locations.first ?? ""))
+                        Image(icon: LeftoverText.icon(group.locations.first ?? ""))
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(tint)
                     )

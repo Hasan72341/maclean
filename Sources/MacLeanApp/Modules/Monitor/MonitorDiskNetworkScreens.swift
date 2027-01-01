@@ -20,8 +20,8 @@ struct MonitorDiskScreen: View {
                     label: { MonitorFmt.cpu($0.s.disk.usedFraction) }
                 )
                 TileGrid {
-                    LiveStatTile(label: "Used", icon: "internaldrive", tint: facts.diskTint, value: { Format.bytes($0.s.disk.used) })
-                    LiveStatTile(label: "Free", tint: Theme.success, value: { Format.bytes($0.s.disk.available) }, detail: { _ in "incl. purgeable space" })
+                    LiveStatTile(label: "Used", icon: "internaldrive", liveTint: Levels.disk, value: { Format.bytes($0.s.disk.used) })
+                    LiveStatTile(label: "Free", liveTint: Levels.disk, value: { Format.bytes($0.s.disk.available) }, detail: { _ in "incl. purgeable space" })
                     LiveStatTile(label: "Important avail.", value: { Format.bytes($0.s.disk.availableImportant) }, detail: { _ in "what macOS can free for you" })
                     LiveStatTile(label: "Capacity", value: { Format.bytes($0.s.disk.total) })
                 }
@@ -34,7 +34,7 @@ struct MonitorDiskScreen: View {
             }
             TileGrid {
                 LiveStatTile(label: "Read", icon: "arrow.down.doc", tint: Theme.info, value: { Format.rate($0.s.disk.readPerSec) }, history: { $0.monitor.diskReadHistory })
-                LiveStatTile(label: "Write", icon: "arrow.up.doc", tint: Theme.warning, value: { Format.rate($0.s.disk.writePerSec) }, history: { $0.monitor.diskWriteHistory })
+                LiveStatTile(label: "Write", icon: "arrow.up.doc", tint: Theme.look, value: { Format.rate($0.s.disk.writePerSec) }, history: { $0.monitor.diskWriteHistory })
                 LiveStatTile(label: "Read since boot", value: { Format.bytes($0.s.disk.totalRead) })
                 LiveStatTile(label: "Written since boot", value: { Format.bytes($0.s.disk.totalWritten) })
             }
@@ -43,7 +43,7 @@ struct MonitorDiskScreen: View {
                     spec: LiveChartSpec(
                         series: [
                             .init(label: "Read", color: { _ in Theme.info }, values: { $0.monitor.diskReadHistory }),
-                            .init(label: "Write", color: { _ in Theme.warning }, values: { $0.monitor.diskWriteHistory }),
+                            .init(label: "Write", color: { _ in Theme.second }, values: { $0.monitor.diskWriteHistory }),
                         ],
                         format: { Format.rate($0) }
                     ),
@@ -55,11 +55,11 @@ struct MonitorDiskScreen: View {
                     RefreshLine(state: store.trashState) { Task { await store.loadTrash(force: true) } }
                     HStack(alignment: .firstTextBaseline) {
                         Text(store.trash.map { Format.bytes($0.bytes) } ?? "—")
-                            .font(.system(size: 26, weight: .semibold, design: .rounded)).monospacedDigit()
+                            .font(Typeface.font(26, .bold)).monospacedDigit()
                         Text("in ~/.Trash").font(Type.text(11)).foregroundStyle(Theme.muted)
                         Spacer()
                         ConfirmButton(
-                            title: "Empty Trash",
+                            title: SelectionDockView.label("Delete", bytes: store.trash?.bytes ?? 0),
                             message: "Permanently deletes \(store.trash.map { "\(Format.count($0.files)) files (\(Format.bytes($0.bytes)))" } ?? "everything") in your Trash. This cannot be undone.",
                             kind: .destructive,
                             disabled: store.actionBusy || (store.trash?.bytes ?? 0) == 0
@@ -75,7 +75,7 @@ struct MonitorDiskScreen: View {
                         Text("No local snapshots on the startup disk.").font(Type.text(12)).foregroundStyle(Theme.muted)
                     }
                     ForEach(store.snapshots.prefix(8), id: \.self) { name in
-                        Text(name).font(Type.mono(10)).foregroundStyle(Theme.ink).textSelection(.enabled)
+                        Text(name).font(Type.number(10)).foregroundStyle(Theme.ink).textSelection(.enabled)
                     }
                     if !store.snapshots.isEmpty {
                         NavRow(icon: "clock.arrow.circlepath", title: "Thin snapshots in Performance", subtitle: "snapshots hold purgeable space", tint: Theme.success) { Navigator.shared.go(.performance) }
@@ -83,14 +83,14 @@ struct MonitorDiskScreen: View {
                 }
             }
             VStack(spacing: 8) {
-                NavRow(icon: "externaldrive", title: "All volumes", subtitle: "internal, external and network disks", value: store.volumesState.loadedAt == nil ? nil : "\(store.volumes.count)", tint: Theme.warning, route: .monitor(.volumes))
+                NavRow(icon: "externaldrive", title: "All volumes", subtitle: "internal, external and network disks", value: store.volumesState.loadedAt == nil ? nil : "\(store.volumes.count)", tint: Theme.look, route: .monitor(.volumes))
                 NavRow(
                     icon: "arrow.left.arrow.right", title: "Disk activity", subtitle: "throughput history",
                     liveValue: { Format.rate($0.s.disk.readPerSec + $0.s.disk.writePerSec) }, liveSample: "000.0 MB/s",
                     tint: Theme.info, route: .monitor(.diskIO)
                 )
-                NavRow(icon: "internaldrive", title: "Free up space", subtitle: "Space & Files: large files, duplicates", tint: Theme.accent) { Navigator.shared.go(.space) }
-                NavRow(icon: "archivebox", title: "Clean junk", subtitle: "Smart Scan caches and logs", tint: Theme.accent) { Navigator.shared.go(.cleanup) }
+                NavRow(icon: "internaldrive", title: "Free up space", subtitle: "Storage: large files, duplicates", tint: Theme.accent) { Navigator.shared.go(.space) }
+                NavRow(icon: Glyph.broom.rawValue, title: "Clean junk", subtitle: "Smart Scan caches and logs", tint: Theme.accent) { Navigator.shared.go(.cleanup) }
             }
         }
         .task {
@@ -112,7 +112,7 @@ struct MonitorDiskIOScreen: View {
         ScreenScaffold("Disk Activity", subtitle: "Read and write throughput") {
             TileGrid {
                 LiveStatTile(label: "Read now", tint: Theme.info, value: { Format.rate($0.s.disk.readPerSec) }, history: { $0.monitor.diskReadHistory })
-                LiveStatTile(label: "Write now", tint: Theme.warning, value: { Format.rate($0.s.disk.writePerSec) }, history: { $0.monitor.diskWriteHistory })
+                LiveStatTile(label: "Write now", tint: Theme.look, value: { Format.rate($0.s.disk.writePerSec) }, history: { $0.monitor.diskWriteHistory })
                 LiveStatTile(label: "Peak read", value: { Format.rate($0.monitor.diskReadHistory.max() ?? 0) })
                 LiveStatTile(label: "Peak write", value: { Format.rate($0.monitor.diskWriteHistory.max() ?? 0) })
                 LiveStatTile(
@@ -134,7 +134,7 @@ struct MonitorDiskIOScreen: View {
             Card("Write") {
                 VStack(alignment: .leading, spacing: 8) {
                     LiveChartView(
-                        spec: LiveChartSpec(series: [.init(label: "Write", color: { _ in Theme.warning }, values: { $0.monitor.diskWriteHistory })], format: { Format.rate($0) }),
+                        spec: LiveChartSpec(series: [.init(label: "Write", color: { _ in Theme.accent }, values: { $0.monitor.diskWriteHistory })], format: { Format.rate($0) }),
                         height: 130
                     )
                     LiveStatsLine(values: { $0.monitor.diskWriteHistory }, format: { Format.rate($0) })
@@ -143,14 +143,19 @@ struct MonitorDiskIOScreen: View {
             Card("Combined") {
                 LiveStatsLine(values: { zip($0.monitor.diskReadHistory, $0.monitor.diskWriteHistory).map { $0 + $1 } }, format: { Format.rate($0) })
             }
+            Card("Free space · live") {
+                LiveChartView(
+                    spec: LiveChartSpec(
+                        series: [.init(label: "Free", color: { _ in Theme.success }, values: { _ in SpaceStore.shared.freeHistory })],
+                        format: { Format.bytes(Int64($0)) }
+                    ),
+                    height: 110
+                )
+            }
             Card("Since boot") {
                 VStack(spacing: 2) {
-                    LiveKeyValueRow(key: "Bytes read") { "\(Format.bytes($0.s.disk.totalRead)) (\(CountFormat.string($0.s.disk.totalRead)) B)" }
-                    LiveKeyValueRow(key: "Bytes written") { "\(Format.bytes($0.s.disk.totalWritten)) (\(CountFormat.string($0.s.disk.totalWritten)) B)" }
-                    LiveKeyValueRow(key: "Write / read ratio") { source in
-                        let disk = source.s.disk
-                        return disk.totalRead > 0 ? String(format: "%.2f", Double(disk.totalWritten) / Double(disk.totalRead)) : "—"
-                    }
+                    LiveKeyValueRow(key: "Bytes read") { "\(Format.bytes($0.s.disk.totalRead))" }
+                    LiveKeyValueRow(key: "Bytes written") { "\(Format.bytes($0.s.disk.totalWritten))" }
                     LiveKeyValueRow(key: "Uptime") { Format.duration($0.s.uptime) }
                 }
             }
@@ -173,7 +178,7 @@ struct MonitorVolumesScreen: View {
                 StatTile(label: "Volumes", value: "\(store.volumes.count)", icon: "externaldrive")
                 StatTile(label: "Total capacity", value: Format.bytes(total))
                 StatTile(label: "Total free", value: Format.bytes(free), tint: Theme.success)
-                StatTile(label: "Ejectable", value: "\(store.volumes.filter { $0.isEjectable || $0.isRemovable }.count)", tint: Theme.warning)
+                StatTile(label: "Ejectable", value: "\(store.volumes.filter { $0.isEjectable || $0.isRemovable }.count)", tint: Theme.look)
             }
             switch store.volumesState {
             case .loading(let text) where store.volumes.isEmpty:
@@ -196,7 +201,7 @@ struct MonitorVolumesScreen: View {
                                             Text(volume.format).font(Type.text(11)).foregroundStyle(Theme.muted)
                                             if volume.isRoot { RiskBadge(text: "startup", tint: Theme.info) }
                                             if volume.isReadOnly { RiskBadge(text: "read-only", tint: Theme.muted) }
-                                            if volume.isEjectable || volume.isRemovable { RiskBadge(text: "ejectable", tint: Theme.warning) }
+                                            if volume.isEjectable || volume.isRemovable { RiskBadge(text: "ejectable", tint: Theme.look) }
                                             Spacer()
                                         }
                                         BarRow(label: volume.path, value: Double(volume.used), total: Double(max(1, volume.total)),
@@ -228,7 +233,7 @@ struct MonitorVolumeDetailScreen: View {
                     TileGrid {
                         StatTile(label: "Capacity", value: Format.bytes(volume.total), icon: "externaldrive")
                         StatTile(label: "Used", value: Format.bytes(volume.used), tint: MonitorFmt.tint(forFraction: volume.usedFraction))
-                        StatTile(label: "Free", value: Format.bytes(volume.available), tint: Theme.success)
+                        StatTile(label: "Free", value: Format.bytes(volume.available), tint: Theme.load(volume.usedFraction))
                         StatTile(label: "Important avail.", value: Format.bytes(volume.availableImportant))
                     }
                 }
@@ -240,16 +245,11 @@ struct MonitorVolumeDetailScreen: View {
                 }
                 Card("Properties") {
                     VStack(spacing: 2) {
-                        KeyValueRow(key: "Mount point", value: volume.path, mono: true)
+                        KeyValueRow(key: "Location", value: volume.path, mono: true)
                         KeyValueRow(key: "Format", value: volume.format)
-                        KeyValueRow(key: "UUID", value: volume.uuid ?? "—", mono: true)
                         KeyValueRow(key: "Startup volume", value: volume.isRoot ? "Yes" : "No")
                         KeyValueRow(key: "Internal", value: volume.isInternal ? "Yes" : "No")
-                        KeyValueRow(key: "Local", value: volume.isLocal ? "Yes" : "Network")
-                        KeyValueRow(key: "Removable", value: volume.isRemovable ? "Yes" : "No")
                         KeyValueRow(key: "Ejectable", value: volume.isEjectable ? "Yes" : "No")
-                        KeyValueRow(key: "Read-only", value: volume.isReadOnly ? "Yes" : "No")
-                        KeyValueRow(key: "Bytes free", value: CountFormat.string(volume.available), mono: true)
                     }
                 }
                 Card("Actions") {
@@ -257,7 +257,7 @@ struct MonitorVolumeDetailScreen: View {
                         Button("Open in Finder") { EngineActions.open(volume.path) }
                             .buttonStyle(EditorialButtonStyle(kind: .secondary))
                         if (volume.isEjectable || volume.isRemovable) && !volume.isRoot {
-                            ConfirmButton(title: "Eject", message: "Unmount and eject \(volume.name). Close any files open on it first.", kind: .destructive, disabled: store.actionBusy) {
+                            ConfirmButton(title: "Eject", message: "Unmount and eject \(volume.name). Close any files open on it first.", kind: .secondary, disabled: store.actionBusy) {
                                 Task { await store.eject(volume) }
                             }
                         } else {
@@ -269,7 +269,7 @@ struct MonitorVolumeDetailScreen: View {
                 }
                 if !store.lastFailures.isEmpty { FailureList(failures: store.lastFailures) }
                 if volume.isRoot {
-                    NavRow(icon: "internaldrive", title: "Free up space on this disk", subtitle: "Space & Files", tint: Theme.accent) { Navigator.shared.go(.space) }
+                    NavRow(icon: "internaldrive", title: "Free up space on this disk", subtitle: "Storage", tint: Theme.accent) { Navigator.shared.go(.space) }
                 }
             } else if store.volumesState.isLoading {
                 LoadingPanel(text: "Reading volume…")
@@ -358,19 +358,19 @@ struct MonitorNetworkScreen: View {
                                 )
                                 LiveSlot(content: .spark(tint: { _ in Theme.success }, values: { $0.store.interfaceRx[name] ?? [] }))
                                     .frame(width: 90, height: 24)
-                                LiveText(.mono(10), color: { _ in Theme.muted }, width: .fixed(80), align: .trailing) {
+                                LiveText(.number(10), color: { _ in Theme.muted }, width: .fixed(80), align: .trailing) {
                                     Format.rate($0.store.interfaceRx[name]?.last ?? 0)
                                 }
                             }
                             .padding(10)
                             .padding(.trailing, 16)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.canvas))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.line))
+                            .background(Box().fill(Theme.canvas))
+                            .overlay(Box().stroke(Theme.line))
                         }
                     }
                 }
             }
-            NavRow(icon: "hand.raised", title: "Network privacy", subtitle: "Clear browser data and Wi-Fi history in Privacy", tint: Theme.warning) { Navigator.shared.go(.privacy) }
+            NavRow(icon: "hand.raised", title: "Network privacy", subtitle: "Clear browser data and Wi-Fi history in Privacy", tint: Theme.look) { Navigator.shared.go(.privacy) }
         }
         .task { await store.loadInterfaces() }
     }
@@ -422,7 +422,6 @@ struct MonitorInterfaceScreen: View {
                         ForEach(info.ipv4, id: \.self) { KeyValueRow(key: "IPv4", value: $0, mono: true) }
                         ForEach(info.ipv6, id: \.self) { KeyValueRow(key: "IPv6", value: $0, mono: true) }
                         KeyValueRow(key: "Hardware address", value: info.mac ?? "—", mono: true)
-                        KeyValueRow(key: "MTU", value: info.mtu.map { "\($0)" } ?? "—")
                         KeyValueRow(key: "Link speed", value: info.baudrate.flatMap { $0 > 0 ? "\(Format.count(Int($0 / 1_000_000))) Mbit/s" : nil } ?? "—")
                         KeyValueRow(key: "State", value: "\(info.isUp ? "Up" : "Down")\(info.isRunning ? ", running" : "")")
                     } else if store.interfacesState.isLoading {

@@ -7,7 +7,6 @@ struct CleanupOptionsScreen: View {
     @ObservedObject private var rules = RuleLab.shared
     @ObservedObject private var store = CleanupStore.shared
     @ObservedObject private var settings = SettingsStore.shared
-    @ObservedObject private var trace = ScanTrace.shared
 
     var body: some View {
         ScreenScaffold("Scan Options", subtitle: "Saved automatically and used by every scan and clean") {
@@ -30,8 +29,7 @@ struct CleanupOptionsScreen: View {
                         }
                     )) {
                         HStack {
-                            Label(category.title, systemImage: CleanupText.icon(category))
-                            Text("· \(EngineRules.all.filter { $0.category == category }.count) active rules").foregroundStyle(Theme.muted)
+                            Label(category.title, icon: CleanupText.icon(category))
                         }
                     }
                     .toggleStyle(EditorialToggleStyle())
@@ -46,17 +44,8 @@ struct CleanupOptionsScreen: View {
                 }
                 Text("Applies to the next scan.").font(Type.text(11)).foregroundStyle(Theme.faint)
             }
-            Card("Scan log detail") {
-                Picker("Verbosity", selection: $trace.verbosity) {
-                    ForEach(ScanVerbosity.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                Text(trace.verbosity.blurb).font(Type.text(11)).foregroundStyle(Theme.muted)
-                Text("Logs of the last 20 scans: ~/Library/Application Support/MacLean/scan-logs").font(Type.text(11)).foregroundStyle(Theme.faint)
-            }
             Card("Rules") {
-                NavRow(icon: "books.vertical", title: "Edit rules", subtitle: "Turn rules on or off, change risk, auto-select and exclusions, or add your own", value: "\(EngineRules.all.count) active", tint: Theme.info, route: .cleanup(.rulesCatalog))
+                NavRow(icon: "list.bullet.rectangle.portrait", title: "Edit rules", subtitle: "Turn rules on or off, change risk, auto-select and exclusions, or add your own", tint: Theme.info, route: .cleanup(.rulesCatalog))
             }
             Card("Safety") {
                 Toggle("Include caution items in lists and totals", isOn: $store.settings.includeCaution).toggleStyle(EditorialToggleStyle())
@@ -77,8 +66,6 @@ struct CleanupHistoryScreen: View {
     var body: some View {
         let entries = log.entries.filter { $0.module == "Cleanup" }
         ScreenScaffold("Cleanup History", subtitle: "Every cleanup run from this section") {
-            Button("Scan log") { nav.push(.cleanup(.scanLog)) }.buttonStyle(EditorialButtonStyle(kind: .ghost))
-        } content: {
             TileGrid {
                 StatTile(label: "Total freed", value: Format.bytes(entries.reduce(0) { $0 + $1.bytes }), tint: Theme.success, icon: "checkmark.circle")
                 StatTile(label: "Cleanups", value: Format.count(entries.count))
@@ -103,7 +90,7 @@ struct CleanupHistoryScreen: View {
                                     Text("\(Format.date(entry.date)) · \(Format.count(entry.items)) items · \(Format.count(entry.failures)) failed").font(Type.text(11)).foregroundStyle(Theme.muted)
                                 }
                                 Spacer()
-                                Text(Format.bytes(entry.bytes)).font(Type.mono(12, weight: .semibold)).monospacedDigit()
+                                Text(Format.bytes(entry.bytes)).font(Type.number(12, weight: .semibold)).monospacedDigit()
                                 Image(systemName: expanded == entry.id ? "chevron.up" : "chevron.down").font(.system(size: 10)).foregroundStyle(Theme.faint)
                             }
                             .contentShape(Rectangle())
@@ -129,51 +116,3 @@ struct CleanupHistoryScreen: View {
     }
 }
 
-// MARK: - Scan log
-
-struct CleanupScanLogScreen: View {
-    @ObservedObject private var store = CleanupStore.shared
-
-    var body: some View {
-        let log = store.scanLog
-        ScreenScaffold("Scan Log", subtitle: "Recent Smart Scans on this Mac") {
-            ConfirmButton(title: "Clear log", message: "Remove the scan log. Files are not affected.", kind: .ghost, disabled: log.isEmpty) {
-                store.clearScanLog()
-            }
-        } content: {
-            TileGrid {
-                StatTile(label: "Scans", value: Format.count(log.count))
-                StatTile(label: "Average found", value: Format.bytes(log.isEmpty ? 0 : log.reduce(0) { $0 + $1.bytes } / Int64(log.count)))
-                StatTile(label: "Average time", value: log.isEmpty ? "—" : Format.duration(log.reduce(0) { $0 + $1.duration } / Double(log.count)))
-                StatTile(label: "Peak", value: Format.bytes(log.map(\.bytes).max() ?? 0), tint: Theme.accent)
-            }
-            if log.count > 1 {
-                Card("Found per scan") {
-                    LiveChart(series: [
-                        .init(values: log.reversed().map { Double($0.bytes) / 1_048_576 }, color: Theme.accent, label: "Found (MB)"),
-                        .init(values: log.reversed().map { Double($0.recommendedBytes) / 1_048_576 }, color: Theme.success, label: "Recommended (MB)", fill: false),
-                    ], capacity: max(log.count, 2), format: { String(format: "%.0f", $0) })
-                }
-            }
-            if log.isEmpty {
-                EmptyPanel(icon: "waveform.path.ecg", title: "No scans recorded")
-            }
-            ForEach(log) { record in
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(Format.date(record.date)).font(Type.text(12, weight: .medium)).foregroundStyle(Theme.ink)
-                        Text("\(Format.count(record.items)) items · \(Format.count(record.files)) files · \(Format.duration(record.duration))").font(Type.text(11)).foregroundStyle(Theme.muted)
-                    }
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text(Format.bytes(record.bytes)).font(Type.mono(12, weight: .semibold)).monospacedDigit()
-                        Text("\(Format.bytes(record.recommendedBytes)) recommended").font(Type.text(10)).foregroundStyle(Theme.success)
-                    }
-                }
-                .padding(10)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.canvas))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.line))
-            }
-        }
-    }
-}

@@ -19,13 +19,13 @@ enum LensChartStyle: String, CaseIterable, Identifiable {
 enum LensColors {
     static func kind(_ kind: LensKind) -> Color {
         switch kind {
-        case .apps: return Theme.info
-        case .video: return Theme.accent
-        case .audio: return Theme.plum
-        case .images: return Theme.success
-        case .documents: return Theme.warning
-        case .archives: return Theme.danger
-        case .developer: return Theme.sand
+        case .apps: return Theme.ramp[1]
+        case .video: return Theme.ramp[0]
+        case .audio: return Theme.ramp[4]
+        case .images: return Theme.ramp[2]
+        case .documents: return Theme.ramp[3]
+        case .archives: return Theme.ramp[5]
+        case .developer: return Theme.ramp[1]
         case .other: return Theme.faint
         }
     }
@@ -36,12 +36,12 @@ enum LensColors {
         if item.isDirectory { return item.isPackage ? "shippingbox" : "folder.fill" }
         switch item.kind {
         case .apps: return "app"
-        case .video: return "film"
+        case .video: return "play.rectangle"
         case .audio: return "music.note"
         case .images: return "photo"
         case .documents: return "doc.text"
-        case .archives: return "archivebox"
-        case .developer: return "chevron.left.forwardslash.chevron.right"
+        case .archives: return "doc.zipper"
+        case .developer: return Glyph.developer.rawValue
         case .other: return "doc"
         }
     }

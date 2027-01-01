@@ -24,7 +24,7 @@ pub const KNOWN_FLAGS: &[&str] = &[
     "--include-library", "--info", "--install", "--interval", "--json", "--keep", "--keep-bytes",
     "--keep-data", "--large-bytes", "--last-used", "--library", "--limit", "--link", "--list",
     "--max-distance", "--memory", "--min-bytes", "--min-size", "--mode", "--moves-file",
-    "--nightly", "--no-bundled-rules", "--no-cache", "--no-corpus-yara", "--no-document-versions",
+    "--nightly", "--no-apps", "--no-bundled-rules", "--no-cache", "--no-corpus-yara", "--no-document-versions",
     "--no-input", "--no-mail", "--no-permissions", "--no-photos", "--no-prompt", "--no-resign",
     "--no-system", "--older-than", "--outdated", "--outside-home", "--owner", "--path", "--paths",
     "--permanent", "--preview", "--preview-accuracy", "--proc-cpu-alerts", "--proc-cpu-window",

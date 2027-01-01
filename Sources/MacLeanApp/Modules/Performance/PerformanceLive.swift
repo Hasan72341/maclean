@@ -10,37 +10,12 @@ extension PerformanceColors {
     @MainActor
     static var liveMemoryBar: LiveStackedBar {
         LiveStackedBar(segments: [
-            .init("App", color: Theme.accent, value: { Double($0.s.memory.appMemory) }, text: { Format.memory($0.s.memory.appMemory) }),
-            .init("Wired", color: Theme.danger, value: { Double($0.s.memory.wired) }, text: { Format.memory($0.s.memory.wired) }),
-            .init("Compressed", color: Theme.info, value: { Double($0.s.memory.compressed) }, text: { Format.memory($0.s.memory.compressed) }),
-            .init("Cached", color: Theme.warning, value: { Double($0.s.memory.cached) }, text: { Format.memory($0.s.memory.cached) }),
-            .init("Free", color: Theme.success, value: { Double($0.s.memory.free) }, text: { Format.memory($0.s.memory.free) }),
+            .init("App", color: Theme.ramp[0], value: { Double($0.s.memory.appMemory) }, text: { Format.memory($0.s.memory.appMemory) }),
+            .init("Wired", color: Theme.ramp[1], value: { Double($0.s.memory.wired) }, text: { Format.memory($0.s.memory.wired) }),
+            .init("Compressed", color: Theme.ramp[2], value: { Double($0.s.memory.compressed) }, text: { Format.memory($0.s.memory.compressed) }),
+            .init("Cached", color: Theme.ramp[3], value: { Double($0.s.memory.cached) }, text: { Format.memory($0.s.memory.cached) }),
+            .init("Free", color: Theme.ramp[5], value: { Double($0.s.memory.free) }, text: { Format.memory($0.s.memory.free) }),
         ], total: { Double($0.s.memory.total) })
-    }
-
-    /// Used, compressed and swapped memory against what is installed.
-    @MainActor
-    static var memoryChart: LiveChartSpec {
-        LiveChartSpec(
-            series: [
-                .init(label: "Used", color: { _ in Theme.accent }, values: { $0.monitor.memoryBytesHistory }),
-                .init(label: "Compressed", color: { _ in Theme.info }, values: { $0.monitor.compressedHistory }),
-                .init(label: "Swap", color: { _ in Theme.warning }, fill: false, values: { $0.monitor.swapHistory }),
-            ],
-            liveMax: { Double($0.s.memory.total) }, format: { Format.memory(Int64($0)) }
-        )
-    }
-
-    /// User and system time as shares of all cores.
-    @MainActor
-    static var cpuChart: LiveChartSpec {
-        LiveChartSpec(
-            series: [
-                .init(label: "User", color: { _ in Theme.accent }, values: { $0.monitor.cpuUserHistory }),
-                .init(label: "System", color: { _ in Theme.info }, values: { $0.monitor.cpuSystemHistory }),
-            ],
-            maxValue: 1, format: { Format.percent($0) }
-        )
     }
 }
 
@@ -60,12 +35,7 @@ struct PerformanceProcessBar: View {
     var opens = true
     @EnvironmentObject private var nav: Navigator
 
-    /// Colours a bar by how busy its process is.
-    @MainActor static let byLoad: @MainActor (ProcessSample) -> Color = { PerformanceColors.load($0.cpu / 100) }
     @MainActor static let cpuAndMemory: @MainActor (ProcessSample) -> String = { String(format: "%.1f%% · %@", $0.cpu, Format.memory($0.memory)) }
-    @MainActor static let cpuOnly: @MainActor (ProcessSample) -> String = { String(format: "%.1f%%", $0.cpu) }
-    @MainActor static let memoryOnly: @MainActor (ProcessSample) -> String = { Format.memory($0.memory) }
-    @MainActor static let inInfo: @MainActor (ProcessSample) -> Color = { _ in Theme.info }
 
     var body: some View {
         let row = LiveBarRow(
@@ -76,7 +46,7 @@ struct PerformanceProcessBar: View {
         )
         if opens {
             Button {
-                if let pid = process()?.pid { nav.push(.performance(.processDetail(pid))) }
+                if let pid = process()?.pid { nav.push(.monitor(.processDetail(Int(pid)))) }
             } label: {
                 row
                     .padding(.trailing, 15)
@@ -104,7 +74,7 @@ extension PerformanceProcessBar {
             process: { MonitorRankedProcessBar.process(rank, order) },
             fraction: { MonitorRankedProcessBar.fraction(rank, order) },
             label: label, value: value, tint: tint,
-            placeholder: rank == 0 ? "Sampling processes…" : ""
+            placeholder: rank == 0 ? "Reading processes…" : ""
         )
     }
 
@@ -224,36 +194,3 @@ final class PerformanceProcessModel: ObservableObject {
     }
 }
 
-// MARK: - One process
-
-/// What the detail screen of a process is laid out from: its name, its owner
-/// and whether it is still running. Announced when one of them changes; its
-/// CPU and memory are live slots.
-@MainActor
-final class PerformanceProcessFocus: ObservableObject {
-    struct Shape: Equatable {
-        var name: String?
-        var user: String?
-        var running = false
-        /// The monitor has listed the processes, so "not running" means it has gone.
-        var listed = false
-    }
-
-    let pid: Int32
-    @Published private(set) var shape = Shape()
-    private var watch: AnyCancellable?
-
-    init(pid: Int32) {
-        self.pid = pid
-        watch = SystemMonitor.shared.processUpdates.sink { [weak self] _ in
-            MainActor.assumeIsolated { self?.settle() }
-        }
-        settle()
-    }
-
-    private func settle() {
-        let sample = LiveProcesses.shared.process(pid)
-        let next = Shape(name: sample?.name, user: sample?.user, running: sample != nil, listed: !LiveProcesses.shared.all.isEmpty)
-        if next != shape { shape = next }
-    }
-}

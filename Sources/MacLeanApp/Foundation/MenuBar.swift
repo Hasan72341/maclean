@@ -69,13 +69,13 @@ final class MenuBarSettings: ObservableObject {
             case .metrics: return "waveform.path.ecg"
             case .battery: return "battery.75"
             case .actions: return "bolt"
-            case .apps: return "square.stack.3d.up"
+            case .apps: return "square.grid.2x2"
             }
         }
     }
 
     func applyActivationPolicy() {
-        guard NSApp != nil else { return }
+        guard NSApp != nil, SmokeTest.directory == nil else { return }
         let wanted: NSApplication.ActivationPolicy = showInDock ? .regular : .accessory
         guard NSApp.activationPolicy() != wanted else { return }
         NSApp.setActivationPolicy(wanted)
@@ -123,18 +123,18 @@ final class MenuBarSettings: ObservableObject {
     }
 }
 
-/// MacLean's menu bar mark: a serif "m" with the logo's dot, drawn as a
+/// MacLean's menu bar mark: the wordmark's "m.", drawn as a
 /// template image so macOS tints it for light, dark and highlighted bars.
 enum MenuBarIcon {
     static let image: NSImage = {
         let size = NSSize(width: 17, height: 16)
         let image = NSImage(size: size, flipped: false) { _ in
-            let font = NSFont(name: "Georgia-Bold", size: 15) ?? .boldSystemFont(ofSize: 15)
+            let font = Typeface.nsFont(16, .heavy)
             let m = NSAttributedString(string: "m", attributes: [.font: font, .foregroundColor: NSColor.black])
             let bounds = m.size()
             m.draw(at: NSPoint(x: 0, y: (size.height - bounds.height) / 2 + 0.5))
             NSColor.black.setFill()
-            NSBezierPath(ovalIn: NSRect(x: bounds.width + 0.6, y: 3, width: 3, height: 3)).fill()
+            NSBezierPath(rect: NSRect(x: bounds.width + 0.4, y: 3.5, width: 3, height: 3)).fill()
             return true
         }
         image.isTemplate = true
@@ -269,6 +269,8 @@ struct MenuBarPanel: View {
     @State private var snapshot = SystemMonitor.shared.latest
     @State private var busy: String?
     @State private var note: String?
+    /// The row whose delete button was pressed once and waits for the second press.
+    @State private var asked: (row: String, at: Date)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -314,19 +316,18 @@ struct MenuBarPanel: View {
     private var header: some View {
         HStack(spacing: 10) {
             HStack(spacing: 0) {
-                Text("maclean").font(.custom("Georgia", size: 20)).foregroundStyle(Theme.ink)
-                Text(".").font(.custom("Georgia", size: 20)).foregroundStyle(Theme.accent)
+                Wordmark(size: 20)
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 0) {
                 Text("\(snapshot.healthScore)")
-                    .font(Type.mono(16, weight: .semibold))
+                    .font(Type.number(16, weight: .semibold))
                     .foregroundStyle(Self.health(snapshot.healthScore))
-                Text("HEALTH").font(Type.mono(8)).tracking(0.8).foregroundStyle(Theme.faint)
+                Text("Health").font(Type.number(8)).foregroundStyle(Theme.faint)
             }
             .contentShape(Rectangle())
             .help("System health from CPU, memory pressure, disk space, thermal state and swap")
-            .onTapGesture { open(.dashboard, .monitor(.healthScore)) }
+            .actsAsButton("Health \(snapshot.healthScore)") { open(.dashboard, .monitor(.healthScore)) }
         }
     }
 
@@ -340,7 +341,7 @@ struct MenuBarPanel: View {
             tile(
                 "Memory", value: Format.memory(snapshot.memory.used),
                 detail: "\(snapshot.memory.pressureTitle) · of \(Format.memory(snapshot.memory.total))",
-                tint: Self.tint(snapshot.memory.usedFraction), history: SystemMonitor.shared.memoryHistory, max: 1
+                tint: Theme.pressure(snapshot.memory.pressureLevel), history: SystemMonitor.shared.memoryHistory, max: 1
             ) { open(.dashboard, .monitor(.memoryOverview)) }
             tile(
                 "Disk free", value: Format.bytes(Self.free(snapshot)),
@@ -367,21 +368,21 @@ struct MenuBarPanel: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(alerts > 0 ? "\(alerts) threat alert\(alerts == 1 ? "" : "s")" : (running ? "Real-time protection on" : (connecting ? "Real-time protection" : "Real-time protection off")))
                     .font(Type.text(12, weight: .semibold)).foregroundStyle(Theme.ink)
-                Text(running ? "Watching \(status?.watchedPaths.count ?? 0) folders · corpus v\(status?.corpusVersion ?? "–")\(status?.lastScan.map { " · checked " + Format.relative($0) } ?? "")"
-                     : (connecting ? "Connecting to the background agent…" : (protection.agentInstalled ? "The background agent is idle" : "Background agent not installed")))
-                    .font(Type.mono(10)).foregroundStyle(Theme.muted).lineLimit(1)
+                Text(running ? "Watching \(status?.watchedPaths.count ?? 0) folders\(status?.lastScan.map { " · checked " + Format.relative($0) } ?? "")"
+                     : (connecting ? "Connecting…" : (protection.agentInstalled ? "Off" : "Not set up")))
+                    .font(Type.text(11)).foregroundStyle(Theme.muted).lineLimit(1)
             }
             Spacer()
             if alerts > 0 {
-                Button("Review") { open(.protection, .protection(.alerts)) }.buttonStyle(MenuButtonStyle(kind: .danger))
+                Button("Review") { open(.protection, .protection(.alerts)) }.buttonStyle(MenuButtonStyle(kind: .primary))
             } else if !running && !connecting {
                 Button("Turn On") { protection.start() }.buttonStyle(MenuButtonStyle(kind: .primary))
                     .disabled(!protection.agentInstalled)
             }
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 9).fill(Theme.canvas))
-        .overlay(RoundedRectangle(cornerRadius: 9).stroke(alerts > 0 ? Theme.danger.opacity(0.6) : Theme.line))
+        .background(Box().fill(Theme.canvas))
+        .overlay(Box().stroke(alerts > 0 ? Theme.danger.opacity(0.6) : Theme.line))
     }
 
     /// The graph keeps the last minute, against `max` or, without one, its own largest value.
@@ -391,20 +392,20 @@ struct MenuBarPanel: View {
     ) -> some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(title.uppercased()).font(Type.mono(9)).tracking(0.8).foregroundStyle(Theme.muted)
+                Text(title).font(Type.number(9)).foregroundStyle(Theme.muted)
                 Text(value)
-                    .font(Type.mono(15, weight: .semibold))
+                    .font(Type.number(15, weight: .semibold))
                     .foregroundStyle(Theme.ink)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                 Text(detail).font(Type.text(10)).foregroundStyle(Theme.muted).lineLimit(1)
-                MenuSparkline(values: history, peak: max, tint: tint)
+                MenuSparkline(values: history, peak: max, tint: Theme.lead(tint))
                     .frame(height: 22)
             }
             .padding(9)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 9).fill(Theme.canvas))
-            .overlay(RoundedRectangle(cornerRadius: 9).stroke(Theme.line))
+            .background(Box().fill(Theme.canvas))
+            .overlay(Box().stroke(Theme.line))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -415,13 +416,13 @@ struct MenuBarPanel: View {
             if let battery = snapshot.battery {
                 let level = battery.percent <= 10 ? 0 : (battery.percent <= 50 ? 1 : 2)
                 Image(systemName: battery.isCharging ? "battery.100.bolt" : ["battery.0", "battery.25", "battery.75"][level])
-                    .foregroundStyle(battery.percent <= 10 && !battery.onAC ? Theme.danger : Theme.success)
-                Text("\(battery.percent)%").font(Type.mono(12, weight: .semibold)).foregroundStyle(Theme.ink)
+                    .foregroundStyle(battery.percent < 20 && !battery.onAC ? Theme.danger : Theme.success)
+                Text("\(battery.percent)%").font(Type.number(12, weight: .semibold)).foregroundStyle(Theme.ink)
                 Text(Self.batteryState(battery)).font(Type.text(11)).foregroundStyle(Theme.muted)
                 Spacer()
                 if let health = battery.healthFraction {
                     Text("health \(Int((health * 100).rounded()))%\(battery.cycleCount.map { " · \($0) cycles" } ?? "")")
-                        .font(Type.mono(10)).foregroundStyle(Theme.muted)
+                        .font(Type.number(10)).foregroundStyle(Theme.muted)
                 }
             }
         }
@@ -433,14 +434,14 @@ struct MenuBarPanel: View {
     private var sentinelRow: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Image(systemName: "trash.slash")
+                Image(icon: "folder.badge.questionmark")
                     .foregroundStyle(Theme.accent)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Sentinel")
                         .font(Type.text(12, weight: .semibold))
                         .foregroundStyle(Theme.ink)
                     Text("Clean leftovers when apps move to Trash")
-                        .font(Type.mono(10))
+                        .font(Type.number(10))
                         .foregroundStyle(Theme.muted)
                         .lineLimit(1)
                 }
@@ -459,8 +460,8 @@ struct MenuBarPanel: View {
             }
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 9).fill(Theme.canvas))
-        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Theme.line))
+        .background(Box().fill(Theme.canvas))
+        .overlay(Box().stroke(Theme.line))
     }
 
     private static func batteryState(_ b: BatterySample) -> String {
@@ -469,8 +470,10 @@ struct MenuBarPanel: View {
 
     private var actions: some View {
         VStack(spacing: 6) {
-            actionRow(icon: "archivebox", title: junkTitle, detail: junkDetail,
+            actionRow(icon: Glyph.system.rawValue, title: junkTitle, detail: junkDetail,
                       button: cleanup.scanState.isLoading ? "Stop" : (cleanup.recommendedBytes > 0 ? "Clean" : "Scan"),
+                      confirm: !cleanup.scanState.isLoading && cleanup.recommendedBytes > 0
+                          ? SelectionDockView.label(SettingsStore.shared.removal.actionTitle, bytes: cleanup.recommendedBytes) : nil,
                       busy: cleanup.cleaning || busy == "junk") {
                 if cleanup.scanState.isLoading { cleanup.stopScan() }
                 else if cleanup.recommendedBytes > 0 { cleanJunk() }
@@ -488,9 +491,9 @@ struct MenuBarPanel: View {
                     busy = nil
                 }
             }
-            actionRow(icon: "trash", title: "Trash",
+            actionRow(icon: Glyph.bin.rawValue, title: "Trash",
                       detail: store.trash.map { "\(Format.bytes($0.bytes)) · \(Format.count($0.files)) files" } ?? "Measuring…",
-                      button: "Empty", busy: busy == "trash", disabled: (store.trash?.bytes ?? 0) == 0) {
+                      button: "Empty", confirm: SelectionDockView.label("Delete", bytes: store.trash?.bytes ?? 0), busy: busy == "trash", disabled: (store.trash?.bytes ?? 0) == 0) {
                 busy = "trash"
                 Task {
                     let freed = store.trash?.bytes ?? 0
@@ -534,25 +537,46 @@ struct MenuBarPanel: View {
         }
     }
 
+    /// A row with one button. With `confirm` the button deletes: the first press
+    /// turns it red and says how much goes, the second one does it.
     private func actionRow(
         icon: String, title: String, detail: String, liveDetail: ((MetricsSnapshot) -> String)? = nil,
-        button: String, busy: Bool, disabled: Bool = false, action: @escaping () -> Void
+        button: String, confirm: String? = nil, busy: Bool, disabled: Bool = false, action: @escaping () -> Void
     ) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon).frame(width: 18).foregroundStyle(Theme.accent)
+        let waiting = confirm != nil && asked?.row == icon
+        return HStack(spacing: 10) {
+            Image(icon: icon).frame(width: 18).foregroundStyle(Theme.accent)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(Type.text(12, weight: .semibold)).foregroundStyle(Theme.ink)
                 if let liveDetail {
-                    Text(liveDetail(snapshot)).font(Type.mono(10)).foregroundStyle(Theme.muted).lineLimit(1)
+                    Text(liveDetail(snapshot)).font(Type.number(10)).foregroundStyle(Theme.muted).lineLimit(1)
                 } else {
-                    Text(detail).font(Type.mono(10)).foregroundStyle(Theme.muted).lineLimit(1)
+                    Text(waiting ? (confirm.flatMap(SelectionDockView.consequence) ?? detail) : detail)
+                        .font(Type.text(11)).foregroundStyle(Theme.muted).lineLimit(1)
                 }
             }
             Spacer()
             if busy {
                 ProgressView().controlSize(.small)
             } else {
-                Button(button, action: action).buttonStyle(MenuButtonStyle(kind: .secondary)).disabled(disabled)
+                Button(waiting ? (confirm ?? button) : button) {
+                    guard confirm != nil else { return action() }
+                    if let asked, asked.row == icon {
+                        // A double-click is one press, not a yes.
+                        guard Date().timeIntervalSince(asked.at) > 0.6 else { return }
+                        self.asked = nil
+                        action()
+                    } else {
+                        let now = Date()
+                        asked = (icon, now)
+                        Task {
+                            try? await Task.sleep(nanoseconds: 6_000_000_000)
+                            if asked?.at == now { asked = nil }
+                        }
+                    }
+                }
+                .buttonStyle(MenuButtonStyle(kind: waiting ? .danger : .secondary))
+                .disabled(disabled)
             }
         }
         .padding(.vertical, 2)
@@ -564,7 +588,7 @@ struct MenuBarPanel: View {
                 Image(systemName: "arrow.down.circle.fill").font(.system(size: 18)).foregroundStyle(Theme.accent)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("MacLean \(updater.release?.version ?? "") is available").font(Type.text(12, weight: .semibold)).foregroundStyle(Theme.ink)
-                    Text("You have \(Updater.currentVersion)").font(Type.mono(10)).foregroundStyle(Theme.muted)
+                    Text("You have \(Updater.currentVersion)").font(Type.number(10)).foregroundStyle(Theme.muted)
                 }
                 Spacer()
                 switch updater.phase {
@@ -590,8 +614,8 @@ struct MenuBarPanel: View {
             }
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 9).fill(Theme.accent.opacity(0.10)))
-        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Theme.accent.opacity(0.35)))
+        .background(Box().fill(Theme.accent.opacity(0.10)))
+        .overlay(Box().stroke(Theme.accent.opacity(0.35)))
     }
 
     private var footer: some View {
@@ -599,7 +623,7 @@ struct MenuBarPanel: View {
             Button("Open MacLean") { openMain() }.buttonStyle(MenuButtonStyle(kind: .primary))
             Spacer()
             Button { open(.settings, .settings(.menuBar)) } label: { Image(systemName: "gearshape") }
-                .buttonStyle(.plain).foregroundStyle(Theme.muted).help("Menu bar settings")
+                .buttonStyle(IconButtonStyle()).foregroundStyle(Theme.muted).help("Menu bar settings")
             Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.plain).font(Type.text(11)).foregroundStyle(Theme.muted)
                 .keyboardShortcut("q")
         }
@@ -609,8 +633,8 @@ struct MenuBarPanel: View {
 
     private static func free(_ s: MetricsSnapshot) -> Int64 { s.disk.availableImportant > 0 ? s.disk.availableImportant : s.disk.available }
     private static func percent(_ v: Double) -> String { "\(Int((v * 100).rounded()))%" }
-    private static func tint(_ v: Double) -> Color { v > 0.85 ? Theme.danger : (v > 0.65 ? Theme.warning : Theme.success) }
-    private static func health(_ score: Int) -> Color { score >= 75 ? Theme.success : (score >= 50 ? Theme.warning : Theme.danger) }
+    private static func tint(_ v: Double) -> Color { Theme.load(v) }
+    private static func health(_ score: Int) -> Color { Theme.health(score) }
 
     private func open(_ section: AppSection, _ route: Route?) {
         Navigator.shared.go(section, route)
@@ -661,12 +685,12 @@ struct MenuBarBusiestApps: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("BUSIEST APPS").font(Type.mono(9)).tracking(0.8).foregroundStyle(Theme.muted)
+                Text("Busiest apps").font(Type.number(9)).foregroundStyle(Theme.muted)
                 Spacer()
-                Button("All", action: showAll).buttonStyle(.plain).font(Type.mono(9)).foregroundStyle(Theme.accent)
+                Button("All", action: showAll).buttonStyle(.plain).font(Type.number(9)).foregroundStyle(Theme.accent)
             }
             if rows.isEmpty {
-                Text("Sampling processes…").font(Type.text(11)).foregroundStyle(Theme.faint)
+                Text("Reading processes…").font(Type.text(11)).foregroundStyle(Theme.faint)
             }
             ForEach(rows) { row in
                 HStack(spacing: 8) {
@@ -677,11 +701,11 @@ struct MenuBarBusiestApps: View {
                     }
                     Text(row.name).font(Type.text(11)).foregroundStyle(Theme.ink).lineLimit(1)
                     Spacer()
-                    Text(String(format: "%.0f%%", row.cpu)).font(Type.mono(10, weight: .semibold)).foregroundStyle(row.cpu > 80 ? Theme.danger : Theme.ink)
-                    Text(Format.memory(row.memory)).font(Type.mono(10)).foregroundStyle(Theme.muted).frame(width: 64, alignment: .trailing)
+                    Text(String(format: "%.0f%%", row.cpu)).font(Type.number(10, weight: .semibold)).foregroundStyle(Theme.ink)
+                    Text(Format.memory(row.memory)).font(Type.number(10)).foregroundStyle(Theme.muted).frame(width: 64, alignment: .trailing)
                 }
                 .contentShape(Rectangle())
-                .onTapGesture { show(row.pid) }
+                .actsAsButton("\(row.name), \(Int(row.cpu)) percent CPU, \(Format.memory(row.memory))") { show(row.pid) }
             }
         }
         // Reading the summary is what asks the monitor for the next list.
@@ -715,9 +739,9 @@ struct MenuButtonStyle: ButtonStyle {
             .font(Type.text(11, weight: .semibold))
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .foregroundStyle(kind == .secondary ? Theme.ink : Theme.paper)
-            .background(RoundedRectangle(cornerRadius: 6).fill(
-                kind == .primary ? Theme.accent : (kind == .danger ? Theme.danger : Theme.line.opacity(0.6))))
+            .foregroundStyle(kind == .secondary ? Theme.ink : (Theme.onRed))
+            .background(Box().fill(
+                kind == .primary ? Theme.blue : (kind == .danger ? Theme.red : Theme.line.opacity(0.6))))
             .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
     }
 }

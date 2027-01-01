@@ -232,7 +232,7 @@ final class MonitorClient: ObservableObject {
 
     func installAgent() async {
         guard let monitor = locateMonitorBinary() else {
-            errorMessage = "maclean-monitor was not found next to the app."
+            errorMessage = "Part of MacLean is missing. Please install it again."
             return
         }
         do {
@@ -254,7 +254,7 @@ final class MonitorClient: ObservableObject {
                 )
             }.value
             guard bootstrap.status == 0 else {
-                errorMessage = "launchctl bootstrap failed: \(bootstrap.stderr)"
+                errorMessage = "Real-time protection could not start. Please try again."
                 return
             }
             _ = await Task.detached {

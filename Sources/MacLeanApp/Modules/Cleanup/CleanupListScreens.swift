@@ -16,17 +16,21 @@ struct CleanupResultsScreen: View {
             } else {
                 let all = store.visibleItems
                 TileGrid {
-                    StatTile(label: "Reclaimable", value: Format.bytes(store.totalBytes), tint: Theme.accent, icon: "archivebox")
+                    StatTile(label: "Reclaimable", value: Format.bytes(store.totalBytes), tint: Theme.accent)
                     StatTile(label: "Items", value: Format.count(all.count), detail: "\(Format.count(store.ruleTallies(all).count)) rules matched")
                     StatTile(label: "Files", value: Format.count(store.totalFiles))
                     StatTile(label: "Selected", value: Format.bytes(store.selectedBytes), detail: "\(Format.count(store.selectedItems.count)) items")
-                    StatTile(label: "Needs review", value: Format.count(store.cautionItems.count), detail: Format.bytes(store.bytes(store.cautionItems)), tint: Theme.warning)
-                    StatTile(label: "Scan time", value: duration, detail: Format.date(store.scanFinished))
+                    StatTile(label: "Needs review", value: Format.count(store.cautionItems.count), detail: Format.bytes(store.bytes(store.cautionItems)), tint: Theme.look)
                 }
-                Card("Per-category scan", trailing: "\(store.progress.count) categories") {
+                VStack(spacing: 8) {
+                    NavRow(icon: "", title: "Review Selection", subtitle: "What goes when you clean", value: Format.bytes(store.selectedBytes), route: .cleanup(.reviewSelection))
+                    NavRow(icon: "", title: "Needs Review", subtitle: "Never selected for you, with the reason",
+                           value: Format.bytes(store.bytes(store.cautionItems)), tint: Theme.look, route: .cleanup(.cautionItems))
+                }
+                Card("By category", trailing: "\(store.progress.count) categories") {
                     ForEach(store.progress) { row in
-                        BarRow(label: "\(row.category.title) · \(Format.count(row.items)) items · \(String(format: "%.1fs", row.seconds))", value: Double(row.bytes), total: Double(max(store.totalBytes, 1)), valueText: Format.bytes(row.bytes), tint: CleanupText.tint(row.category)) {
-                            nav.push(.cleanup(.category(row.category.rawValue)))
+                        BarRow(label: "\(row.category.title) · \(Format.count(row.items)) items", value: Double(row.bytes), total: Double(max(store.totalBytes, 1)), valueText: Format.bytes(row.bytes), tint: CleanupText.tint(row.category)) {
+                            nav.push(.cleanup(CleanupModule.route(for: row.category)))
                         }
                     }
                 }
@@ -48,11 +52,6 @@ struct CleanupResultsScreen: View {
                 CleanupItemList(items: all, activityTitle: "Clean scan results", showCategory: true)
             }
         }
-    }
-
-    private var duration: String {
-        guard let start = store.scanStarted, let end = store.scanFinished else { return "—" }
-        return Format.duration(end.timeIntervalSince(start))
     }
 }
 
@@ -106,7 +105,7 @@ struct CleanupCategoryScreen: View {
                 if category == .large || category == .ai {
                     ageCard(list)
                 }
-                CleanupItemList(items: list, actionTitle: category == .large ? settings.removal.actionTitle : "Clean Selected", activityTitle: "Clean \(category.title.lowercased())")
+                CleanupItemList(items: list, activityTitle: "Clean \(category.title.lowercased())")
             }
         }
     }
@@ -126,7 +125,7 @@ struct CleanupCategoryScreen: View {
         let auto = list.filter { store.isRecommended($0) }
         StatTile(label: "Auto-selected", value: Format.count(auto.count), detail: Format.bytes(store.bytes(auto)), tint: Theme.success)
         let caution = list.filter { $0.risk == .caution }
-        StatTile(label: "Review", value: Format.count(caution.count), detail: Format.bytes(store.bytes(caution)), tint: Theme.warning)
+        StatTile(label: "Review", value: Format.count(caution.count), detail: Format.bytes(store.bytes(caution)), tint: Theme.look)
     }
 
     private func ageCard(_ list: [JunkItem]) -> some View {
@@ -168,22 +167,19 @@ struct CleanupRuleGroupScreen: View {
                     StatTile(label: "Items", value: Format.count(list.count))
                     StatTile(label: "Files", value: Format.count(store.files(list)))
                     StatTile(label: "Selected", value: Format.bytes(store.bytes(selected)), detail: "\(Format.count(selected.count)) items")
-                    StatTile(label: "Risk", value: rule.risk == .safe ? "Safe" : "Review", tint: rule.risk == .safe ? Theme.success : Theme.warning)
-                    StatTile(label: "Mode", value: rule.scanOnly ? "Report" : (rule.autoselect ? "Auto" : "Manual"), detail: CleanupText.mode(rule))
+                    StatTile(label: "Risk", value: rule.risk == .safe ? "Safe" : "Review", tint: rule.risk == .safe ? Theme.success : Theme.look)
                 }
                 Card("Rule") {
-                    KeyValueRow(key: "Identifier", value: rule.id, mono: true)
                     KeyValueRow(key: "Location", value: CleanupText.location(rule), mono: true)
                     KeyValueRow(key: "Matches", value: CleanupText.mode(rule))
                     if rule.risk == .caution {
-                        Text(CleanupText.cautionReason(rule.id)).font(Type.text(11)).foregroundStyle(Theme.warning)
+                        Text(CleanupText.cautionReason(rule.id)).font(Type.text(11)).foregroundStyle(Theme.look)
                     }
-                    NavRow(icon: "info.circle", title: "Full rule details", subtitle: "Roots, excludes, flags", route: .cleanup(.ruleDetail(rule.id)))
                 }
                 if !list.isEmpty {
                     Card("Share of rule", trailing: "top 8") {
                         StackedBar(segments: list.sorted { $0.bytes > $1.bytes }.prefix(8).enumerated().map { index, item in
-                            StackedBar.Segment(label: CleanupText.name(item.path), value: Double(item.bytes), color: [Theme.accent, Theme.info, Theme.success, Theme.warning, Theme.danger, Theme.muted, Theme.faint, Theme.lineStrong][index], text: item.sizeText)
+                            StackedBar.Segment(label: CleanupText.name(item.path), value: Double(item.bytes), color: Theme.ramp[index % Theme.ramp.count], text: item.sizeText)
                         }, total: Double(max(store.bytes(list), 1)))
                     }
                 }
@@ -201,9 +197,11 @@ struct CleanupReviewScreen: View {
     @ObservedObject private var store = CleanupStore.shared
     @ObservedObject private var settings = SettingsStore.shared
     @EnvironmentObject private var nav: Navigator
+    /// How many rows a category shows; the rest is counted under it, never left out unsaid.
+    @State private var limits: [JunkCategory: Int] = [:]
 
     var body: some View {
-        let selected = store.selectedItems
+        let selected = store.selectedItems.sorted { $0.bytes > $1.bytes }
         ScreenScaffold("Review Selection", subtitle: "Everything that will be cleaned, across all categories") {
             HStack(spacing: 8) {
                 Button("Select recommended") { store.selectRecommended() }.buttonStyle(EditorialButtonStyle(kind: .ghost))
@@ -217,7 +215,7 @@ struct CleanupReviewScreen: View {
                     StatTile(label: "Selected", value: Format.bytes(store.bytes(selected)), tint: Theme.accent)
                     StatTile(label: "Items", value: Format.count(selected.count), detail: "of \(Format.count(store.visibleItems.count))")
                     StatTile(label: "Files", value: Format.count(store.files(selected)))
-                    StatTile(label: "Caution", value: Format.count(selected.filter { $0.risk == .caution }.count), tint: Theme.warning)
+                    StatTile(label: "Caution", value: Format.count(selected.filter { $0.risk == .caution }.count), tint: Theme.look)
                     StatTile(label: "Mode", value: settings.removal.modeLabel, tint: settings.permanentDelete ? Theme.danger : Theme.success)
                 }
                 let tallies = store.tallies(selected)
@@ -229,21 +227,31 @@ struct CleanupReviewScreen: View {
                     }
                 }
                 if selected.isEmpty {
-                    EmptyPanel(icon: "checklist", title: "Nothing selected", message: "Pick items in a category, or select everything the engine recommends.", actionTitle: "Select Recommended") {
+                    EmptyPanel(icon: "checklist", title: "Nothing selected", message: "Pick items in a category, or select everything MacLean recommends.", actionTitle: "Select Recommended") {
                         store.selectRecommended()
                     }
                 } else {
                     ForEach(tallies) { tally in
                         SectionHeader(title: tally.category.title, detail: "\(Format.count(tally.count)) · \(Format.bytes(tally.bytes))")
-                        ForEach(selected.filter { $0.category == tally.category }.prefix(100), id: \.path) { item in
+                        let rows = selected.filter { $0.category == tally.category }
+                        let limit = limits[tally.category] ?? 100
+                        ForEach(rows.prefix(limit), id: \.path) { item in
                             CheckRow(isOn: store.binding(item.path), title: CleanupText.name(item.path), subtitle: "\(item.ruleTitle) · \(Format.abbreviated(item.path))", value: item.sizeText, badge: item.risk == .caution ? "Review" : nil, onOpen: { nav.push(.cleanup(.itemDetail(item.path))) }, onReveal: { EngineActions.reveal(item.path) })
+                        }
+                        if rows.count > limit {
+                            let hidden = rows.dropFirst(limit)
+                            Button("Show \(Format.count(min(200, hidden.count))) more\(hidden.count > 200 ? " of \(Format.count(hidden.count))" : ""), \(Format.bytes(hidden.reduce(0) { $0 + $1.bytes })) also selected") {
+                                limits[tally.category] = limit + 200
+                            }
+                            .buttonStyle(EditorialButtonStyle(kind: .inline))
+                            .padding(.leading, 12)
                         }
                     }
                     SelectionBar(
                         selectedCount: selected.count,
                         totalCount: store.visibleItems.count,
                         selectedBytes: store.bytes(selected),
-                        actionTitle: "Clean Selection",
+                        actionTitle: settings.removal.actionTitle,
                         confirmMessage: store.confirmMessage,
                         busy: store.cleaning,
                         onSelectAll: { store.select(store.visibleItems) },
@@ -275,10 +283,10 @@ struct CleanupCautionScreen: View {
                 CleanupNeedsScan()
             } else {
                 TileGrid {
-                    StatTile(label: "Caution items", value: Format.count(list.count), tint: Theme.warning)
+                    StatTile(label: "Caution items", value: Format.count(list.count), tint: Theme.look)
                     StatTile(label: "Size", value: Format.bytes(store.bytes(list)))
                     StatTile(label: "Rules", value: Format.count(store.ruleTallies(list).count))
-                    StatTile(label: "Shown in lists", value: store.settings.includeCaution ? "Yes" : "Hidden", detail: "Scan Options › include caution", tint: store.settings.includeCaution ? Theme.success : Theme.warning)
+                    StatTile(label: "Shown in lists", value: store.settings.includeCaution ? "Yes" : "Hidden", detail: "Scan Options › include caution", tint: store.settings.includeCaution ? Theme.success : Theme.look)
                 }
                 if !store.settings.includeCaution {
                     Card {
@@ -292,7 +300,7 @@ struct CleanupCautionScreen: View {
                 ForEach(store.ruleTallies(list)) { rule in
                     Card(rule.title, trailing: "\(Format.count(rule.count)) · \(Format.bytes(rule.bytes))") {
                         Text(CleanupText.cautionReason(rule.id)).font(Type.text(12)).foregroundStyle(Theme.ink)
-                        NavRow(icon: "list.bullet", title: "Review items", subtitle: "Select individual items to remove", value: Format.bytes(rule.bytes), tint: Theme.warning, route: .cleanup(.ruleGroup(rule.id)))
+                        NavRow(icon: "list.bullet", title: "Review items", subtitle: "Select individual items to remove", value: Format.bytes(rule.bytes), tint: Theme.look, route: .cleanup(.ruleGroup(rule.id)))
                     }
                 }
                 if list.isEmpty {

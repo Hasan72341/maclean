@@ -17,7 +17,7 @@ let package = Package(
             linkerSettings: [.linkedLibrary("sqlite3")]
         ),
         .executableTarget(name: "maclean", dependencies: ["MacLeanCore"]),
-        .executableTarget(name: "MacLeanApp", dependencies: ["MacLeanCore"]),
+        .executableTarget(name: "MacLeanApp", dependencies: ["MacLeanCore"], resources: [.copy("Resources")]),
         // An app extension: Finder starts it through NSExtensionMain, not main.
         .executableTarget(
             name: "MacLeanFinder",

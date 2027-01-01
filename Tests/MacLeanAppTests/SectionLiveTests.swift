@@ -156,9 +156,9 @@ final class SectionLiveTests: XCTestCase {
     @MainActor
     func testTheHarnessOpensAScreenOfTheSectionItWasGiven() {
         XCTAssertEqual(SmokeTest.screen(named: "cpu", in: .dashboard), .monitor(.cpuOverview))
-        XCTAssertEqual(SmokeTest.screen(named: "cpu", in: .performance), .performance(.cpu))
-        XCTAssertEqual(SmokeTest.screen(named: "process", in: .performance), .performance(.processDetail(getpid())))
-        XCTAssertEqual(SmokeTest.screen(named: "diskactivity", in: .space), .space(.diskActivity))
+        XCTAssertEqual(SmokeTest.screen(named: "snapshots", in: .performance), .performance(.snapshots))
+        XCTAssertEqual(SmokeTest.screen(named: "process", in: .dashboard), .monitor(.processDetail(Int(getpid()))))
+        XCTAssertEqual(SmokeTest.screen(named: "duplicates", in: .space), .space(.duplicates))
         XCTAssertEqual(SmokeTest.screen(named: "clipboard", in: .privacy), .privacy(.clipboard))
         XCTAssertEqual(SmokeTest.screen(named: "running", in: .apps), .apps(.runningApps))
         XCTAssertNil(SmokeTest.screen(named: "processes", in: .performance), "a Monitor screen is not opened in another section")

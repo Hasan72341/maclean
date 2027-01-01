@@ -30,8 +30,8 @@ struct SettingsGeneralScreen: View {
                             }
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
-                            .background(RoundedRectangle(cornerRadius: 10).fill(store.appearance == option ? Theme.accent.opacity(0.12) : Theme.paper))
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(store.appearance == option ? Theme.accent : Theme.line, lineWidth: 1))
+                            .background(Box().fill(store.appearance == option ? Theme.accent.opacity(0.12) : Theme.paper))
+                            .overlay(Box().stroke(store.appearance == option ? Theme.accent : Theme.line, lineWidth: 1))
                         }
                         .buttonStyle(.plain)
                     }
@@ -51,7 +51,7 @@ struct SettingsGeneralScreen: View {
 
             Card("Related") {
                 VStack(spacing: 8) {
-                    NavRow(icon: "waveform.path.ecg", title: "Monitoring", subtitle: "Sampling interval and live preview", route: .settings(.monitoring))
+                    NavRow(icon: "waveform.path.ecg", title: "Monitoring", subtitle: "How often numbers update", route: .settings(.monitoring))
                     NavRow(icon: "lock.shield", title: "Full Disk Access", subtitle: "Unlock protected locations", route: .settings(.fullDiskAccess))
                 }
             }
@@ -108,21 +108,20 @@ struct SettingsMonitoringScreen: View {
                     value: { [paused = store.monitorPaused] _ in paused ? "Paused" : "Live" },
                     detail: { "last sample \(Format.relative($0.s.date))" }
                 )
-                StatTile(label: "Interval", value: Self.label(shape.intervalSeconds), detail: "\(String(format: "%.1f", 60 / max(0.25, shape.intervalSeconds))) samples/min", icon: "timer")
-                StatTile(label: "History window", value: Format.duration(Double(SystemMonitor.historyLength) * shape.intervalSeconds), detail: "\(SystemMonitor.historyLength) samples kept", icon: "clock")
+                StatTile(label: "Interval", value: Self.label(shape.intervalSeconds), icon: "timer")
                 LiveStatTile(
                     label: "CPU", icon: "cpu", tint: Theme.accent,
                     value: { Format.percent($0.s.cpu.total, digits: 1) }, detail: { "\($0.s.cpu.cores.count) cores" },
                     history: { $0.monitor.cpuHistory }
                 )
                 LiveStatTile(
-                    label: "Memory", icon: "memorychip", tint: Theme.info,
-                    value: { Format.percent($0.s.memory.usedFraction) }, detail: { Format.memory($0.s.memory.used) },
+                    label: "Memory", icon: "memorychip",
+                    liveTint: Levels.memory, value: { Format.percent($0.s.memory.usedFraction) }, detail: { Format.memory($0.s.memory.used) },
                     history: { $0.monitor.memoryHistory }
                 )
             }
 
-            Card("Sampling interval") {
+            Card("Update speed") {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
                         ForEach(Self.intervals, id: \.self) { value in
@@ -130,7 +129,7 @@ struct SettingsMonitoringScreen: View {
                                 .buttonStyle(EditorialButtonStyle(kind: abs(shape.intervalSeconds - value) < 0.01 ? .primary : .secondary))
                         }
                     }
-                    Text("Shorter intervals use more CPU.")
+                    Text("Faster updates use a little more power.")
                         .font(Type.text(11)).foregroundStyle(Theme.muted)
                 }
             }
@@ -139,13 +138,12 @@ struct SettingsMonitoringScreen: View {
                 LiveChartView(spec: LiveChartSpec(
                     series: [
                         .init(label: "User", color: { _ in Theme.accent }, values: { $0.monitor.cpuUserHistory }),
-                        .init(label: "System", color: { _ in Theme.info }, values: { $0.monitor.cpuSystemHistory }),
-                        .init(label: "Memory", color: { _ in Theme.success }, fill: false, values: { $0.monitor.memoryHistory }),
+                        .init(label: "System", color: { _ in Theme.second }, values: { $0.monitor.cpuSystemHistory }),
+                        .init(label: "Memory", color: { _ in Theme.muted }, fill: false, values: { $0.monitor.memoryHistory }),
                     ],
                     maxValue: 1, format: { Format.percent($0) }
                 ))
             }
-            .liveCardNote(like: "120 samples") { "\($0.monitor.cpuHistory.count) samples" }
 
             Card("Network and disk", trailing: "per second") {
                 LiveChartView(
@@ -154,7 +152,7 @@ struct SettingsMonitoringScreen: View {
                             .init(label: "Down", color: { _ in Theme.success }, values: { $0.monitor.netRxHistory }),
                             .init(label: "Up", color: { _ in Theme.accent }, values: { $0.monitor.netTxHistory }),
                             .init(label: "Disk read", color: { _ in Theme.info }, fill: false, values: { $0.monitor.diskReadHistory }),
-                            .init(label: "Disk write", color: { _ in Theme.warning }, fill: false, values: { $0.monitor.diskWriteHistory }),
+                            .init(label: "Disk write", color: { _ in Theme.muted }, fill: false, values: { $0.monitor.diskWriteHistory }),
                         ],
                         format: { Format.rate($0) }
                     ),
@@ -163,7 +161,7 @@ struct SettingsMonitoringScreen: View {
             }
 
             Card("Elsewhere") {
-                NavRow(icon: "gauge.with.dots.needle.67percent", title: "Open Dashboard", subtitle: "Full live system overview", action: { Navigator.shared.go(.dashboard) })
+                NavRow(icon: "waveform.path.ecg.rectangle", title: "Open Monitor", subtitle: "Full live system overview", action: { Navigator.shared.go(.dashboard) })
             }
         }
     }
@@ -174,7 +172,7 @@ struct SettingsMonitoringScreen: View {
 struct SettingsShortcutsScreen: View {
     private let keys: [(String, String, String)] = [
         ("⌘ K", "Search", "Find any screen or tool by name and open it"),
-        ("⌘ 1 – 8", "Sections", "Dashboard, Cleanup, Applications and so on, in the order of the sidebar"),
+        ("⌘ 1 – 9", "Sections", "Cleanup, Storage, Applications and so on, in the order of the sidebar"),
         ("⌘ [", "Back", "Return to where you were before, in this section or another"),
         ("⌘ ]", "Forward", "Undo a Back"),
         ("Esc", "Up", "Up one screen, towards the section's first one"),
@@ -196,11 +194,11 @@ struct SettingsShortcutsScreen: View {
                     ForEach(Array(keys.enumerated()), id: \.offset) { item in
                         HStack(spacing: 14) {
                             Text(item.element.0)
-                                .font(Type.mono(12, weight: .semibold))
+                                .font(Type.number(12, weight: .semibold))
                                 .foregroundStyle(Theme.ink)
                                 .padding(.horizontal, 8).padding(.vertical, 4)
-                                .background(RoundedRectangle(cornerRadius: 5).fill(Theme.paper))
-                                .overlay(RoundedRectangle(cornerRadius: 5).stroke(Theme.lineStrong))
+                                .background(Box().fill(Theme.paper))
+                                .overlay(Box().stroke(Theme.lineStrong))
                                 .frame(width: 80, alignment: .leading)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.element.1).font(Type.text(13, weight: .medium)).foregroundStyle(Theme.ink)
@@ -216,7 +214,7 @@ struct SettingsShortcutsScreen: View {
             Card("Jump to section") {
                 VStack(spacing: 8) {
                     ForEach(AppSection.allCases.filter { $0 != .settings }) { section in
-                        NavRow(icon: section.icon, title: section.title, subtitle: section.group, action: { Navigator.shared.go(section) })
+                        NavRow(icon: section.icon, title: section.title, subtitle: section.group.title, action: { Navigator.shared.go(section) })
                     }
                 }
             }
@@ -234,21 +232,17 @@ struct SettingsAboutScreen: View {
     var body: some View {
         ScreenScaffold("About MacLean", subtitle: "An open-source Mac cleaner") {
             HStack(spacing: 18) {
-                Image(systemName: "archivebox")
-                    .font(.system(size: 34, weight: .medium))
-                    .foregroundStyle(Theme.accent)
-                    .frame(width: 72, height: 72)
-                    .background(RoundedRectangle(cornerRadius: 18).fill(Theme.accent.opacity(0.12)))
+                Image(nsImage: NSApplication.shared.applicationIconImage)
+                    .resizable()
+                    .frame(width: 84, height: 84)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("MacLean").font(Type.display(30, weight: .semibold)).foregroundStyle(Theme.ink)
-                    Text("Version \(SettingsStore.appVersion)").font(Type.mono(12)).foregroundStyle(Theme.muted)
+                    Text("Version \(SettingsStore.appVersion)").font(Type.number(12)).foregroundStyle(Theme.muted)
                 }
             }
             TileGrid {
-                StatTile(label: "Freed so far", value: Format.bytes(log.totalFreed), tint: Theme.success, icon: "arrow.down.circle")
-                StatTile(label: "Cleanup rules", value: Format.count(EngineRules.all.count), icon: "list.bullet")
-                StatTile(label: "YARA rules", value: Format.count(store.engineInfo.yaraRuleFiles.count), icon: "shield")
-                StatTile(label: "CLI", value: store.engineInfo.cliVersion.isEmpty ? "—" : store.engineInfo.cliVersion, icon: "terminal")
+                StatTile(label: "Freed so far", value: Format.bytes(log.totalFreed), icon: "internaldrive")
             }
             Card("About") {
                 VStack(alignment: .leading, spacing: 10) {
@@ -257,18 +251,8 @@ struct SettingsAboutScreen: View {
                 }
             }
             SoftwareUpdateCard()
-            Card("Details") {
-                VStack(spacing: 0) {
-                    KeyValueRow(key: "App version", value: SettingsStore.appVersion, mono: true)
-                    KeyValueRow(key: "Engine", value: "maclean (Rust)", mono: true)
-                    KeyValueRow(key: "macOS", value: ProcessInfo.processInfo.operatingSystemVersionString, mono: true)
-                    KeyValueRow(key: "Bundle", value: Format.abbreviated(Bundle.main.bundlePath), mono: true)
-                }
-            }
             VStack(spacing: 8) {
                 NavRow(icon: "doc.text", title: "Licenses", subtitle: "Third-party notices", route: .settings(.licenses))
-                NavRow(icon: "stethoscope", title: "Diagnostics", subtitle: "Copy a system report", route: .settings(.diagnostics))
-                NavRow(icon: "gearshape.2", title: "Engine", subtitle: "Rules, YARA and CLI", route: .settings(.engine))
             }
         }
         .onAppear { store.loadEngineIfNeeded() }
@@ -282,43 +266,21 @@ struct SettingsFullDiskAccessScreen: View {
     static let settingsURL = SystemPane.privacy(.fullDiskAccess).urlString
 
     var body: some View {
-        ScreenScaffold("Full Disk Access", subtitle: "Detected by reading protected files directly") {
+        ScreenScaffold("Full Disk Access", subtitle: "Lets MacLean find everything it can clean") {
             RefreshLine(state: store.accessState) { Task { await store.checkAccess() } }
         } content: {
             let granted = store.fullDiskAccessGranted
             TileGrid {
                 StatTile(label: "Status", value: granted == true ? "Granted" : granted == false ? "Not granted" : "Unknown",
-                         tint: granted == true ? Theme.success : granted == false ? Theme.danger : Theme.ink, icon: "lock.shield")
-                StatTile(label: "Readable", value: "\(store.accessProbes.filter(\.readable).count)/\(store.accessProbes.filter(\.exists).count)", detail: "protected locations", icon: "eye")
-                StatTile(label: "Blocked", value: Format.count(store.accessProbes.filter { $0.exists && !$0.readable }.count), tint: Theme.danger, icon: "xmark.octagon")
+                         tint: granted == true ? Theme.success : granted == false ? Theme.warning : Theme.ink, icon: "lock.shield")
                 StatTile(label: "Checked", value: Format.relative(store.accessState.loadedAt), icon: "clock")
             }
 
             if store.accessState.isLoading && store.accessProbes.isEmpty {
-                LoadingPanel(text: "Probing protected locations…")
+                LoadingPanel(text: "Checking…")
             } else if store.accessProbes.isEmpty {
                 EmptyPanel(icon: "lock.shield", title: "Not checked yet", actionTitle: "Check now") { Task { await store.checkAccess() } }
             } else {
-                Card("Probes") {
-                    VStack(spacing: 8) {
-                        ForEach(store.accessProbes) { probe in
-                            HStack(spacing: 10) {
-                                Image(systemName: !probe.exists ? "minus.circle" : probe.readable ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                    .foregroundStyle(!probe.exists ? Theme.faint : probe.readable ? Theme.success : Theme.danger)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(probe.label).font(Type.text(13, weight: .medium)).foregroundStyle(Theme.ink)
-                                    Text(Format.abbreviated(probe.path)).font(Type.mono(10)).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
-                                }
-                                Spacer()
-                                Text(probe.detail).font(Type.text(11)).foregroundStyle(Theme.muted).lineLimit(1)
-                                if probe.exists {
-                                    Button("Reveal") { EngineActions.reveal(probe.path) }.buttonStyle(EditorialButtonStyle(kind: .inline))
-                                }
-                            }
-                            .padding(.vertical, 4)
-                        }
-                    }
-                }
             }
 
             FullDiskAccessHelper()
@@ -367,7 +329,7 @@ struct SettingsPermissionsGuideScreen: View {
                     HStack(alignment: .top, spacing: 12) {
                         Image(systemName: item.icon).font(.system(size: 16)).foregroundStyle(Theme.accent)
                             .frame(width: 32, height: 32)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.accent.opacity(0.12)))
+                            .background(Box().fill(Theme.accent.opacity(0.12)))
                         VStack(alignment: .leading, spacing: 4) {
                             Text(item.title).font(Type.text(14, weight: .semibold)).foregroundStyle(Theme.ink)
                             Text(item.unlocks).font(Type.text(12)).foregroundStyle(Theme.muted)
@@ -385,7 +347,7 @@ struct SettingsPermissionsGuideScreen: View {
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: "touchid").font(.system(size: 17)).foregroundStyle(Theme.accent)
                         .frame(width: 32, height: 32)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.accent.opacity(0.12)))
+                        .background(Box().fill(Theme.accent.opacity(0.12)))
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Touch ID for administrator actions").font(Type.text(14, weight: .semibold)).foregroundStyle(Theme.ink)
                         Text("Use your fingerprint instead of the administrator password. Turning it on asks for the password once.")
@@ -436,7 +398,6 @@ struct SettingsPermissionsGuideScreen: View {
         }
     }
 }
-
 
 /// Interface size: scales every font and the layout with it, for small
 /// screens or large display scaling. Also ⌘+ / ⌘− / ⌘0.

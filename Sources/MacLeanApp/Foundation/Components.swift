@@ -50,17 +50,19 @@ struct ScreenScaffold<Actions: View, Content: View>: View {
             } else {
                 renderedHeader
             }
-            Hairline()
             if scrolls && !liveContent {
-                ScrollView { scrollContent }
+                ScrollView { scrollContent.remembersScroll() }
+                    .softScroll()
             } else if scrolls {
                 // The whole screen is one live surface: a live slot anywhere
                 // in `content` is drawn by it (see `LiveSurface`).
                 GeometryReader { viewport in
                     ScrollView {
                         LiveSurface(viewportHeight: viewport.size.height) { scrollContent }
+                            .remembersScroll()
                     }
                     .coordinateSpace(name: LiveSurfaceViewport.name)
+                    .softScroll()
                 }
             } else {
                 LiveSurface {
@@ -86,7 +88,7 @@ struct ScreenScaffold<Actions: View, Content: View>: View {
     private var scrollContent: some View {
         VStack(alignment: .leading, spacing: compact ? 14 : 20) { content() }
             .padding(.horizontal, hPad)
-            .padding(.vertical, compact ? 14 : 22)
+            .padding(.vertical, compact ? 12 : 16)
             .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
@@ -97,74 +99,66 @@ struct ScreenScaffold<Actions: View, Content: View>: View {
         return copy
     }
 
+    /// Where you are, what this page is, what can be done with it, and the
+    /// other pages of the section.
     private var header: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                // Back is where the window was before, which may be another
-                // section; the trail beside it goes up within this one. Both
-                // buttons keep their place, faint when there is nowhere to go.
-                HStack(spacing: 4) {
-                    historyButton(forward: false, to: nav.backTarget)
-                    historyButton(forward: true, to: nav.forwardTarget)
-                }
-                .fixedSize()
-                if nav.canGoUp {
-                    breadcrumbs
-                } else {
-                    Text(nav.section.title.uppercased())
-                        .font(Type.label)
-                        .tracking(1.1)
-                        .foregroundStyle(Theme.faint)
-                        .padding(.leading, 6)
-                }
-                Spacer()
-                if let pane = systemPane ?? SystemPane.forRoute(nav.path.last, section: nav.section) {
-                    SystemSettingsLink(pane: pane)
-                }
-            }
+        VStack(alignment: .leading, spacing: 12) {
             // Title and actions side by side; actions move under the title when narrow.
             ViewThatFits(in: .horizontal) {
-                HStack(alignment: .bottom, spacing: 16) {
+                HStack(alignment: .center, spacing: 14) {
+                    HistoryButtons(back: nav.backTarget, forward: nav.forwardTarget)
                     titleBlock
                     Spacer(minLength: 12)
-                    HStack(spacing: 8) { actions() }.fixedSize()
+                    HStack(spacing: 8) { trailing }.fixedSize()
                 }
                 VStack(alignment: .leading, spacing: 10) {
-                    titleBlock
+                    HStack(alignment: .center, spacing: 14) {
+                        HistoryButtons(back: nav.backTarget, forward: nav.forwardTarget)
+                        titleBlock
+                    }
                     ScrollView(.horizontal) {
-                        HStack(spacing: 8) { actions() }.fixedSize()
+                        HStack(spacing: 8) { trailing }.fixedSize()
                     }
                     .scrollIndicators(.never)
                 }
             }
+            SectionTabs()
         }
         .padding(.horizontal, hPad)
-        .padding(.top, compact ? 30 : 34)
-        .padding(.bottom, compact ? 10 : 14)
+        .padding(.top, 4)
+        .padding(.bottom, 6)
+    }
+
+    @ViewBuilder
+    private var trailing: some View {
+        if let pane = systemPane ?? SystemPane.forRoute(nav.path.last, section: nav.section) {
+            SystemSettingsLink(pane: pane)
+        }
+        actions()
     }
 
     private var titleBlock: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 1) {
+            if nav.path.count > 1 || (nav.canGoUp && NavCatalog.destination(for: nav.path[nav.path.count - 1]) == nil) { breadcrumbs }
             Text(title)
-                .font(Type.display(compact ? 23 : 28))
+                .font(Type.display(22))
+                .tracking(-0.3)
                 .foregroundStyle(Theme.ink)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
+                .accessibilityAddTraits(.isHeader)
             if let subtitle {
                 Text(subtitle)
-                    .font(Type.text(12))
+                    .font(Type.text(12.5))
                     .foregroundStyle(Theme.muted)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(subtitle)
             }
             if let liveSubtitle {
-                LiveText(.text(12), color: { _ in Theme.muted }, label: title, text: liveSubtitle)
+                LiveText(.text(12.5), color: { _ in Theme.muted }, label: title, text: liveSubtitle)
             }
         }
-    }
-
-    private func historyButton(forward: Bool, to target: Navigator.Location?) -> some View {
-        HistoryButton(forward: forward, target: target)
     }
 
     /// The screens above this one, each a way up to it; the title below is
@@ -178,7 +172,7 @@ struct ScreenScaffold<Actions: View, Content: View>: View {
             }
             crumbSeparator
         }
-        .padding(.leading, 4)
+        .padding(.leading, -7)
     }
 
     private var crumbSeparator: some View {
@@ -186,9 +180,24 @@ struct ScreenScaffold<Actions: View, Content: View>: View {
     }
 }
 
+/// The two arrows in one pill, as in a system toolbar.
+struct HistoryButtons: View {
+    let back: Navigator.Location?
+    let forward: Navigator.Location?
+
+    var body: some View {
+        HStack(spacing: 0) {
+            HistoryButton(forward: false, target: back)
+            HistoryButton(forward: true, target: forward)
+        }
+        .background(Capsule().fill(Theme.fill))
+        .fixedSize()
+    }
+}
+
 /// Back or Forward. Gains colour and leans its arrow on hover so the pair
 /// reads as pressable, and stays quiet when there is nowhere to go.
-private struct HistoryButton: View {
+struct HistoryButton: View {
     let forward: Bool
     let target: Navigator.Location?
     @EnvironmentObject private var nav: Navigator
@@ -206,16 +215,10 @@ private struct HistoryButton: View {
                 Image(systemName: forward ? "chevron.right" : "chevron.left")
                     .font(.system(size: 11, weight: .bold))
                     .offset(x: hovering && enabled ? (forward ? 1.5 : -1.5) : 0)
-                if !forward { Text("Back").font(Type.text(12, weight: .medium)) }
             }
-            .foregroundStyle(enabled ? Theme.accent : Theme.faint)
-            .padding(.horizontal, forward ? 8 : 9)
-            .padding(.vertical, 4)
-            .frame(maxHeight: .infinity)
-            .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(enabled ? Theme.accent.opacity(hovering ? 0.17 : 0.1) : Theme.line.opacity(0.35))
-            )
+            .foregroundStyle(enabled ? Theme.ink : Theme.faint.opacity(0.6))
+            .frame(width: 32, height: 26)
+            .background(Capsule().fill(enabled && hovering ? Theme.fill : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -238,19 +241,30 @@ private struct Crumb: View {
         Button(action: action) {
             HStack(spacing: 5) {
                 if let icon {
-                    Image(systemName: icon).font(.system(size: 10, weight: .medium))
+                    Image(icon: icon, size: 10).font(.system(size: 10, weight: .medium))
                 }
                 Text(text).font(Type.text(12, weight: .medium)).lineLimit(1)
             }
             .foregroundStyle(hovering ? Theme.ink : Theme.muted)
             .padding(.horizontal, 7)
             .padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: 6).fill(hovering ? Theme.line.opacity(0.6) : .clear))
+            .background(Box().fill(hovering ? Theme.line.opacity(0.6) : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .help("Up to \(text)")
+    }
+}
+
+extension View {
+    /// A drawing that is pressed like a button, and is one to VoiceOver too.
+    func actsAsButton(_ label: String, action: @escaping () -> Void) -> some View {
+        onTapGesture(perform: action)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(label)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default, action)
     }
 }
 
@@ -274,15 +288,14 @@ struct Card<Content: View>: View {
             if title != nil || trailing != nil {
                 HStack {
                     if let title {
-                        Text(title.uppercased())
-                            .font(Type.label)
-                            .tracking(1.1)
-                            .foregroundStyle(Theme.muted)
+                        Text(title)
+                            .font(Type.text(14, weight: .bold))
+                            .foregroundStyle(Theme.ink)
                     }
                     Spacer()
                     if let trailing {
                         Text(trailing)
-                            .font(Type.mono(10))
+                            .font(Type.number(10))
                             .foregroundStyle(Theme.faint)
                     }
                 }
@@ -291,8 +304,7 @@ struct Card<Content: View>: View {
         }
         .padding(padding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.canvas))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line, lineWidth: 1))
+        .background(CardGround())
     }
 }
 
@@ -302,13 +314,12 @@ struct SectionHeader: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(title.uppercased())
-                .font(Type.label)
-                .tracking(1.2)
-                .foregroundStyle(Theme.muted)
+            Text(title)
+                .font(Type.text(16, weight: .bold))
+                .foregroundStyle(Theme.ink)
             Spacer()
             if let detail {
-                Text(detail).font(Type.mono(10)).foregroundStyle(Theme.faint)
+                Text(detail).font(Type.text(12)).foregroundStyle(Theme.muted)
             }
         }
         .padding(.top, 4)
@@ -326,8 +337,51 @@ struct TileGrid<Content: View>: View {
     }
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: min(minWidth * Type.scale, 260)), spacing: 12)], alignment: .leading, spacing: 12) {
-            content()
+        BalancedTiles(minWidth: min(minWidth * Type.scale, 260)) { content() }
+    }
+}
+
+/// Tiles in rows as even as their number allows: six where five fit make two
+/// rows of three, not five and a straggler.
+struct BalancedTiles: Layout {
+    var minWidth: CGFloat
+    var spacing: CGFloat = 12
+
+    static func columns(for count: Int, width: CGFloat, minWidth: CGFloat, spacing: CGFloat) -> Int {
+        guard count > 0 else { return 1 }
+        let fit = max(1, Int((width + spacing) / (minWidth + spacing)))
+        guard count > fit else { return fit == 1 ? 1 : min(fit, max(count, 3)) }
+        let rows = (count + fit - 1) / fit
+        return (count + rows - 1) / rows
+    }
+
+    private func rows(_ subviews: Subviews, width: CGFloat) -> (columns: Int, tile: CGFloat, heights: [CGFloat]) {
+        let columns = Self.columns(for: subviews.count, width: width, minWidth: minWidth, spacing: spacing)
+        let tile = max(0, (width - CGFloat(columns - 1) * spacing) / CGFloat(columns))
+        let heights = stride(from: 0, to: subviews.count, by: columns).map { start in
+            subviews[start..<min(start + columns, subviews.count)]
+                .map { $0.sizeThatFits(ProposedViewSize(width: tile, height: nil)).height }.max() ?? 0
+        }
+        return (columns, tile, heights)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? minWidth
+        let heights = rows(subviews, width: width).heights
+        return CGSize(width: width, height: heights.reduce(0, +) + CGFloat(max(0, heights.count - 1)) * spacing)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let grid = rows(subviews, width: bounds.width)
+        var y = bounds.minY
+        for (row, height) in grid.heights.enumerated() {
+            for column in 0..<grid.columns where row * grid.columns + column < subviews.count {
+                subviews[row * grid.columns + column].place(
+                    at: CGPoint(x: bounds.minX + CGFloat(column) * (grid.tile + spacing), y: y),
+                    proposal: ProposedViewSize(width: grid.tile, height: height)
+                )
+            }
+            y += height + spacing
         }
     }
 }
@@ -352,17 +406,16 @@ struct StatTile: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 if let icon {
-                    Image(systemName: icon).font(.system(size: 11)).foregroundStyle(tint == Theme.ink ? Theme.muted : tint)
+                    Image(icon: icon, size: 11).font(.system(size: 11)).foregroundStyle(tint == Theme.ink ? Theme.muted : tint)
                 }
-                Text(label.uppercased())
+                Text(label)
                     .font(Type.label)
-                    .tracking(1)
                     .foregroundStyle(Theme.muted)
                     .lineLimit(1)
             }
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(value)
-                    .font(.system(size: 24, weight: .semibold, design: .rounded))
+                    .font(Typeface.font(24, .bold))
                     .foregroundStyle(tint)
                     .monospacedDigit()
                     .lineLimit(1)
@@ -375,14 +428,13 @@ struct StatTile: View {
                 Text(detail).font(Type.text(11)).foregroundStyle(Theme.faint).lineLimit(1)
             }
             if let history, history.count > 1 {
-                Sparkline(values: history, tint: tint == Theme.ink ? Theme.accent : tint)
+                Sparkline(values: history, tint: Theme.lead(tint))
                     .frame(height: 24)
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.canvas))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line, lineWidth: 1))
+        .background(CardGround())
     }
 }
 
@@ -396,7 +448,7 @@ struct KeyValueRow: View {
             Text(key).font(Type.text(12)).foregroundStyle(Theme.muted)
             Spacer(minLength: 16)
             Text(value)
-                .font(mono ? Type.mono(11) : Type.text(12, weight: .medium))
+                .font(mono ? Type.number(11) : Type.text(12, weight: .medium))
                 .foregroundStyle(Theme.ink)
                 .multilineTextAlignment(.trailing)
                 .textSelection(.enabled)
@@ -430,16 +482,16 @@ struct LiveChart: View {
             HStack(spacing: 14) {
                 ForEach(Array(series.enumerated()), id: \.offset) { item in
                     HStack(spacing: 5) {
-                        Circle().fill(item.element.color).frame(width: 7, height: 7)
+                        Circle().fill(Theme.lead(item.element.color)).frame(width: 7, height: 7)
                         Text(item.element.label).font(Type.text(11)).foregroundStyle(Theme.muted)
                         Text(format(item.element.values.last ?? 0))
-                            .font(Type.mono(11, weight: .semibold))
+                            .font(Type.number(11, weight: .semibold))
                             .foregroundStyle(Theme.ink)
                             .monospacedDigit()
                     }
                 }
                 Spacer()
-                Text("max \(format(peak))").font(Type.mono(9)).foregroundStyle(Theme.faint)
+                Text("max \(format(peak))").font(Type.number(9)).foregroundStyle(Theme.faint)
             }
             Canvas { context, size in
                 // Grid
@@ -452,6 +504,7 @@ struct LiveChart: View {
                 }
                 let stepX = size.width / CGFloat(max(1, capacity - 1))
                 for entry in series {
+                    let color = Theme.lead(entry.color)
                     let values = Array(entry.values.suffix(capacity))
                     guard values.count > 1 else { continue }
                     let offset = CGFloat(capacity - values.count) * stepX
@@ -467,16 +520,16 @@ struct LiveChart: View {
                         area.addLine(to: CGPoint(x: offset, y: size.height))
                         area.closeSubpath()
                         context.fill(area, with: .linearGradient(
-                            Gradient(colors: [entry.color.opacity(0.35), entry.color.opacity(0.02)]),
+                            Gradient(colors: [color.opacity(0.35), color.opacity(0.02)]),
                             startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)
                         ))
                     }
-                    context.stroke(line, with: .color(entry.color), style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
+                    context.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
                 }
             }
             .frame(height: height)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.paper.opacity(0.6)))
-            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .background(Box().fill(Theme.paper.opacity(0.6)))
+            .clipShape(Box())
         }
     }
 }
@@ -519,15 +572,15 @@ struct RingGauge: View {
             Circle().stroke(Theme.line, lineWidth: lineWidth)
             Circle()
                 .trim(from: 0, to: min(1, max(0, value)))
-                .stroke(tint, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .stroke(Theme.lead(tint), style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 .rotationEffect(.degrees(-90))
             VStack(spacing: 2) {
                 Text(label)
-                    .font(.system(size: size * 0.2, weight: .semibold, design: .rounded))
+                    .font(Typeface.font(size * 0.2, .bold))
                     .foregroundStyle(Theme.ink)
                     .monospacedDigit()
                 if let caption {
-                    Text(caption.uppercased()).font(Type.mono(9)).tracking(0.8).foregroundStyle(Theme.muted)
+                    Text(caption).font(Type.number(9)).foregroundStyle(Theme.muted)
                 }
             }
         }
@@ -551,15 +604,15 @@ struct BarRow: View {
             HStack {
                 Text(label).font(Type.text(12)).foregroundStyle(Theme.ink).lineLimit(1)
                 Spacer()
-                Text(valueText).font(Type.mono(11)).foregroundStyle(Theme.muted).monospacedDigit()
+                Text(valueText).font(Type.number(11)).foregroundStyle(Theme.muted).monospacedDigit()
                 if action != nil {
                     Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.faint)
                 }
             }
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Theme.line.opacity(0.6))
-                    Capsule().fill(tint).frame(width: max(2, proxy.size.width * CGFloat(total > 0 ? min(1, value / total) : 0)))
+                    Box().fill(Theme.line.opacity(0.6))
+                    Box().fill(Theme.lead(tint)).frame(width: max(2, proxy.size.width * CGFloat(total > 0 ? min(1, value / total) : 0)))
                 }
             }
             .frame(height: 6)
@@ -596,7 +649,7 @@ struct StackedBar: View {
             GeometryReader { proxy in
                 HStack(spacing: 1) {
                     ForEach(segments) { segment in
-                        Rectangle().fill(segment.color)
+                        Rectangle().fill(Theme.lead(segment.color))
                             .frame(width: max(0, proxy.size.width * CGFloat(segment.value / sum)))
                     }
                     Spacer(minLength: 0)
@@ -604,7 +657,7 @@ struct StackedBar: View {
             }
             .frame(height: 14)
             .background(Theme.line.opacity(0.5))
-            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .clipShape(Box())
             FlowLegend(segments: segments)
         }
         .animation(.easeOut(duration: 0.4), value: segments.map(\.value))
@@ -613,12 +666,12 @@ struct StackedBar: View {
     private struct FlowLegend: View {
         let segments: [Segment]
         var body: some View {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), alignment: .leading)], alignment: .leading, spacing: 6) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 200 * max(1, Type.scale)), alignment: .leading)], alignment: .leading, spacing: 6) {
                 ForEach(segments) { segment in
                     HStack(spacing: 6) {
-                        RoundedRectangle(cornerRadius: 2).fill(segment.color).frame(width: 9, height: 9)
+                        Box().fill(Theme.lead(segment.color)).frame(width: 9, height: 9)
                         Text(segment.label).font(Type.text(11)).foregroundStyle(Theme.muted)
-                        Text(segment.text).font(Type.mono(11, weight: .semibold)).foregroundStyle(Theme.ink)
+                        Text(segment.text).font(Type.number(11, weight: .semibold)).foregroundStyle(Theme.ink)
                     }
                 }
             }
@@ -646,20 +699,25 @@ struct NavRow: View {
     @EnvironmentObject private var nav: Navigator
     @State private var hovering = false
 
+    /// A screen has one icon wherever it is linked from: the catalog's.
+    private var shownIcon: String {
+        route.flatMap { NavCatalog.destination(for: $0)?.icon } ?? icon
+    }
+
     var body: some View {
         Button {
             if let route { nav.push(route) } else { action?() }
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: icon)
-                    .font(.system(size: 14, weight: .medium))
+                Image(icon: shownIcon, size: 16)
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(tint)
                     .frame(width: 32, height: 32)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(tint.opacity(0.12)))
+                    .background(Box().fill(tint.opacity(0.12)))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(Type.text(13, weight: .medium)).foregroundStyle(Theme.ink).lineLimit(1)
+                    Text(title).font(Type.text(14, weight: .semibold)).foregroundStyle(Theme.ink).lineLimit(1)
                     if let subtitle {
-                        Text(subtitle).font(Type.text(11)).foregroundStyle(Theme.muted).lineLimit(1)
+                        Text.rowDetail(subtitle).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(subtitle.contains("/") ? .middle : .tail)
                     }
                     if let liveSubtitle {
                         LiveText(.text(11), color: { _ in Theme.muted }, text: liveSubtitle)
@@ -667,17 +725,16 @@ struct NavRow: View {
                 }
                 Spacer(minLength: 8)
                 if let value {
-                    Text(value).font(Type.mono(12, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
+                    Text(value).font(Type.number(12, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
                 }
                 if let liveValue {
-                    LiveText(.mono(12, weight: .semibold), width: .like(liveSample), align: .trailing, label: title, text: liveValue)
+                    LiveText(.number(12, weight: .semibold), width: .like(liveSample), align: .trailing, label: title, text: liveValue)
                 }
                 Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.faint)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(RoundedRectangle(cornerRadius: 9).fill(hovering ? Theme.line.opacity(0.45) : Theme.canvas))
-            .overlay(RoundedRectangle(cornerRadius: 9).stroke(Theme.line, lineWidth: 1))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 8)
+            .background(Box().fill(hovering ? Theme.hover : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -692,7 +749,9 @@ struct CheckRow: View {
     var subtitle: String? = nil
     var value: String? = nil
     var badge: String? = nil
-    var badgeTint: Color = Theme.warning
+    var badgeTint: Color = Theme.look
+    /// False where ticking leads to something milder than a deletion: the tick is blue then, not red.
+    var deletes = true
     /// False for a path the engine refuses: the row shows a lock and a click
     /// changes nothing.
     var selectable = true
@@ -727,12 +786,12 @@ struct CheckRow: View {
                             if let badge { RiskBadge(text: badge, tint: badgeTint) }
                         }
                         if let subtitle {
-                            Text(subtitle).font(Type.mono(10)).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
+                            Text.rowDetail(subtitle).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.middle)
                         }
                     }
                     Spacer(minLength: 8)
                     if let value {
-                        Text(value).font(Type.mono(11, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
+                        Text(value).font(Type.number(11, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -756,15 +815,7 @@ struct CheckRow: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 7).fill(background))
-        .overlay(alignment: .leading) {
-            if isOn && selectable {
-                RoundedRectangle(cornerRadius: 1.5)
-                    .fill(Theme.accent)
-                    .frame(width: 2.5, height: 18)
-                    .padding(.leading, 2)
-            }
-        }
+        .background(Box().fill(background))
         .contentShape(Rectangle())
         .accessibilityAddTraits(isOn ? .isSelected : [])
         .accessibilityAction(named: Text(selectable ? (isOn ? "Deselect" : "Select") : "Open")) {
@@ -772,16 +823,18 @@ struct CheckRow: View {
         }
     }
 
+    private var mark: Color { deletes ? Theme.red : Theme.blue }
+
     private var checkbox: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 4)
-                .fill(isOn && selectable ? Theme.accent : Color.clear)
-            RoundedRectangle(cornerRadius: 4)
-                .strokeBorder(isOn && selectable ? Theme.accent : (hovering && selectable ? Theme.muted : Theme.lineStrong), lineWidth: 1.4)
+            Box()
+                .fill(isOn && selectable ? mark : Color.clear)
+            Box()
+                .strokeBorder(isOn && selectable ? mark : (hovering && selectable ? Theme.muted : Theme.lineStrong), lineWidth: 1.4)
             if !selectable {
                 Image(systemName: "lock.fill").font(.system(size: 7, weight: .bold)).foregroundStyle(Theme.muted)
             } else if isOn {
-                Image(systemName: "checkmark").font(.system(size: 9, weight: .heavy)).foregroundStyle(Theme.paper)
+                Image(systemName: "checkmark").font(.system(size: 9, weight: .heavy)).foregroundStyle(Theme.onRed)
             }
         }
         .frame(width: 17, height: 17)
@@ -790,24 +843,23 @@ struct CheckRow: View {
     }
 
     private var background: Color {
-        if isOn && selectable { return Theme.accent.opacity(hovering ? 0.16 : 0.12) }
-        if hovering { return Theme.line.opacity(0.4) }
+        if hovering { return Theme.canvas }
         return .clear
     }
 }
 
 struct RiskBadge: View {
     let text: String
-    var tint: Color = Theme.warning
+    var tint: Color = Theme.look
 
     var body: some View {
-        Text(text.uppercased())
-            .font(Type.mono(8, weight: .bold))
-            .tracking(0.6)
+        Text(text)
+            .font(Type.text(11, weight: .semibold))
             .foregroundStyle(tint)
+            .lineLimit(1)
             .padding(.horizontal, 5)
-            .padding(.vertical, 2)
-            .background(RoundedRectangle(cornerRadius: 3).fill(tint.opacity(0.13)))
+            .padding(.vertical, 1)
+            .overlay(Box().stroke(tint.opacity(0.45), lineWidth: 1))
     }
 }
 
@@ -838,7 +890,7 @@ struct SelectionBar: View {
             total: totalCount,
             bytes: selectedBytes,
             title: actionTitle,
-            message: confirmMessage ?? "\(settings.removal.sentence) Each path is re-validated by the engine before removal.",
+            message: confirmMessage ?? "\(settings.removal.sentence)",
             busy: busy
         )
     }
@@ -859,8 +911,7 @@ struct SelectionBar: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.canvas).shadow(color: .black.opacity(0.08), radius: 8, y: -1))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line))
+        .background(CardGround())
         .accessibilityElement(children: .contain)
         .background(
             GeometryReader { geo in
@@ -894,7 +945,7 @@ struct SelectionBar: View {
 
 extension SelectionBar {
     fileprivate var selectAll: some View {
-        SelectAllToggle(selected: selectedCount, total: totalCount, disabled: busy,
+        SelectAllToggle(selected: selectedCount, total: totalCount, deletes: SelectionDockView.deletes(actionTitle), disabled: busy,
                         onSelectAll: onSelectAll, onSelectNone: onSelectNone)
     }
 
@@ -908,8 +959,8 @@ extension SelectionBar {
                     .font(Type.text(10)).foregroundStyle(Theme.faint)
                     .lineLimit(1)
             } else if selectedBytes > 0 {
-                Text(Format.bytes(selectedBytes))
-                    .font(Type.mono(11, weight: .semibold)).foregroundStyle(Theme.accent).monospacedDigit()
+                Text([Format.bytes(selectedBytes), SelectionDockView.consequence(actionTitle)].compactMap { $0 }.joined(separator: " · "))
+                    .font(Type.number(11, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
             }
         }
         .fixedSize()
@@ -918,8 +969,8 @@ extension SelectionBar {
     fileprivate var actionButton: some View {
         HStack(spacing: 8) {
             if busy { ProgressView().controlSize(.small) }
-            Button(selectedCount > 0 ? "\(actionTitle) · \(Format.count(selectedCount))" : actionTitle) { confirming = true }
-                .buttonStyle(EditorialButtonStyle(kind: .primary))
+            Button(SelectionDockView.label(actionTitle, bytes: selectedBytes)) { confirming = true }
+                .buttonStyle(EditorialButtonStyle(kind: SelectionDockView.deletes(actionTitle) ? .destructive : .primary))
                 .disabled(selectedCount == 0 || busy)
                 .fixedSize()
         }
@@ -931,6 +982,8 @@ extension SelectionBar {
 struct SelectAllToggle: View {
     let selected: Int
     let total: Int
+    /// Red when the selection is for deletion, blue otherwise.
+    var deletes = true
     var disabled = false
     var compact = false
     var onSelectAll: () -> Void
@@ -939,6 +992,7 @@ struct SelectAllToggle: View {
 
     private var all: Bool { total > 0 && selected >= total }
     private var some: Bool { selected > 0 && !all }
+    private var mark: Color { deletes ? Theme.red : Theme.blue }
 
     var body: some View {
         Button {
@@ -946,14 +1000,14 @@ struct SelectAllToggle: View {
         } label: {
             HStack(spacing: 7) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(selected > 0 ? Theme.accent : Color.clear)
-                    RoundedRectangle(cornerRadius: 4)
-                        .stroke(selected > 0 ? Theme.accent : Theme.muted, lineWidth: 1.5)
+                    Box()
+                        .fill(selected > 0 ? mark : Color.clear)
+                    Box()
+                        .stroke(selected > 0 ? mark : Theme.muted, lineWidth: 1.5)
                     if selected > 0 {
                         Image(systemName: all ? "checkmark" : "minus")
                             .font(.system(size: 10, weight: .heavy))
-                            .foregroundStyle(Color.white)
+                            .foregroundStyle(Theme.onRed)
                     }
                 }
                 .frame(width: 16, height: 16)
@@ -962,17 +1016,15 @@ struct SelectAllToggle: View {
                     .foregroundStyle(Theme.ink)
                 if !compact {
                     Text(Format.count(total))
-                        .font(Type.mono(10, weight: .bold))
-                        .foregroundStyle(selected > 0 ? Theme.accent : Theme.muted)
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(Capsule().fill((selected > 0 ? Theme.accent : Theme.muted).opacity(0.14)))
+                        .font(Type.number(10, weight: .bold))
+                        .foregroundStyle(Theme.muted)
                 }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 7).fill(selected > 0 || hovering ? Theme.accent.opacity(0.10) : Theme.paper))
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(selected > 0 ? Theme.accent.opacity(0.7) : Theme.line, lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 7))
+            .background(Box().fill(hovering ? Theme.line.opacity(0.5) : Theme.paper))
+            .overlay(Box().stroke(Theme.lineStrong, lineWidth: 1))
+            .contentShape(Rectangle())
             .fixedSize()
         }
         .buttonStyle(.plain)
@@ -1071,23 +1123,16 @@ struct SelectionDockView: View {
         ZStack {
             if let entry = dock.active {
                 HStack(spacing: 12) {
-                    ZStack {
-                        Circle().fill(Theme.accent)
-                        Text(Format.count(entry.selected))
-                            .font(Type.mono(entry.selected > 999 ? 9 : 11, weight: .bold))
-                            .foregroundStyle(Color.white)
-                            .minimumScaleFactor(0.6)
-                    }
-                    .frame(width: 30, height: 30)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("\(Format.count(entry.selected)) of \(Format.count(entry.total)) selected")
                             .font(Type.text(12, weight: .semibold)).foregroundStyle(Theme.ink)
                         if entry.bytes > 0 {
-                            Text(Format.bytes(entry.bytes)).font(Type.mono(11, weight: .semibold)).foregroundStyle(Theme.accent).monospacedDigit()
+                            Text(SelectionDockView.consequence(entry.title) ?? Format.bytes(entry.bytes))
+                                .font(Type.number(11, weight: .semibold)).foregroundStyle(Theme.accent).monospacedDigit()
                         }
                     }
                     Rectangle().fill(Theme.line).frame(width: 1, height: 26)
-                    SelectAllToggle(selected: entry.selected, total: entry.total, disabled: entry.busy, compact: true,
+                    SelectAllToggle(selected: entry.selected, total: entry.total, deletes: SelectionDockView.deletes(entry.title), disabled: entry.busy, compact: true,
                                     onSelectAll: { dock.send(.selectAll) }, onSelectNone: { dock.send(.selectNone) })
                     Button("Clear") { dock.send(.selectNone) }
                         .buttonStyle(EditorialButtonStyle(kind: .secondary))
@@ -1100,22 +1145,18 @@ struct SelectionDockView: View {
                     Button {
                         confirming = true
                     } label: {
-                        Label(entry.title, systemImage: SelectionDockView.icon(for: entry.title))
+                        Label(SelectionDockView.label(entry.title, bytes: entry.bytes), icon: SelectionDockView.icon(for: entry.title))
                     }
-                    .buttonStyle(EditorialButtonStyle(kind: .primary))
+                    .buttonStyle(EditorialButtonStyle(kind: SelectionDockView.deletes(entry.title) ? .destructive : .primary))
+                    .fixedSize()
                     .keyboardShortcut(.delete, modifiers: .command)
                     .disabled(entry.busy || entry.selected == 0)
-                    .help("\(entry.title) (⌘⌫)")
+                    .help("\(SelectionDockView.label(entry.title, bytes: entry.bytes)) (⌘⌫)")
                 }
-                .padding(.leading, 10)
-                .padding(.trailing, 12)
-                .padding(.vertical, 9)
-                .background(
-                    RoundedRectangle(cornerRadius: 14)
-                        .fill(Theme.canvas)
-                        .shadow(color: .black.opacity(0.28), radius: 18, y: 6)
-                )
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.accent.opacity(0.55), lineWidth: 1))
+                .padding(.leading, 16)
+                .padding(.trailing, 10)
+                .padding(.vertical, 10)
+                .modifier(Floating(radius: 24))
                 .confirmationDialog(entry.title + "?", isPresented: $confirming) {
                     Button("\(entry.title) (\(Format.count(entry.selected))\(entry.bytes > 0 ? ", " + Format.bytes(entry.bytes) : ""))", role: .destructive) {
                         dock.send(.run)
@@ -1127,22 +1168,61 @@ struct SelectionDockView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: dock.active?.id)
+        .animation(.calm(.spring(response: 0.32, dampingFraction: 0.86)), value: dock.active?.id)
         .animation(.easeOut(duration: 0.15), value: dock.active?.selected)
         .padding(.bottom, 14)
+    }
+
+    /// Whether the action takes something off the disk, and so is red.
+    static func deletes(_ title: String) -> Bool {
+        let t = title.lowercased()
+        return !["quit", "quarantine", "login items"].contains { t.contains($0) }
+    }
+
+    /// The button's words with the amount in them, where the action is plainly
+    /// a deletion: "Delete 4.34 GB", "Move 4.34 GB to Trash".
+    static func label(_ title: String, bytes: Int64) -> String {
+        guard bytes > 0 else { return title }
+        switch title {
+        case "Delete", "Delete Selected": return "Delete \(Format.bytes(bytes))"
+        case "Delete Permanently": return "Delete \(Format.bytes(bytes)) Permanently"
+        case "Move to Trash": return "Move \(Format.bytes(bytes)) to Trash"
+        default: return title
+        }
+    }
+
+    /// Whether it can be undone, said beside such a button.
+    static func consequence(_ title: String) -> String? {
+        if title.hasPrefix("Delete") { return "Deleted permanently" }
+        if title.hasPrefix("Move"), title.hasSuffix("to Trash") { return "Can be put back from the Trash" }
+        return nil
     }
 
     static func icon(for title: String) -> String {
         let t = title.lowercased()
         if t.contains("uninstall") { return "xmark.bin" }
         if t.contains("quit") { return "xmark.octagon" }
-        if t.contains("quarantine") { return "shield.lefthalf.filled" }
+        if t.contains("quarantine") { return "lock.doc" }
         if t.contains("reset") { return "arrow.counterclockwise" }
         if t.contains("forget") || t.contains("history") { return "eye.slash" }
-        if t.contains("thin") { return "scissors" }
-        if t.contains("clean") { return "archivebox" }
-        if t.contains("permanent") { return "trash.slash" }
-        return "trash"
+        if t.contains("thin") || t.contains("slim") { return "arrow.down.right.and.arrow.up.left" }
+        return Glyph.bin.rawValue
+    }
+}
+
+/// Ends a list that shows only its first rows: says how many are left, and
+/// shows them. A list of things that can be deleted never stops unsaid.
+struct ShowMoreRow: View {
+    let total: Int
+    @Binding var limit: Int
+    var noun = "items"
+
+    var body: some View {
+        if total > limit {
+            Button("Show \(Format.count(min(300, total - limit))) more, \(Format.count(total - limit)) \(noun) not shown") { limit += 300 }
+                .buttonStyle(EditorialButtonStyle(kind: .inline))
+                .padding(.vertical, 8)
+        }
     }
 }
 
@@ -1150,7 +1230,8 @@ struct SelectionDockView: View {
 struct ConfirmButton: View {
     let title: String
     var message: String
-    var kind: EditorialButtonStyle.Kind = .primary
+    /// No default: `.destructive` for whatever deletes, so that it is red.
+    let kind: EditorialButtonStyle.Kind
     var disabled: Bool = false
     let action: () -> Void
     @State private var confirming = false
@@ -1187,7 +1268,7 @@ struct SearchField: View {
                 .focused($focused)
             if !text.isEmpty {
                 Button { text = "" } label: { Image(systemName: "xmark.circle.fill") }
-                    .buttonStyle(.plain)
+                    .buttonStyle(IconButtonStyle())
                     .foregroundStyle(hovering ? Theme.muted : Theme.faint)
                     .help("Clear")
             }
@@ -1195,11 +1276,8 @@ struct SearchField: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .frame(maxWidth: 260)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Theme.canvas))
-        .overlay(
-            RoundedRectangle(cornerRadius: 7)
-                .stroke(focused ? Theme.accent.opacity(0.55) : (hovering ? Theme.lineStrong : Theme.line))
-        )
+        .background(Capsule().fill(Theme.fill))
+        .overlay(Capsule().strokeBorder(focused ? Theme.accent : .clear, lineWidth: 1.5))
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.14), value: focused)
         .animation(.easeOut(duration: 0.14), value: hovering)
@@ -1220,8 +1298,8 @@ struct LoadingPanel: View {
             Spacer()
         }
         .padding(18)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.canvas))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line))
+        .background(Box().fill(Theme.canvas))
+        .overlay(Box().stroke(Theme.line))
     }
 }
 
@@ -1234,7 +1312,7 @@ struct EmptyPanel: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            Image(systemName: icon).font(.system(size: 28, weight: .light)).foregroundStyle(Theme.faint)
+            Image(icon: icon, size: 28).font(.system(size: 28, weight: .light)).foregroundStyle(Theme.faint)
             Text(title).font(Type.text(14, weight: .semibold)).foregroundStyle(Theme.ink)
             if let message {
                 Text(message).font(Type.text(12)).foregroundStyle(Theme.muted).multilineTextAlignment(.center).frame(maxWidth: 420)
@@ -1245,15 +1323,14 @@ struct EmptyPanel: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 36)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.canvas))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.line))
+        .background(Box().fill(Theme.canvas))
+        .overlay(Box().stroke(Theme.line))
     }
 }
 
 struct ErrorPanel: View {
     let message: String
     var solution: String? = nil
-    var details: String? = nil
     var solutionTitle: String? = nil
     var solutionAction: (() -> Void)? = nil
     var retry: (() -> Void)? = nil
@@ -1267,7 +1344,7 @@ struct ErrorPanel: View {
                     if let solution, !solution.isEmpty {
                         Label(solution, systemImage: "lightbulb.fill")
                             .font(Type.text(11))
-                            .foregroundStyle(Theme.warning)
+                            .foregroundStyle(Theme.look)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -1278,23 +1355,10 @@ struct ErrorPanel: View {
                 }
                 if let retry { Button("Retry", action: retry) }
             }
-            if let details, !details.isEmpty {
-                DisclosureGroup("Technical details") {
-                    ScrollView {
-                        Text(details)
-                            .font(Type.mono(10))
-                            .foregroundStyle(Theme.muted)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(maxHeight: 180)
-                }
-                .font(Type.text(11))
-            }
         }
         .padding(14)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.danger.opacity(0.08)))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.danger.opacity(0.35)))
+        .background(Box().fill(Theme.danger.opacity(0.08)))
+        .overlay(Box().stroke(Theme.danger.opacity(0.35)))
     }
 }
 
@@ -1320,8 +1384,8 @@ struct DangerNote: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.danger.opacity(0.08)))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.danger.opacity(0.35)))
+        .background(Box().fill(Theme.danger.opacity(0.08)))
+        .overlay(Box().stroke(Theme.danger.opacity(0.35)))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Warning: \(text)\(detail.map { " " + $0 } ?? "")")
     }

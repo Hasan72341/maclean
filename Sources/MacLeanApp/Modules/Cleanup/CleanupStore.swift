@@ -76,6 +76,17 @@ struct CleanupScanRecord: Codable, Identifiable, Sendable {
     var files: Int
     var bytes: Int64
     var recommendedBytes: Int64
+    // Missing in scans from older versions and in stopped ones, which can then
+    // not be compared with others.
+    var scope: ScanScope?
+    var sizes: [String: RuleSize]?
+    /// What was still there after the last cleanup that followed this scan.
+    var left: [String: RuleSize]?
+    /// When that cleanup was.
+    var cleaned: Date?
+
+    /// What it held in the end.
+    var found: Int64 { left.map { $0.values.reduce(0) { $0 + $1.bytes } } ?? bytes }
 }
 
 struct CleanupChild: Identifiable, Sendable {
@@ -362,7 +373,9 @@ final class CleanupStore: ObservableObject {
             items: items.count,
             files: files(items),
             bytes: bytes(items),
-            recommendedBytes: recommendedBytes
+            recommendedBytes: recommendedBytes,
+            scope: wasStopped ? nil : ScanScope(categories: categories, minBytes: minBytes, largeBytes: threshold),
+            sizes: wasStopped ? nil : RuleSize.measure(items)
         )
         scanLog.insert(record, at: 0)
         if scanLog.count > 60 { scanLog.removeLast(scanLog.count - 60) }
@@ -456,11 +469,6 @@ final class CleanupStore: ObservableObject {
         }
     }
 
-    func clearScanLog() {
-        scanLog = []
-        saveScanLog()
-    }
-
     // MARK: Cleaning
 
     /// Runs the backend cleaner on the given items, records the result and
@@ -503,6 +511,12 @@ final class CleanupStore: ObservableObject {
         }
         let detail = tallies.map { "\($0.category.title): \($0.count) · \(Format.bytes($0.bytes))" }.joined(separator: "\n")
         ActivityLog.shared.record("Cleanup", title, summary, detail: detail)
+        // So that the next scan can say what came back.
+        if !removed.isEmpty, hasResults, scanLog.first?.sizes != nil {
+            scanLog[0].left = RuleSize.measure(items)
+            scanLog[0].cleaned = Date()
+            saveScanLog()
+        }
     }
 
     // MARK: Item lookup + children
@@ -679,26 +693,29 @@ enum CleanupText {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    static func icon(_ category: JunkCategory) -> String {
+    static func icon(_ category: JunkCategory) -> String { Glyph(category).rawValue }
+
+    /// One or two words, for a tile.
+    static func shortName(_ category: JunkCategory) -> String {
         switch category {
-        case .system: return "gearshape.2"
-        case .dev: return "hammer"
-        case .browser: return "globe"
-        case .ai: return "cpu"
-        case .updates: return "arrow.down.circle"
-        case .trash: return "trash"
-        case .large: return "doc.richtext"
+        case .system: return "System"
+        case .dev: return "Developer"
+        case .browser: return "Browsers"
+        case .ai: return "AI data"
+        case .updates: return "Updates"
+        case .trash: return "Trash"
+        case .large: return "Large files"
         }
     }
 
     static func tint(_ category: JunkCategory) -> Color {
         switch category {
-        case .system: return Theme.accent
-        case .dev: return Theme.info
-        case .browser: return Theme.success
-        case .ai: return Theme.plum
-        case .updates: return Theme.warning
-        case .trash: return Theme.danger
+        case .system: return Theme.ramp[1]
+        case .dev: return Theme.ramp[0]
+        case .browser: return Theme.ramp[4]
+        case .ai: return Theme.ramp[3]
+        case .updates: return Theme.ramp[5]
+        case .trash: return Theme.ramp[2]
         case .large: return Theme.muted
         }
     }

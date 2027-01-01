@@ -12,7 +12,7 @@ struct MonitorDashboardScreen: View {
 
     var body: some View {
         ScreenScaffold(
-            "Dashboard",
+            "Monitor",
             subtitle: shape.paused ? "Live sampling paused" : "Live system health · sampling every \(String(format: "%g", shape.intervalSeconds))s",
             actions: { MonitorPauseButton() }
         ) {
@@ -23,7 +23,7 @@ struct MonitorDashboardScreen: View {
                     spec: LiveChartSpec(
                         series: [
                             .init(label: "CPU", color: { _ in Theme.accent }, values: { $0.monitor.cpuHistory }),
-                            .init(label: "Memory", color: { _ in Theme.info }, fill: false, values: { $0.monitor.memoryHistory }),
+                            .init(label: "Memory", color: { _ in Theme.second }, fill: false, values: { $0.monitor.memoryHistory }),
                         ],
                         maxValue: 1,
                         format: { MonitorFmt.cpu($0) }
@@ -31,14 +31,11 @@ struct MonitorDashboardScreen: View {
                     height: 150
                 )
             }
-            .liveCardNote(like: "last 120 samples") { "last \($0.monitor.cpuHistory.count) samples" }
             // What follows is usually scrolled out of view. A lazy stack builds
             // a section only once it is scrolled to, and a live slot is read
             // only while it is near the part of the screen in sight.
             LazyVStack(alignment: .leading, spacing: compact ? 14 : 20) {
                 DashboardFlowCharts()
-                quickActions
-                DashboardExplore()
                 recentActivity
             }
         }
@@ -65,7 +62,7 @@ struct MonitorDashboardScreen: View {
                         HStack(spacing: 16) {
                             LiveKeyValueRow(key: "Uptime") { Format.duration($0.s.uptime) }
                             LiveKeyValueRow(key: "Processes") { Format.count($0.s.processCount) }
-                            LiveKeyValueRow(key: "Load (1m)") { MonitorFmt.load($0.s.loadAverage.first ?? 0) }
+                            LiveKeyValueRow(key: "Load") { MonitorFmt.load($0.s.loadAverage.first ?? 0) }
                         }
                     }
                 }
@@ -78,24 +75,24 @@ struct MonitorDashboardScreen: View {
         return TileGrid(minWidth: 180) {
             MonitorLink(route: .cpuOverview) {
                 LiveStatTile(
-                    label: "CPU", icon: "cpu", tint: Theme.accent,
-                    value: { MonitorFmt.cpu($0.s.cpu.total) },
+                    label: "CPU", icon: "cpu",
+                    liveTint: Levels.cpu, value: { MonitorFmt.cpu($0.s.cpu.total) },
                     detail: { "user \(MonitorFmt.cpu($0.s.cpu.user)) · sys \(MonitorFmt.cpu($0.s.cpu.system))" },
                     history: { $0.monitor.cpuHistory }
                 )
             }
             MonitorLink(route: .memoryOverview) {
                 LiveStatTile(
-                    label: "Memory", icon: "memorychip", tint: Theme.info,
-                    value: { Format.memory($0.s.memory.used) },
+                    label: "Memory", icon: "memorychip",
+                    liveTint: Levels.memory, value: { Format.memory($0.s.memory.used) },
                     detail: { "of \(Format.memory($0.s.memory.total)) · \(MonitorFmt.cpu($0.s.memory.usedFraction))" },
                     history: { $0.monitor.memoryHistory }
                 )
             }
             MonitorLink(route: .diskOverview) {
                 LiveStatTile(
-                    label: "Disk free", icon: "internaldrive", tint: facts.diskTint,
-                    value: { Format.bytes($0.s.disk.available) },
+                    label: "Disk free", icon: "internaldrive",
+                    liveTint: Levels.disk, value: { Format.bytes($0.s.disk.available) },
                     detail: { "\(MonitorFmt.cpu($0.s.disk.usedFraction)) used of \(Format.bytes($0.s.disk.total))" }
                 )
             }
@@ -117,7 +114,7 @@ struct MonitorDashboardScreen: View {
             }
             MonitorLink(route: .diskIO) {
                 LiveStatTile(
-                    label: "Disk I/O", icon: "arrow.left.arrow.right", tint: Theme.warning,
+                    label: "Disk I/O", icon: "arrow.left.arrow.right", tint: Theme.look,
                     value: { Format.rate($0.s.disk.readPerSec + $0.s.disk.writePerSec) },
                     detail: { "R \(Format.rate($0.s.disk.readPerSec)) · W \(Format.rate($0.s.disk.writePerSec))" },
                     history: { zip($0.monitor.diskReadHistory, $0.monitor.diskWriteHistory).map { $0 + $1 } }
@@ -127,7 +124,7 @@ struct MonitorDashboardScreen: View {
                 if facts.hasBattery {
                     LiveStatTile(
                         label: "Battery", icon: facts.charging ? "battery.100.bolt" : "battery.75",
-                        tint: facts.batteryLow ? Theme.danger : Theme.success,
+                        tint: facts.batteryLow && !facts.onAC ? Theme.danger : Theme.success,
                         value: { "\($0.s.battery?.percent ?? 0)%" },
                         detail: { Self.batteryDetail($0.s.battery) },
                         history: { $0.store.batteryHistory }
@@ -138,7 +135,7 @@ struct MonitorDashboardScreen: View {
             }
             MonitorLink(route: .thermal) {
                 LiveStatTile(
-                    label: "Uptime", icon: "clock", tint: MonitorFmt.thermalTint(facts.thermal),
+                    label: "Uptime", icon: "clock",
                     value: { Format.duration($0.s.uptime) },
                     detail: { "thermal \($0.s.thermalTitle.lowercased())" }
                 )
@@ -169,20 +166,6 @@ struct MonitorDashboardScreen: View {
         return battery.minutesRemaining.map { "\(Format.duration(Double($0) * 60)) left" } ?? "on battery"
     }
 
-    private var quickActions: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(title: "Quick actions", detail: "jump to a toolkit")
-            TileGrid(minWidth: 260) {
-                NavRow(icon: "archivebox", title: "Smart Scan", subtitle: "Junk, caches, logs", tint: Theme.accent) { Navigator.shared.go(.cleanup) }
-                NavRow(icon: "square.stack.3d.up", title: "Applications", subtitle: "Uninstall, leftovers", tint: Theme.info) { Navigator.shared.go(.apps) }
-                NavRow(icon: "hand.raised", title: "Privacy", subtitle: "Browser data, recents", tint: Theme.warning) { Navigator.shared.go(.privacy) }
-                NavRow(icon: "speedometer", title: "Performance", subtitle: "Login items, maintenance", tint: Theme.success) { Navigator.shared.go(.performance) }
-                NavRow(icon: "internaldrive", title: "Space & Files", subtitle: "Large files, duplicates", tint: Theme.info) { Navigator.shared.go(.space) }
-                NavRow(icon: "shield.lefthalf.filled", title: "Protection", subtitle: "Malware and adware scan", tint: Theme.danger) { Navigator.shared.go(.protection) }
-            }
-        }
-    }
-
     private var recentActivity: some View {
         Card("Recent activity", trailing: "\(Format.count(log.entries.count)) entries · \(Format.bytes(log.totalFreed)) freed") {
             VStack(alignment: .leading, spacing: 6) {
@@ -193,7 +176,7 @@ struct MonitorDashboardScreen: View {
                         MonitorActivityRow(entry: entry)
                     }
                 }
-                NavRow(icon: "clock.arrow.circlepath", title: "All activity", value: Format.count(log.entries.count), tint: Theme.muted, route: .monitor(.activityLog))
+                NavRow(icon: "clock.arrow.circlepath", title: "All activity", value: Format.count(log.entries.count), tint: Theme.muted, route: .settings(.history))
             }
         }
     }
@@ -212,11 +195,11 @@ struct MonitorActivityRow: View {
                     .font(Type.text(10)).foregroundStyle(Theme.muted).lineLimit(1)
             }
             Spacer()
-            Text("\(Format.count(entry.items)) items").font(Type.mono(10)).foregroundStyle(Theme.muted)
+            Text("\(Format.count(entry.items)) items").font(Type.number(10)).foregroundStyle(Theme.muted)
             if entry.failures > 0 {
                 RiskBadge(text: "\(entry.failures) failed", tint: Theme.danger)
             }
-            Text(Format.bytes(entry.bytes)).font(Type.mono(11, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
+            Text(Format.bytes(entry.bytes)).font(Type.number(11, weight: .semibold)).foregroundStyle(Theme.ink).monospacedDigit()
         }
         .padding(.vertical, 3)
     }
@@ -243,72 +226,13 @@ private struct DashboardFlowCharts: View {
                     spec: LiveChartSpec(
                         series: [
                             .init(label: "Read", color: { _ in Theme.info }, values: { $0.monitor.diskReadHistory }),
-                            .init(label: "Write", color: { _ in Theme.warning }, fill: false, values: { $0.monitor.diskWriteHistory }),
+                            .init(label: "Write", color: { _ in Theme.second }, fill: false, values: { $0.monitor.diskWriteHistory }),
                         ],
                         format: { Format.rate($0) }
                     ),
                     height: 90
                 )
             }
-        }
-    }
-}
-
-/// The "Monitor" drill-down rows of the dashboard.
-private struct DashboardExplore: View {
-    @ObservedObject private var shape = LiveShape.shared
-    @State private var top = Top()
-    @State private var onScreen = false
-
-    /// The busiest processes, as the two rows that show them need them.
-    struct Top: Equatable {
-        var cpuName = "sampling…"
-        var cpuValue: String?
-        var memoryName = "sampling…"
-        var memoryValue: String?
-
-        init() {}
-
-        init(_ list: [ProcessSample]) {
-            if let top = list.max(by: { $0.cpu < $1.cpu }) {
-                cpuName = "\(top.name) (pid \(top.pid))"
-                cpuValue = MonitorFmt.psCPU(top.cpu)
-            }
-            if let top = list.max(by: { $0.memory < $1.memory }) {
-                memoryName = "\(top.name) (pid \(top.pid))"
-                memoryValue = Format.memory(top.memory)
-            }
-        }
-    }
-
-    var body: some View {
-        let facts = shape.facts
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(title: "Monitor", detail: "every metric, drill down")
-            TileGrid(minWidth: 260) {
-                NavRow(icon: "flame", title: "Top CPU", subtitle: top.cpuName, value: top.cpuValue, route: .monitor(.topCPU))
-                NavRow(icon: "memorychip", title: "Top Memory", subtitle: top.memoryName, value: top.memoryValue, tint: Theme.info, route: .monitor(.topMemory))
-                NavRow(icon: "square.grid.3x3", title: "CPU Cores", subtitle: "per-core live load", value: "\(facts.coreCount)", route: .monitor(.cores))
-                NavRow(icon: "chart.line.uptrend.xyaxis", title: "Load Average", subtitle: "1 / 5 / 15 minutes", liveValue: { MonitorFmt.load($0.s.loadAverage.first ?? 0) }, route: .monitor(.loadAverage))
-                NavRow(icon: "gauge.with.needle", title: "Memory Pressure", subtitle: "swap and compression", value: facts.pressureTitle, tint: Theme.info, route: .monitor(.memoryPressure))
-                NavRow(icon: "person.2", title: "Processes by User", subtitle: "grouped totals", route: .monitor(.processUsers))
-                NavRow(icon: "externaldrive", title: "Volumes", subtitle: "mounted disks", tint: Theme.warning, route: .monitor(.volumes))
-                NavRow(icon: "moon.zzz", title: "Sleep Blockers", subtitle: "power assertions", tint: Theme.muted, route: .monitor(.powerAssertions))
-                NavRow(icon: "desktopcomputer", title: "System Info", subtitle: "model, chip, macOS", tint: Theme.muted, route: .monitor(.systemInfo))
-                NavRow(icon: "slider.horizontal.3", title: "Sampling", subtitle: "interval, pause, peaks", value: "\(String(format: "%g", shape.intervalSeconds))s", tint: Theme.muted, route: .monitor(.samplingSettings))
-            }
-        }
-        // The process list is only fetched while something asks for it, and
-        // each new list is asked for again only while these rows are in view.
-        .onAppear {
-            onScreen = true
-            top = Top(SystemMonitor.shared.processSummary)
-        }
-        .onDisappear { onScreen = false }
-        .onReceive(SystemMonitor.shared.processUpdates) { list in
-            guard onScreen else { return }
-            top = Top(list)
-            _ = SystemMonitor.shared.processSummary
         }
     }
 }

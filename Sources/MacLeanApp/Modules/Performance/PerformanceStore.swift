@@ -16,9 +16,9 @@ enum PerformanceStartupFilter: String, Hashable, CaseIterable, Sendable {
     var title: String {
         switch self {
         case .all: return "Startup Items"
-        case .userAgents: return "User Launch Agents"
-        case .globalAgents: return "Global Launch Agents"
-        case .daemons: return "Launch Daemons"
+        case .userAgents: return "My Startup Items"
+        case .globalAgents: return "Startup Items for All Users"
+        case .daemons: return "System Services"
         case .broken: return "Broken Startup Items"
         case .running: return "Running Startup Items"
         }
@@ -37,12 +37,12 @@ enum PerformanceStartupFilter: String, Hashable, CaseIterable, Sendable {
 
     var subtitle: String {
         switch self {
-        case .all: return "Every launchd job that starts with your Mac"
-        case .userAgents: return "~/Library/LaunchAgents — run when you log in"
-        case .globalAgents: return "/Library/LaunchAgents — run for every user"
-        case .daemons: return "LaunchDaemons — run as root at boot"
-        case .broken: return "Jobs whose program no longer exists"
-        case .running: return "Jobs currently loaded with a live process"
+        case .all: return "Everything that starts with your Mac"
+        case .userAgents: return "Start when you log in"
+        case .globalAgents: return "Start for every user of this Mac"
+        case .daemons: return "Start with the Mac, before anyone logs in"
+        case .broken: return "Their app is no longer on this Mac"
+        case .running: return "Running right now"
         }
     }
 }
@@ -155,15 +155,15 @@ enum PerformanceTask: String, CaseIterable, Hashable, Sendable, Identifiable {
 
     var summary: String {
         switch self {
-        case .flushDNS: return "Clears cached DNS lookups and restarts mDNSResponder."
+        case .flushDNS: return "Fixes websites that will not open or open the wrong place."
         case .reindexLaunchServices: return "Fixes duplicate “Open With” entries and wrong default apps."
         case .rebuildSpotlight: return "Erases and rebuilds the Spotlight index of the startup disk."
         case .clearFontCaches: return "Removes per-user font caches to fix garbled or missing fonts."
         case .runPeriodicScripts: return "Runs the daily, weekly and monthly system maintenance scripts."
-        case .verifyDisk: return "Checks the startup volume's file system for errors (read-only)."
+        case .verifyDisk: return "Checks the startup disk for errors. Nothing is changed."
         case .repairHomePermissions: return "Resets ownership and permissions of files in your home folder."
         case .thinSnapshots: return "Asks Time Machine to purge up to 10 GB of local snapshots."
-        case .freeRAM: return "Flushes inactive disk cache pages so free memory goes up."
+        case .freeRAM: return "Clears memory that no app is using."
         }
     }
 
@@ -399,16 +399,6 @@ enum PerformanceShell {
         }
         return (items, nil)
     }
-
-    static func processInfo(pid: Int32) -> (path: String, started: String, threads: String, ppid: String, state: String) {
-        let path = ProcessRunner.run("/bin/ps", ["-o", "comm=", "-p", "\(pid)"], timeout: 5).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        let started = ProcessRunner.run("/bin/ps", ["-o", "lstart=", "-p", "\(pid)"], timeout: 5).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        let ppid = ProcessRunner.run("/bin/ps", ["-o", "ppid=", "-p", "\(pid)"], timeout: 5).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        let state = ProcessRunner.run("/bin/ps", ["-o", "state=", "-p", "\(pid)"], timeout: 5).stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        let threads = ProcessRunner.run("/bin/ps", ["-M", "-p", "\(pid)"], timeout: 5).stdout
-            .split(separator: "\n").count
-        return (path, started, threads > 1 ? "\(threads - 1)" : "—", ppid, state)
-    }
 }
 
 // MARK: - Store
@@ -424,14 +414,10 @@ final class PerformanceStore: ObservableObject {
     @Published private(set) var snapshots: [PerformanceSnapshot] = []
     @Published private(set) var snapshotState: LoadState = .idle
 
-    @Published private(set) var memoryStats: MemoryStats?
-    @Published private(set) var memoryState: LoadState = .idle
 
     @Published private(set) var loginItems: [PerformanceLoginItem] = []
     @Published private(set) var loginState: LoadState = .idle
 
-    @Published private(set) var assertions: [String] = []
-    @Published private(set) var assertionState: LoadState = .idle
 
     @Published private(set) var plistInfo: [String: PerformancePlistInfo] = [:]
     @Published private(set) var serviceDump: [String: String] = [:]
@@ -468,7 +454,7 @@ final class PerformanceStore: ObservableObject {
     }
 
     func loadStartup() async {
-        startupState = .loading("Reading launchd property lists…")
+        startupState = .loading("Reading startup items…")
         do {
             let items = try await RustBackend.performance().startupItems
             let statuses = await engine { PerformanceShell.launchctlList() }
@@ -551,7 +537,7 @@ final class PerformanceStore: ObservableObject {
         let ok = result.status == 0
         ActivityLog.shared.add(ActivityEntry(module: "Performance", title: "\(action) \(label)", items: ok ? 1 : 0, bytes: 0, failures: ok ? 0 : 1,
                                              detail: (result.stdout + result.stderr).trimmingCharacters(in: .whitespacesAndNewlines)))
-        ToastCenter.shared.show(ok ? "\(action) \(label)" : "\(action) failed: \((result.stderr + result.stdout).trimmingCharacters(in: .whitespacesAndNewlines))", error: !ok)
+        ToastCenter.shared.show(ok ? "\(action) \(label)" : "\(label) could not be changed. Please try again.", error: !ok)
     }
 
     /// Mirrors `maclean performance --remove`: user-domain plists are removed
@@ -682,24 +668,13 @@ final class PerformanceStore: ObservableObject {
         var summary = RemovalSummary()
         summary.removed = tokens.filter { before.contains($0) && !after.contains($0) }.count
         let output = (result.stdout + result.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
-        summary.failures = tokens.filter { after.contains($0) }.map { ("com.apple.TimeMachine.\($0).local", output.isEmpty ? "exit \(result.status)" : output) }
+        summary.failures = tokens.filter { after.contains($0) }.map { ("com.apple.TimeMachine.\($0).local", "macOS would not delete it") }
         lastFailures = summary.failures
         ActivityLog.shared.record("Performance", "Delete local snapshots", summary, detail: output)
         return result
     }
 
     // MARK: Memory
-
-    func loadMemory() async {
-        memoryState = .loading("Reading vm_stat…")
-        do {
-            let stats = try await RustBackend.performance().memory
-            memoryStats = stats
-            memoryState = stats == nil ? .failed("vm_stat failed") : .loaded(Date())
-        } catch {
-            memoryState = .failed(error.localizedDescription)
-        }
-    }
 
     /// Swap and its holders: read when the screen opens and on Refresh.
     func loadSwap(force: Bool = false) async {
@@ -745,34 +720,11 @@ final class PerformanceStore: ObservableObject {
         let result = await engine { PerformanceShell.runAdmin("/usr/sbin/purge", timeout: 300) }
         try? await Task.sleep(nanoseconds: 600_000_000)
         let afterStats = try? await RustBackend.memory()
-        memoryStats = afterStats ?? memoryStats
         let after = afterStats?.freeBytes ?? 0
         let output = (result.stdout + result.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
         purgeResult = PerformancePurgeResult(before: before, after: after, status: result.status, output: output, date: Date())
         let summaryLine = "Free memory \(Format.memory(before)) → \(Format.memory(after))"
         finish(task, status: result.status, output: (output.isEmpty ? "" : output + "\n") + summaryLine)
-    }
-
-    // MARK: Energy assertions
-
-    func loadAssertions() async {
-        assertionState = .loading("Reading power assertions…")
-        let result = await engine { ProcessRunner.run("/usr/bin/pmset", ["-g", "assertions"], timeout: 10) }
-        assertions = result.stdout.split(separator: "\n")
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { $0.hasPrefix("pid ") }
-        assertionState = result.status == 0 ? .loaded(Date()) : .failed(result.stderr)
-    }
-
-    // MARK: Processes
-
-    func terminate(pid: Int32, name: String, force: Bool) {
-        let result = kill(pid, force ? SIGKILL : SIGTERM)
-        let ok = result == 0
-        let reason = ok ? "" : String(cString: strerror(errno))
-        ActivityLog.shared.add(ActivityEntry(module: "Performance", title: "\(force ? "Force quit" : "Quit") \(name)", items: ok ? 1 : 0, bytes: 0, failures: ok ? 0 : 1, detail: reason))
-        ToastCenter.shared.show(ok ? "\(force ? "Force quit" : "Quit") \(name) (pid \(pid))" : "Could not quit \(name): \(reason)", error: !ok)
-        Task { await SystemMonitor.shared.refreshProcesses() }
     }
 
     // MARK: Maintenance runner

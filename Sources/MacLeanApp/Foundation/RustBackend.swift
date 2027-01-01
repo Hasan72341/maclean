@@ -757,20 +757,16 @@ extension RustBackend {
         try await json(DocumentVersionsReport.self, ["documentversions", "--json"], timeout: scanTimeout, binary: binary)
     }
 
-    static func protectedStores(binary: URL? = nil) async throws -> ProtectedStoreReport {
-        try await json(ProtectedStoreReport.self, ["system", "--json"], timeout: scanTimeout, binary: binary)
+    /// The folders macOS protects. With `apps` also every app that carries code
+    /// for other chips, which takes far longer.
+    static func protectedStores(apps: Bool = true, binary: URL? = nil) async throws -> ProtectedStoreReport {
+        try await json(ProtectedStoreReport.self, ["system", "--json"] + (apps ? [] : ["--no-apps"]), timeout: scanTimeout, binary: binary)
     }
 
     static func mailTrash(includeJunk: Bool, binary: URL? = nil) async throws -> MailTrashReport {
         var arguments = ["mail", "--trash", "--json"]
         if includeJunk { arguments.append("--include-junk") }
         return try await json(MailTrashReport.self, arguments, timeout: scanTimeout, binary: binary)
-    }
-
-    static func deep(includeSimilar: Bool, binary: URL? = nil) async throws -> DeepReport {
-        var arguments = ["deep", "--no-permissions", "--json"]
-        if includeSimilar { arguments.append("--similar") }
-        return try await json(DeepReport.self, arguments, timeout: 3_600, binary: binary)
     }
 
     static func duplicates(paths: [String], minBytes: Int64, binary: URL? = nil) async throws -> [DuplicateGroup] {

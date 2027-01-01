@@ -26,7 +26,7 @@ enum CLI {
     static func run(_ arguments: [String], timeout: TimeInterval = 900) async throws -> CLIOutput {
         guard let executable = locate() else {
             throw CLIError(
-                message: "The maclean engine was not found. Build it with `scripts/build-rust.sh`, or reinstall the app bundle."
+                message: "Part of MacLean is missing. Please install it again."
             )
         }
         let path = executable.path
@@ -183,9 +183,11 @@ struct MacLeanApp: App {
     @NSApplicationDelegateAdaptor(MacLeanAppDelegate.self) private var delegate
 
     init() {
+        Scrolling.install()
         // Live numbers for the menu bar even before a window opens.
         DispatchQueue.main.async { SystemMonitor.shared.start() }
         if SmokeTest.directory != nil {
+            SmokeTest.stayBehind()
             DispatchQueue.main.async { SmokeTest.runIfRequested() }
         }
     }
@@ -231,7 +233,7 @@ struct MacLeanApp: App {
                 Button("Up One Screen") { QuickOpen.shared.close(); Navigator.shared.pop() }
                     .keyboardShortcut(.upArrow, modifiers: .command)
                 Divider()
-                // Number shortcuts follow the sidebar order.
+                // Numbered from the top of the sidebar down.
                 ForEach(Array(AppSection.allCases.enumerated()), id: \.element) { index, section in
                     Button(section.title) { QuickOpen.shared.close(); Navigator.shared.go(section) }
                         .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
@@ -260,6 +262,8 @@ final class MacLeanAppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             let settings = MenuBarSettings.shared
             settings.applyActivationPolicy()
+            // Settings used to apply this only once it was opened.
+            SettingsStore.shared.applyAppearance()
             if SmokeTest.directory == nil { MenuBarController.shared.start() }
             ThreatWatcher.shared.start()
             Notifier.configure()

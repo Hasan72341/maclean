@@ -2395,8 +2395,12 @@ fn system_command(args: &ParsedArgs) -> Result<i32, CliError> {
     if args.has("--translations") {
         return translations_command(args, &home);
     }
+    // Reading every app's architectures takes most of the time; whoever only
+    // wants the folders can leave it out. Thinning is about the apps.
+    let folders_only = args.has("--no-apps") && args.last_value("--thin").is_none();
     let report = protected_stores::scan(&protected_stores::ProtectedStoreScanOptions {
         home: home.clone(),
+        application_roots: folders_only.then(Vec::new),
         ..protected_stores::ProtectedStoreScanOptions::default()
     });
 
@@ -5152,7 +5156,7 @@ USAGE
   maclean permissions [--json]
   maclean permissions --reset <service> --bundle <bundle> --apply --yes [--json]
   maclean photos [--similar] [--library <photoslibrary>]... [--apply --yes] [--permanent] [--json]
-  maclean system [--json]
+  maclean system [--no-apps] [--json]
   maclean system --apply --yes --permanent [--include <kind>]... [--json]
   maclean system --thin <arch> [--no-resign] [--apply --yes] [--json]
   maclean system --translations [--keep <lang>]... [--app <path>]... [--apply --yes] [--json]

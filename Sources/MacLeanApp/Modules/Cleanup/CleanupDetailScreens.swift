@@ -20,8 +20,9 @@ struct CleanupItemDetailScreen: View {
                 if let item {
                     if store.cleaning { ProgressView().controlSize(.small) }
                     ConfirmButton(
-                        title: settings.permanentDelete ? "Delete" : "Clean",
+                        title: SelectionDockView.label(settings.removal.actionTitle, bytes: item.bytes),
                         message: "\(Format.abbreviated(path)) (\(item.sizeText)). " + store.confirmMessage,
+                        kind: .destructive,
                         disabled: store.cleaning
                     ) {
                         Task {
@@ -59,24 +60,20 @@ struct CleanupItemDetailScreen: View {
             StatTile(label: "Size", value: item.sizeText, tint: CleanupText.tint(item.category), icon: item.isDirectory ? "folder" : "doc")
             StatTile(label: "Files", value: Format.count(item.files))
             StatTile(label: "Modified", value: Format.relative(item.modified), detail: Format.date(item.modified))
-            StatTile(label: "Risk", value: item.risk == .safe ? "Safe" : "Review", tint: item.risk == .safe ? Theme.success : Theme.warning)
+            StatTile(label: "Risk", value: item.risk == .safe ? "Safe" : "Review", tint: item.risk == .safe ? Theme.success : Theme.look)
             StatTile(label: "Share", value: Format.percent(Double(item.bytes) / Double(max(store.totalBytes, 1)), digits: 1), detail: "of all junk found")
         }
         if item.risk == .caution {
             Card {
-                Label(CleanupText.cautionReason(item.ruleID), systemImage: "exclamationmark.triangle").font(Type.text(12)).foregroundStyle(Theme.warning)
+                Label(CleanupText.cautionReason(item.ruleID), systemImage: "exclamationmark.triangle").font(Type.text(12)).foregroundStyle(Theme.look)
             }
         }
         Card("Details") {
             KeyValueRow(key: "Path", value: item.path, mono: true)
-            KeyValueRow(key: "Rule", value: "\(item.ruleTitle) (\(item.ruleID))")
+            KeyValueRow(key: "Rule", value: item.ruleTitle)
             KeyValueRow(key: "Category", value: item.category.title)
             KeyValueRow(key: "Kind", value: item.isDirectory ? "Folder" : "File")
-            KeyValueRow(key: "Auto-selected", value: store.isRecommended(item) ? "Yes" : "No")
-            KeyValueRow(key: "Requires administrator", value: item.requiresRoot ? "Yes" : "No")
-            KeyValueRow(key: "Device", value: item.device.map { String($0) } ?? "—", mono: true)
-            KeyValueRow(key: "Inode", value: item.inode.map { String($0) } ?? "—", mono: true)
-            KeyValueRow(key: "Selected", value: store.selection.contains(item.path) ? "Yes" : "No")
+            KeyValueRow(key: "Needs your password", value: item.requiresRoot ? "Yes" : "No")
             HStack(spacing: 8) {
                 Toggle("Include in selection", isOn: store.binding(item.path)).toggleStyle(EditorialToggleStyle())
                 Spacer()
@@ -91,11 +88,11 @@ struct CleanupItemDetailScreen: View {
             }
         }
         if let rule {
-            NavRow(icon: "books.vertical", title: "Rule: \(rule.title)", subtitle: CleanupText.location(rule), value: Format.bytes(store.bytes(store.items(rule: rule.id))), route: .cleanup(.ruleDetail(rule.id)))
+            NavRow(icon: "list.bullet.rectangle.portrait", title: "Rule: \(rule.title)", subtitle: CleanupText.location(rule), value: Format.bytes(store.bytes(store.items(rule: rule.id))), route: .cleanup(.ruleDetail(rule.id)))
             NavRow(icon: "list.bullet", title: "Other items of this rule", subtitle: "\(Format.count(store.items(rule: rule.id).count)) items", route: .cleanup(.ruleGroup(rule.id)))
         }
         if let parent = store.parentItem(of: item.path) {
-            NavRow(icon: "arrow.up.folder", title: "Parent: \(CleanupText.name(parent.path))", subtitle: Format.abbreviated(parent.path), value: Format.bytes(parent.bytes), route: .cleanup(.itemDetail(parent.path)))
+            NavRow(icon: "folder", title: "Parent: \(CleanupText.name(parent.path))", subtitle: Format.abbreviated(parent.path), value: Format.bytes(parent.bytes), route: .cleanup(.itemDetail(parent.path)))
         }
         if item.isDirectory {
             childrenCard(item)
@@ -126,7 +123,7 @@ struct CleanupItemDetailScreen: View {
                             nav.push(.cleanup(.itemDetail(child.path)))
                         }
                         Button { EngineActions.reveal(child.path) } label: { Image(systemName: "magnifyingglass") }
-                            .buttonStyle(.plain).foregroundStyle(Theme.faint)
+                            .buttonStyle(IconButtonStyle()).foregroundStyle(Theme.faint).help("Reveal in Finder").accessibilityLabel("Reveal \(child.name) in Finder")
                     }
                 }
                 if shown.count > 60 {
@@ -156,7 +153,7 @@ struct CleanupResultScreen: View {
                     StatTile(label: "Removed", value: Format.count(run.removed.isEmpty ? run.tallies.reduce(0) { $0 + $1.count } : run.removed.count), detail: "of \(Format.count(run.requested)) requested")
                     StatTile(label: "Failed / skipped", value: Format.count(run.failures.count), tint: run.failures.isEmpty ? Theme.ink : Theme.danger)
                     StatTile(label: "Mode", value: run.permanent ? "Deleted" : "Trash", detail: run.permanent ? "not recoverable" : "recoverable from Trash")
-                    StatTile(label: "Disk free now", value: Format.bytes(SystemMonitor.shared.latest.disk.available), tint: Theme.info)
+                    StatTile(label: "Disk free now", value: Format.bytes(SystemMonitor.shared.latest.disk.available), tint: Theme.load(SystemMonitor.shared.latest.disk.usedFraction))
                 }
                 if !run.tallies.isEmpty {
                     Card("Freed by category") {
@@ -173,7 +170,7 @@ struct CleanupResultScreen: View {
                             HStack {
                                 Text(Format.abbreviated(item.path)).font(Type.mono(10)).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.middle)
                                 Spacer()
-                                Text(item.sizeText).font(Type.mono(11, weight: .semibold)).monospacedDigit()
+                                Text(item.sizeText).font(Type.number(11, weight: .semibold)).monospacedDigit()
                             }
                         }
                     }
@@ -186,7 +183,7 @@ struct CleanupResultScreen: View {
                     Button("Back to Smart Scan") { nav.popToRoot() }.buttonStyle(EditorialButtonStyle(kind: .ghost))
                 }
             } else {
-                EmptyPanel(icon: "archivebox", title: "No cleanup yet", message: "Results of the last clean in this session appear here.")
+                EmptyPanel(icon: "trash", title: "No cleanup yet", message: "Results of the last clean in this session appear here.")
             }
         }
     }
@@ -200,17 +197,14 @@ struct CleanupRootScreen: View {
     @EnvironmentObject private var nav: Navigator
 
     var body: some View {
-        let cliPath = CLI.locate()?.path ?? "maclean"
         ScreenScaffold("Administrator Items", subtitle: "System locations cleaned only as administrator") {
             RefreshLine(state: store.rootState) { Task { await store.loadRootEstimates() } }
         } content: {
             let readable = store.rootEstimates.filter(\.readable)
             TileGrid {
-                StatTile(label: "Rules", value: Format.count(store.rootRules.count), tint: Theme.danger, icon: "lock.shield")
-                StatTile(label: "Measured", value: Format.bytes(readable.reduce(0) { $0 + $1.bytes }), detail: "readable without root")
+                StatTile(label: "Measured", value: Format.bytes(readable.reduce(0) { $0 + $1.bytes }), detail: "what MacLean can see")
                 StatTile(label: "Files", value: Format.count(readable.reduce(0) { $0 + $1.files }))
                 StatTile(label: "Unreadable", value: Format.count(store.rootEstimates.count - readable.count), detail: "locations", tint: Theme.warning)
-                StatTile(label: "CLI", value: CLI.locate() == nil ? "Missing" : "Found", detail: Format.abbreviated(cliPath), tint: CLI.locate() == nil ? Theme.danger : Theme.success)
             }
             if store.rootState.isLoading && store.rootEstimates.isEmpty {
                 LoadingPanel(text: "Measuring protected locations", detail: "Read-only")
@@ -218,55 +212,34 @@ struct CleanupRootScreen: View {
             ForEach(store.rootRules) { rule in
                 let rows = store.rootEstimates.filter { $0.ruleID == rule.id }
                 Card(rule.title, trailing: rows.isEmpty ? nil : Format.bytes(rows.reduce(0) { $0 + $1.bytes })) {
-                    Text(CleanupText.cautionReason(rule.id)).font(Type.text(11)).foregroundStyle(Theme.warning)
+                    Text(CleanupText.cautionReason(rule.id)).font(Type.text(11)).foregroundStyle(Theme.look)
                     ForEach(rows) { row in
                         KeyValueRow(key: row.root, value: row.readable ? "\(Format.count(row.entries)) entries · \(Format.count(row.files)) files · \(Format.bytes(row.bytes))" : "not readable without root", mono: true)
                     }
                     NavRow(icon: "info.circle", title: "Rule details", subtitle: CleanupText.location(rule), route: .cleanup(.ruleDetail(rule.id)))
                 }
             }
-            Card("Run as administrator") {
-                Text("In-app scans skip these rules. Run the dry run first: as root, caution items in \(store.rootCategories.map(\.title).joined(separator: " and ")) are included.")
-                    .font(Type.text(11)).foregroundStyle(Theme.muted)
-                commandRow("Dry run", "sudo " + store.rootCommand(cliPath: cliPath, apply: false))
-                commandRow("Apply", "sudo " + store.rootCommand(cliPath: cliPath, apply: true))
+            Card("Clean these too") {
+                Text("Normal scans leave these out. This also clears everything marked for review in \(store.rootCategories.map(\.title).joined(separator: " and ")).")
+                    .font(Type.text(12)).foregroundStyle(Theme.muted)
                 HStack(spacing: 8) {
-                    Button("Dry Run with Password…") { Task { await store.runAdmin(apply: false) } }
-                        .buttonStyle(EditorialButtonStyle(kind: .secondary))
-                        .disabled(store.adminRunning)
-                    ConfirmButton(title: "Clean as Administrator…", message: "Cleans the system locations as root. " + (settings.permanentDelete ? "Items are deleted permanently." : "Items move to root's Trash."), kind: .destructive, disabled: store.adminRunning) {
+                    ConfirmButton(title: "Clean as Administrator…", message: "Cleans the system locations. " + (settings.permanentDelete ? "Items are deleted permanently." : "Items move to the administrator's Trash.") + " Needs your administrator password.", kind: .destructive, disabled: store.adminRunning) {
                         Task { await store.runAdmin(apply: true) }
                     }
                     if store.adminRunning { ProgressView().controlSize(.small) }
                 }
             }
-            if let output = store.adminOutput {
-                Card("Command output", trailing: store.adminStatus.map { "exit \($0)" }) {
-                    ScrollView(.horizontal) {
-                        Text(output).font(Type.mono(10)).foregroundStyle(store.adminStatus == 0 ? Theme.ink : Theme.danger).textSelection(.enabled)
-                    }
-                    .frame(maxHeight: 320)
+            if store.adminOutput != nil, let status = store.adminStatus {
+                if status == 0 {
+                    Card { Label("Cleaning finished.", systemImage: "checkmark.circle.fill").font(Type.text(13)).foregroundStyle(Theme.success) }
+                } else {
+                    ErrorPanel(message: "Cleaning didn't finish. Please try again.")
                 }
             }
         }
         .task { if store.rootState.loadedAt == nil { await store.loadRootEstimates() } }
     }
 
-    private func commandRow(_ label: String, _ command: String) -> some View {
-        HStack(spacing: 8) {
-            Text(label.uppercased()).font(Type.label).foregroundStyle(Theme.muted).frame(width: 60, alignment: .leading)
-            Text(command).font(Type.mono(10)).foregroundStyle(Theme.ink).textSelection(.enabled).lineLimit(2)
-            Spacer()
-            Button("Copy") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(command, forType: .string)
-                ToastCenter.shared.show("Command copied")
-            }
-            .buttonStyle(EditorialButtonStyle(kind: .inline))
-        }
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.paper))
-    }
 }
 
 // MARK: - Trash bins
@@ -299,7 +272,7 @@ struct CleanupTrashScreen: View {
         ScreenScaffold("Trash Bins", subtitle: "Your Trash and Trash folders on mounted local volumes") {
             HStack(spacing: 8) {
                 RefreshLine(state: store.trashState) { Task { await store.loadTrash() } }
-                ConfirmButton(title: "Empty Trash", message: "Permanently delete everything in your Trash (\(Format.bytes(userBytes))). This cannot be undone.", kind: .destructive, disabled: store.cleaning || userBytes == 0) {
+                ConfirmButton(title: userBytes > 0 ? "Delete \(Format.bytes(userBytes))" : "Empty Trash", message: "Permanently delete everything in your Trash (\(Format.bytes(userBytes))). This cannot be undone.", kind: .destructive, disabled: store.cleaning || userBytes == 0) {
                     Task {
                         await store.emptyUserTrash()
                         nav.push(.cleanup(.cleanResult))
@@ -308,7 +281,7 @@ struct CleanupTrashScreen: View {
             }
         } content: {
             TileGrid {
-                StatTile(label: "In Trash", value: Format.bytes(store.bytes(store.trashItems)), tint: Theme.danger, icon: "trash")
+                StatTile(label: "In Trash", value: Format.bytes(store.bytes(store.trashItems)), tint: Theme.ink, icon: "trash")
                 StatTile(label: "Items", value: Format.count(store.trashItems.count))
                 StatTile(label: "Files", value: Format.count(store.files(store.trashItems)))
                 StatTile(label: "Bins", value: Format.count(bins.count))
@@ -322,10 +295,10 @@ struct CleanupTrashScreen: View {
                 Card("Bins") {
                     let peak = Double(bins.first?.bytes ?? 1)
                     ForEach(bins) { bin in
-                        BarRow(label: "\(bin.title) · \(Format.count(bin.items.count)) items", value: Double(bin.bytes), total: peak, valueText: Format.bytes(bin.bytes), tint: Theme.danger)
+                        BarRow(label: "\(bin.title) · \(Format.count(bin.items.count)) items", value: Double(bin.bytes), total: peak, valueText: Format.bytes(bin.bytes), tint: Theme.ink)
                     }
                 }
-                Text("Removing items that are already in a Trash deletes them permanently.").font(Type.text(11)).foregroundStyle(Theme.warning)
+                Text("Removing items that are already in a Trash deletes them permanently.").font(Type.text(11)).foregroundStyle(Theme.look)
                 CleanupItemList(items: store.trashItems, actionTitle: "Delete Selected", activityTitle: "Delete from Trash")
             }
         }

@@ -22,7 +22,6 @@ enum PrivacyRoute: Hashable {
     case wifiNetworks
     case quickLookCache
     case result
-    case commandOutput
 }
 
 enum PrivacyModule {
@@ -54,7 +53,6 @@ enum PrivacyModule {
         case .wifiNetworks: PrivacyWifiScreen()
         case .quickLookCache: PrivacyQuickLookScreen()
         case .result: PrivacyResultScreen()
-        case .commandOutput: PrivacyCommandOutputScreen()
         }
     }
 
@@ -80,7 +78,6 @@ enum PrivacyModule {
         case .wifiNetworks: return "Wi-Fi Networks"
         case .quickLookCache: return "Quick Look Cache"
         case .result: return "Clean Result"
-        case .commandOutput: return "Command Output"
         }
     }
 }

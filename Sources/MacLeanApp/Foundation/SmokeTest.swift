@@ -34,8 +34,6 @@ enum SmokeTest {
         (.dashboard, .monitor(.thermal)),
         (.dashboard, .monitor(.powerAssertions)),
         (.dashboard, .monitor(.systemInfo)),
-        (.dashboard, .monitor(.activityLog)),
-        (.dashboard, .monitor(.samplingSettings)),
         (.cleanup, .cleanup(.scanResults)),
         (.cleanup, .cleanup(.reviewSelection)),
         (.cleanup, .cleanup(.cleanResult)),
@@ -51,9 +49,6 @@ enum SmokeTest {
         (.cleanup, .cleanup(.rulesCatalog)),
         (.cleanup, .cleanup(.scanOptions)),
         (.cleanup, .cleanup(.cleanupHistory)),
-        (.cleanup, .cleanup(.scanLog)),
-        (.cleanup, .cleanup(.scanConsole)),
-        (.cleanup, .cleanup(.ruleTimings)),
         (.cleanup, .cleanup(.newRule)),
         (.cleanup, .cleanup(.ruleDetail("user-caches"))),
         (.cleanup, .cleanup(.ruleEditor("user-caches"))),
@@ -69,7 +64,7 @@ enum SmokeTest {
         (.space, .space(.lensHome)),
         (.apps, .apps(.extensions)),
         (.apps, .apps(.runningApps)),
-        (.apps, .apps(.loginItems)),
+        (.performance, .apps(.loginItems)),
         (.apps, .apps(.systemUpdates)),
         (.privacy, .privacy(.allItems)),
         (.privacy, .privacy(.browsers)),
@@ -82,7 +77,6 @@ enum SmokeTest {
         (.privacy, .privacy(.wifiNetworks)),
         (.privacy, .privacy(.quickLookCache)),
         (.privacy, .privacy(.result)),
-        (.privacy, .privacy(.commandOutput)),
         (.performance, .performance(.startupItems)),
         (.performance, .performance(.userAgents)),
         (.performance, .performance(.globalAgents)),
@@ -91,13 +85,6 @@ enum SmokeTest {
         (.performance, .performance(.runningItems)),
         (.performance, .performance(.loginItems)),
         (.performance, .performance(.snapshots)),
-        (.performance, .performance(.memory)),
-        (.performance, .performance(.cpu)),
-        (.performance, .performance(.heavyConsumers)),
-        (.performance, .performance(.topCPU)),
-        (.performance, .performance(.topMemory)),
-        (.performance, .performance(.energy)),
-        (.performance, .performance(.sleepAssertions)),
         (.performance, .performance(.maintenance)),
         (.performance, .performance(.maintenanceHistory)),
         (.performance, .performance(.flushDNS)),
@@ -122,9 +109,6 @@ enum SmokeTest {
         (.space, .space(.mailAttachments)),
         (.space, .space(.emptyFolders)),
         (.space, .space(.archives)),
-        (.space, .space(.trash)),
-        (.space, .space(.volumes)),
-        (.space, .space(.diskActivity)),
         (.protection, .protection(.profiles)),
         (.protection, .protection(.scanRun)),
         (.protection, .protection(.findings)),
@@ -133,16 +117,14 @@ enum SmokeTest {
         (.protection, .protection(.realtime)),
         (.protection, .protection(.watchedPaths)),
         (.protection, .protection(.alerts)),
-        (.protection, .protection(.yaraRules)),
-        (.protection, .protection(.corpus)),
         (.settings, .settings(.menuBar)),
-        (.protection, .protection(.deepScan)),
-        (.protection, .protection(.mailTrash)),
-        (.protection, .protection(.photosDuplicates)),
-        (.protection, .protection(.photoLibraries)),
-        (.protection, .protection(.documentVersions)),
-        (.protection, .protection(.deletedUsers)),
-        (.protection, .protection(.systemCaches)),
+        (.cleanup, .protection(.deepScan)),
+        (.cleanup, .protection(.mailTrash)),
+        (.cleanup, .protection(.photosDuplicates)),
+        (.cleanup, .protection(.photoLibraries)),
+        (.cleanup, .protection(.documentVersions)),
+        (.cleanup, .protection(.deletedUsers)),
+        (.cleanup, .protection(.systemCaches)),
         (.protection, .protection(.universalBinaries)),
         (.protection, .protection(.translations)),
         (.settings, .settings(.general)),
@@ -151,17 +133,35 @@ enum SmokeTest {
         (.settings, .settings(.statistics)),
         (.settings, .settings(.fullDiskAccess)),
         (.settings, .settings(.permissionsGuide)),
-        (.settings, .settings(.engine)),
-        (.settings, .settings(.rules)),
-        (.settings, .settings(.yaraRules)),
         (.settings, .settings(.cliInstall)),
         (.settings, .settings(.appData)),
         (.settings, .settings(.caches)),
         (.settings, .settings(.shortcuts)),
-        (.settings, .settings(.diagnostics)),
         (.settings, .settings(.licenses)),
         (.settings, .settings(.about)),
     ]
+
+    /// Keeps a test run out of the way of whoever works on this Mac: no Dock
+    /// icon, never the app in front, every window behind the wallpaper and
+    /// deaf to the real mouse. Events made by the checks still arrive.
+    static func stayBehind() {
+        let center = NotificationCenter.default
+        func tuck() {
+            if NSApp.activationPolicy() != .accessory { NSApp.setActivationPolicy(.accessory) }
+            let behind = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 1)
+            for window in NSApp.windows where window.level != behind {
+                window.level = behind
+                window.ignoresMouseEvents = true
+                window.collectionBehavior = [.stationary, .ignoresCycle]
+            }
+            if NSApp.isActive { NSApp.deactivate() }
+        }
+        for name in [NSApplication.willFinishLaunchingNotification, NSApplication.didFinishLaunchingNotification,
+                     NSApplication.didUpdateNotification, NSApplication.didBecomeActiveNotification,
+                     NSWindow.didUpdateNotification, NSWindow.didBecomeKeyNotification, NSWindow.didChangeOcclusionStateNotification] {
+            center.addObserver(forName: name, object: nil, queue: nil) { _ in MainActor.assumeIsolated { tuck() } }
+        }
+    }
 
     static func runIfRequested() {
         guard let directory, !started else { return }
@@ -212,7 +212,7 @@ enum SmokeTest {
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 index += 1
                 snapshot(window, to: directory.appendingPathComponent(String(format: "%03d-scan-live.png", index)))
-                nav.go(.cleanup, .cleanup(.scanConsole))
+                nav.go(.cleanup)
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
                 index += 1
                 snapshot(window, to: directory.appendingPathComponent(String(format: "%03d-scan-console-live.png", index)))
@@ -311,7 +311,7 @@ enum SmokeTest {
                         SelectionBar(selectedCount: state.0, totalCount: 48, selectedBytes: Int64(state.1), actionTitle: "Remove Leftovers",
                                      onSelectAll: {}, onSelectNone: {}, action: {})
                     }
-                    Text("narrow").font(Type.mono(10)).foregroundStyle(Theme.muted)
+                    Text("narrow").font(Type.number(10)).foregroundStyle(Theme.muted)
                     SelectionBar(selectedCount: 12, totalCount: 48, selectedBytes: 2_400_000_000, actionTitle: "Remove Leftovers",
                                  onSelectAll: {}, onSelectNone: {}, action: {})
                         .frame(width: 380)
@@ -711,11 +711,13 @@ enum SmokeTest {
     /// the short names below, or by its title in the catalog without spaces
     /// ("flushdnscache").
     static func screen(named name: String, in section: AppSection) -> Route? {
+        // "lens:/some/folder" opens its map, "uninstall:/Some.app" the review of that app.
+        if name.hasPrefix("lens:") { return .space(.lens(String(name.dropFirst(5)))) }
+        if name.hasPrefix("uninstall:") { return .apps(.uninstallPlan(String(name.dropFirst(10)))) }
         let short: Route?
         switch section {
         case .dashboard: short = monitorScreens[name].map { .monitor($0) }
         case .performance: short = performanceScreens[name].map { .performance($0) }
-        case .space: short = name == "diskactivity" ? .space(.diskActivity) : nil
         case .privacy: short = name == "clipboard" ? .privacy(.clipboard) : nil
         case .apps: short = name == "running" ? .apps(.runningApps) : nil
         default: short = nil
@@ -726,8 +728,7 @@ enum SmokeTest {
     /// The Performance screens the harness can open, by name.
     static var performanceScreens: [String: PerformanceRoute] {
         [
-            "memory": .memory, "cpu": .cpu, "heavy": .heavyConsumers, "topcpu": .topCPU, "topmemory": .topMemory,
-            "process": .processDetail(getpid()), "energy": .energy, "snapshots": .snapshots,
+            "snapshots": .snapshots,
             "freeram": .freeRAM, "freeswap": .freeSwap, "verifydisk": .verifyDisk, "spotlight": .rebuildSpotlight,
         ]
     }
@@ -928,7 +929,6 @@ enum SmokeTest {
             "users": .processUsers, "disk": .diskOverview, "diskio": .diskIO, "volumes": .volumes,
             "volume": .volumeDetail("/"), "network": .networkOverview, "interface": .interfaceDetail("en0"),
             "battery": .battery, "thermal": .thermal, "assertions": .powerAssertions, "system": .systemInfo,
-            "activity": .activityLog, "sampling": .samplingSettings,
         ]
     }
 
@@ -979,8 +979,19 @@ enum SmokeTest {
             }
             if env["MACLEAN_SMOKE_SCROLLCHECK"] != nil, let window {
                 if #available(macOS 14, *) {
-                    await protectionFrameCheck(window: window, directory: directory)
+                    // With MACLEAN_SMOKE_SCREEN, that screen; else Protection.
+                    if Navigator.shared.path.isEmpty {
+                        await protectionFrameCheck(window: window, directory: directory)
+                    } else {
+                        await pageFrameCheck(window: window, directory: directory)
+                    }
                 }
+                NSApp.terminate(nil)
+                return
+            }
+            // MACLEAN_SMOKE_PRESS=cleanup,apps presses every button there (see `SmokePress`).
+            if let sections = env["MACLEAN_SMOKE_PRESS"], let window {
+                await SmokePress.run(sections, in: window, directory: directory)
                 NSApp.terminate(nil)
                 return
             }
@@ -1005,12 +1016,23 @@ enum SmokeTest {
                 NSApp.terminate(nil)
                 return
             }
+            // MACLEAN_SMOKE_SCAN=live or done runs a Smart Scan first, which only
+            // reads, and goes on in the middle of it or once it is over.
+            if let scan = env["MACLEAN_SMOKE_SCAN"] {
+                CleanupStore.shared.scan()
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                while scan != "live", CleanupStore.shared.scanState.isLoading {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                }
+                try? await Task.sleep(nanoseconds: 800_000_000)
+            }
             if env["MACLEAN_SMOKE_SHOT"] != nil, let window {
                 snapshot(window, to: directory.appendingPathComponent("idle-\(section.rawValue).png"))
                 // And the middle and end of the screen, which a lazy stack builds only once it is scrolled to.
                 if let scroll = scrollViews(in: window.contentView).max(by: { $0.frame.height < $1.frame.height }),
                    let document = scroll.documentView {
-                    let bottom = max(0, document.frame.height - scroll.contentView.bounds.height)
+                    // As far as a person can: a bar that floats over the page adds its height.
+                    let bottom = max(0, document.frame.height - scroll.contentView.bounds.height + scroll.contentInsets.bottom)
                     for (name, share) in [("mid", 0.5), ("end", 1.0)] {
                         let offset = bottom * share
                         scroll.contentView.scroll(to: NSPoint(x: 0, y: document.isFlipped ? offset : bottom - offset))
@@ -1158,6 +1180,34 @@ extension SmokeTest {
             lines += await trackpadFrames(name, scroll: scroll, in: window, on: screen)
         }
         try? lines.write(to: directory.appendingPathComponent("scroll-check.txt"), atomically: true, encoding: .utf8)
+    }
+
+    /// Scrolls the open screen from its top and from its middle, once a page
+    /// that scans has something to show.
+    @available(macOS 14, *)
+    private static func pageFrameCheck(window: NSWindow, directory: URL) async {
+        guard let screen = window.screen ?? NSScreen.main else { return }
+        func page() -> NSScrollView? { scrollViews(in: window.contentView).max { $0.frame.width < $1.frame.width } }
+        let patience = Date().addingTimeInterval(45)
+        while (page()?.documentView?.frame.height ?? 0) < 3 * window.frame.height, Date() < patience {
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        try? await Task.sleep(for: .seconds(1))
+        guard let scroll = page(), let document = scroll.documentView else { return }
+        var lines = "Page \(Int(document.frame.height)) pt tall, \(count(of: document)) views\n"
+        for (name, place) in [("top", 0.0), ("middle", 0.5)] {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: document.frame.height * place))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            try? await Task.sleep(for: .milliseconds(500))
+            let before = ProcessCost.read()
+            lines += await trackpadFrames(name, scroll: scroll, in: window, on: screen)
+            lines += String(format: "  app CPU %.2f s\n", ProcessCost.read().selfCPU - before.selfCPU)
+        }
+        try? lines.write(to: directory.appendingPathComponent("scroll-check.txt"), atomically: true, encoding: .utf8)
+    }
+
+    private static func count(of view: NSView) -> Int {
+        view.subviews.reduce(1) { $0 + count(of: $1) }
     }
 
     @available(macOS 14, *)
@@ -1382,10 +1432,10 @@ extension SmokeTest {
 
         // The Go menu.
         await menu("3", 20); check("⌘3", place(), "apps")
-        await menu("7", 26); check("⌘7", place(), "space")
+        await menu("2", 19); check("⌘2", place(), "space")
         await menu("[", 33); check("⌘[ back", place(), "apps")
         await menu("]", 30); check("⌘] forward", place(), "space")
-        await menu("1", 18); check("⌘1", place(), "dashboard")
+        await menu("5", 23); check("⌘5", place(), "dashboard")
 
         // The search panel, over the dashboard's live tiles.
         await menu("k", 40); check("⌘K", place(), "dashboard +search")
@@ -1393,7 +1443,11 @@ extension SmokeTest {
         check("the search field has the keyboard", searchField() == nil ? "\(Swift.type(of: window.firstResponder as Any))" : "yes", "yes")
         await type([("t", 17), ("r", 15), ("a", 0)])
         check("typing", quick.query, "tra")
-        check("results", quick.results.prefix(2).map(\.title).joined(separator: ", "), "Trash Bins, Trash")
+        check("first result", quick.results.first?.title ?? "nothing", "Trash Bins")
+        // Whatever comes second, clicking it has to open it in its own section.
+        let second = quick.results.dropFirst().first
+        let home = second?.section.rawValue ?? "nothing"
+        let target = home + "/" + (second?.route?.title ?? "nothing")
         await press(down, 125, arrows); check("↓", "row \(quick.selected)", "row 1")
         await press(down, 125, arrows); check("↓", "row \(quick.selected)", "row 2")
         await press(up, 126, arrows); check("↑", "row \(quick.selected)", "row 1")
@@ -1412,15 +1466,15 @@ extension SmokeTest {
             let onSurface = sequence(first: hit, next: { $0?.superview }).contains { $0 is LiveSurfaceView }
             check("a click there lands", onSurface ? "on the live surface" : "on the panel", "on the panel")
             await click(at: point)
-            check("clicking the second result", place(), "space/Trash")
+            check("clicking the second result", place(), target)
         } else {
-            check("clicking the second result", "no search field to aim from", "space/Trash")
+            check("clicking the second result", "no search field to aim from", target)
         }
 
         // Up, and the mouse's side buttons.
-        await menu(up, 126, [.command, .function, .numericPad]); check("⌘↑ up", place(), "space")
-        await sideButton(3); check("mouse back button", place(), "space/Trash")
-        await sideButton(4); check("mouse forward button", place(), "space")
+        await menu(up, 126, [.command, .function, .numericPad]); check("⌘↑ up", place(), home)
+        await sideButton(3); check("mouse back button", place(), target)
+        await sideButton(4); check("mouse forward button", place(), home)
 
         // Return opens the chosen row; Esc closes the panel, and only then goes up.
         await menu("k", 40)
@@ -1432,7 +1486,36 @@ extension SmokeTest {
         await press("\u{1B}", 53); check("Esc with the panel open", place(), "performance/Flush DNS Cache")
         await press("\u{1B}", 53); check("Esc", place(), "performance")
         check("back leads", nav.backTarget?.title ?? "nowhere", "Flush DNS Cache")
-        check("recent screens", nav.recents(limit: 3).map(\.title).joined(separator: ", "), "Flush DNS Cache, Space & Files, Trash")
+        check("recent screens", nav.recents(limit: 3).map(\.title).joined(separator: ", "), "Flush DNS Cache, \(second?.section.title ?? "nothing"), \(second?.title ?? "nothing")")
+
+        // A page is shown where it was left when going back to it, and from
+        // its top when it is opened anew.
+        func page() -> NSScrollView? {
+            scrollViews(in: window.contentView)
+                .filter { ($0.documentView?.frame.height ?? 0) > $0.contentView.bounds.height + 300 }
+                .max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
+        }
+        func depth() -> String { page().map { "\(Int($0.contentView.bounds.minY.rounded()))" } ?? "no page to scroll" }
+        nav.go(.cleanup)
+        nav.popToRoot()
+        nav.push(.cleanup(.rulesCatalog))
+        await pause(1)
+        if let scroll = page() {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: 240))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+        await pause()
+        check("scrolled down the page", depth(), "240")
+        nav.go(.performance)
+        await pause(0.6)
+        nav.back()
+        await pause(1)
+        check("back on the page, its place", depth(), "240")
+        nav.popToRoot()
+        await pause(0.6)
+        nav.push(.cleanup(.rulesCatalog))
+        await pause(1)
+        check("opened anew, its place", depth(), "0")
 
         lines.append(failures == 0 ? "navigation: all \(steps) steps as expected" : "navigation: \(failures) of \(steps) steps FAILED")
         return lines.joined(separator: "\n") + "\n"

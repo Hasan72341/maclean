@@ -27,7 +27,7 @@ struct SpaceLargeFilesScreen: View {
             }
             if case .failed(let m) = store.largeState { ErrorPanel(message: m) }
             if store.largeState == .idle {
-                EmptyPanel(icon: "doc.badge.clock", title: "Find large and forgotten files", message: "Scans every file in your home folder over 50 MB. Filters apply instantly afterwards.", actionTitle: "Scan Home Folder") {
+                EmptyPanel(icon: "clock", title: "Find large and forgotten files", message: "Scans every file in your home folder over 50 MB. Filters apply instantly afterwards.", actionTitle: "Scan Home Folder") {
                     Task { await store.scanLarge() }
                 }
             } else {
@@ -49,7 +49,7 @@ struct SpaceLargeFilesScreen: View {
                     files: files,
                     title: "Files",
                     activityTitle: "Large & old files \(RemovalPreference.wording.doneShort)",
-                    badge: { f in SpaceAgeBucket.of(f.modified) == .older ? ("Old", Theme.warning) : nil },
+                    badge: { f in SpaceAgeBucket.of(f.modified) == .older ? ("Old", Theme.look) : nil },
                     detail: { f in "\(Format.abbreviated((f.path as NSString).deletingLastPathComponent)) · modified \(Format.relative(f.modified)) · opened \(Format.relative(f.accessed))" }
                 )
             }
@@ -115,7 +115,7 @@ struct SpaceArchivesScreen: View {
             if store.archivesState.loadedAt != nil {
                 let byExt = Dictionary(grouping: all, by: \.ext).sorted { a, b in a.value.reduce(0) { $0 + $1.bytes } > b.value.reduce(0) { $0 + $1.bytes } }
                 TileGrid {
-                    StatTile(label: "Archives", value: Format.count(all.count), icon: "archivebox")
+                    StatTile(label: "Archives", value: Format.count(all.count), icon: "doc.zipper")
                     StatTile(label: "Total size", value: Format.bytes(all.reduce(0) { $0 + $1.bytes }), tint: Theme.accent, icon: "internaldrive")
                     StatTile(label: "Older than 90 days", value: Format.count(all.filter { ($0.modified ?? .distantFuture) < Date().addingTimeInterval(-90 * 86_400) }.count), icon: "clock")
                     StatTile(label: "Formats", value: Format.count(byExt.count), icon: "square.grid.3x2")
@@ -157,7 +157,7 @@ struct SpaceFileTypesScreen: View {
                 Button("Stop") { store.cancel("types") }.buttonStyle(EditorialButtonStyle(kind: .secondary))
             }
         } content: {
-            Card("Root folder") {
+            Card("Folder") {
                 HStack(spacing: 8) {
                     SpaceChips(label: "Root", options: [(SpacePaths.home, "Home")] + ["Documents", "Downloads", "Desktop", "Pictures", "Movies", "Music"].map { (SpacePaths.url($0).path, $0) }, value: $store.typeRoot)
                     Spacer()
@@ -176,7 +176,7 @@ struct SpaceFileTypesScreen: View {
             }
             if let report = store.typeReport {
                 if report.root != store.typeRoot {
-                    Text("Showing results for \(Format.abbreviated(report.root)). Press Analyse to scan the new root.").font(Type.text(11)).foregroundStyle(Theme.warning)
+                    Text("Showing results for \(Format.abbreviated(report.root)). Press Analyse to scan the new folder.").font(Type.text(11)).foregroundStyle(Theme.look)
                 }
                 let kinds = SpaceKind.allCases.map { ($0, report.stats[$0.rawValue] ?? SpaceKindStat()) }.sorted { $0.1.bytes > $1.1.bytes }
                 TileGrid {
@@ -278,7 +278,7 @@ struct SpaceDownloadsScreen: View {
             if store.downloadsState.loadedAt != nil {
                 TileGrid {
                     StatTile(label: "Total", value: Format.bytes(total), detail: "\(Format.count(files.count)) items", tint: Theme.accent, icon: "arrow.down.circle")
-                    StatTile(label: "Old installers", value: Format.bytes(installers.reduce(0) { $0 + $1.bytes }), detail: "\(installers.count) items > 30 days", tint: Theme.warning, icon: "shippingbox")
+                    StatTile(label: "Old installers", value: Format.bytes(installers.reduce(0) { $0 + $1.bytes }), detail: "\(installers.count) items > 30 days", tint: Theme.look, icon: "shippingbox")
                     StatTile(label: "Over a year", value: Format.count(files.filter { SpaceAgeBucket.of($0.ageReference) == .older }.count), icon: "clock.arrow.circlepath")
                     StatTile(label: "Folders", value: Format.count(files.filter(\.isDirectory).count), icon: "folder")
                 }
@@ -299,19 +299,19 @@ struct SpaceDownloadsScreen: View {
                         }.filter { $0.2 > 0 }
                         let top = Double(ages.map(\.1).max() ?? 1)
                         ForEach(ages, id: \.0) { b, bytes, count in
-                            BarRow(label: b.title, value: Double(bytes), total: max(top, 1), valueText: "\(Format.bytes(bytes)) · \(count)", tint: b == .older ? Theme.danger : Theme.info) {
+                            BarRow(label: b.title, value: Double(bytes), total: max(top, 1), valueText: "\(Format.bytes(bytes)) · \(count)", tint: b == .older ? Theme.ink : Theme.info) {
                                 nav.push(.space(.downloadsBucket("age:" + b.rawValue)))
                             }
                         }
                     }
                 }
-                NavRow(icon: "shippingbox", title: "Old installers", subtitle: ".dmg .pkg .zip .xip older than 30 days", value: Format.bytes(installers.reduce(0) { $0 + $1.bytes }), tint: Theme.warning, route: .space(.downloadsBucket("installers")))
+                NavRow(icon: "shippingbox", title: "Old installers", subtitle: ".dmg .pkg .zip .xip older than 30 days", value: Format.bytes(installers.reduce(0) { $0 + $1.bytes }), tint: Theme.look, route: .space(.downloadsBucket("installers")))
                 SpaceFileList(
                     files: files,
                     title: "Everything in Downloads",
                     activityTitle: "Downloads \(RemovalPreference.wording.doneShort)",
                     preselect: SpaceStore.isStaleInstaller,
-                    badge: { f in SpaceStore.isStaleInstaller(f) ? ("Old installer", Theme.warning) : nil },
+                    badge: { f in SpaceStore.isStaleInstaller(f) ? ("Old installer", Theme.look) : nil },
                     detail: { f in "added \(Format.relative(f.ageReference)) · \(f.isDirectory ? "\(Format.count(f.files)) files" : f.kind.title)" }
                 )
             } else if store.downloadsState.isLoading {
@@ -355,7 +355,7 @@ struct SpaceDownloadsBucketScreen: View {
                 title: "Items",
                 activityTitle: "\(SpaceDownloadsKey.title(key)) \(RemovalPreference.wording.doneShort)",
                 preselect: key == "installers" ? { _ in true } : SpaceStore.isStaleInstaller,
-                badge: { f in SpaceStore.isStaleInstaller(f) ? ("Old installer", Theme.warning) : nil },
+                badge: { f in SpaceStore.isStaleInstaller(f) ? ("Old installer", Theme.look) : nil },
                 detail: { f in "added \(Format.relative(f.ageReference)) · modified \(Format.relative(f.modified))" }
             )
         }

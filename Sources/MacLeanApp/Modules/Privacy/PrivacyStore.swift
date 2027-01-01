@@ -132,7 +132,7 @@ final class PrivacyStore: ObservableObject {
 
     func loadPermissions() async {
         guard !permissionState.isLoading else { return }
-        permissionState = .loading("Reading TCC database…")
+        permissionState = .loading("Reading permissions…")
         do {
             permissions = try await RustBackend.permissions()
             permissionState = .loaded(Date())

@@ -118,6 +118,7 @@ struct QuickOpenOverlay: View {
                 // The dimming fades; the panel itself lifts in, so the eye
                 // follows the place it will type rather than the whole window.
                 Color.black.opacity(0.32)
+                    .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture { quick.close() }
                     .transition(.opacity)
@@ -165,15 +166,15 @@ struct QuickOpenOverlay: View {
                 hint("↩", "open")
                 Spacer()
                 Text("\(NavCatalog.all.count) screens")
-                    .font(Type.mono(9))
+                    .font(Type.number(9))
                     .foregroundStyle(Theme.faint)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
         }
-        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.canvas))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.lineStrong))
-        .shadow(color: .black.opacity(0.35), radius: 28, y: 12)
+        // The shadow is the panel's alone: on the whole view every letter would cast one.
+        .background(Box().fill(Theme.canvas).shadow(color: .black.opacity(0.35), radius: 28, y: 12))
+        .overlay(Box().stroke(Theme.lineStrong))
         .onAppear { DispatchQueue.main.async { typing = true } }
     }
 
@@ -198,15 +199,15 @@ struct QuickOpenOverlay: View {
                 }
                 .padding(6)
             }
+            .restful()
             .frame(height: min(398, height))
             .onChange(of: quick.selected) { index in proxy.scrollTo(index) }
         }
     }
 
     private func header(_ text: String) -> some View {
-        Text(text.uppercased())
+        Text(text)
             .font(Type.label)
-            .tracking(1.1)
             .foregroundStyle(Theme.faint)
             .padding(.horizontal, 10)
             .frame(height: Self.headerHeight - 2, alignment: .bottomLeading)
@@ -214,7 +215,7 @@ struct QuickOpenOverlay: View {
 
     private func hint(_ key: String, _ what: String) -> some View {
         HStack(spacing: 5) {
-            Text(key).font(Type.mono(10, weight: .semibold)).foregroundStyle(Theme.muted)
+            Text(key).font(Type.number(10, weight: .semibold)).foregroundStyle(Theme.muted)
             Text(what).font(Type.text(10)).foregroundStyle(Theme.faint)
         }
     }
@@ -229,28 +230,27 @@ private struct QuickOpenRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                Image(systemName: destination.icon)
+                Image(icon: destination.icon, size: 13)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(selected ? Theme.accent : Theme.muted)
                     .frame(width: 26, height: 26)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(selected ? Theme.accent.opacity(0.14) : Theme.line.opacity(0.5)))
+                    .background(Box().fill(selected ? Theme.accent.opacity(0.14) : Theme.line.opacity(0.5)))
                 Text(destination.title)
                     .font(Type.text(13, weight: selected ? .semibold : .regular))
                     .foregroundStyle(Theme.ink)
                     .lineLimit(1)
                 Spacer(minLength: 8)
-                Text(destination.place.uppercased())
-                    .font(Type.mono(9, weight: .semibold))
-                    .tracking(0.8)
+                Text(destination.place)
+                    .font(Type.number(9, weight: .semibold))
                     .foregroundStyle(Theme.faint)
                     .lineLimit(1)
                 if selected {
-                    Text("↩").font(Type.mono(11, weight: .semibold)).foregroundStyle(Theme.accent)
+                    Text("↩").font(Type.number(11, weight: .semibold)).foregroundStyle(Theme.accent)
                 }
             }
             .padding(.horizontal, 8)
             .frame(maxHeight: .infinity)
-            .background(RoundedRectangle(cornerRadius: 8).fill(selected ? Theme.accent.opacity(0.12) : .clear))
+            .background(Box().fill(selected ? Theme.accent.opacity(0.12) : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -267,11 +267,11 @@ struct KeyCap: View {
 
     var body: some View {
         Text(text)
-            .font(Type.mono(9, weight: .semibold))
+            .font(Type.text(10, weight: .semibold))
             .foregroundStyle(Theme.muted)
             .padding(.horizontal, 5)
             .padding(.vertical, 2)
-            .background(RoundedRectangle(cornerRadius: 4).fill(Theme.paper))
-            .overlay(RoundedRectangle(cornerRadius: 4).stroke(Theme.line))
+            .background(Box().fill(Theme.paper))
+            .overlay(Box().stroke(Theme.line))
     }
 }

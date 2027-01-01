@@ -280,7 +280,7 @@ final class AppsStore: ObservableObject {
     func loadLaunchItems(force: Bool = false) {
         if launchState.isLoading { return }
         if !force, launchState.loadedAt != nil { return }
-        launchState = .loading("Reading LaunchAgents and LaunchDaemons…")
+        launchState = .loading("Reading startup items…")
         Task {
             if appsState.loadedAt == nil { loadApps() }
             while appsState.isLoading { try? await Task.sleep(nanoseconds: 300_000_000) }
