@@ -1,6 +1,6 @@
 cask "maclean" do
   version "0.5.0"
-  sha256 "d206c4238d81733bd658f976694f058f96ab93fcbd83bd497176efb3a863e2cd"
+  sha256 "b0e72bdfaf9ef6ecc3b6f825b917d67bde595f5190291789b9de79a35aeb4dbf"
 
   url "https://github.com/hasan72341/maclean/releases/download/v0.5.0/MacLean-0.5.0.tar.xz"
   name "MacLean"
