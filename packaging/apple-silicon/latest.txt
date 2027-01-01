@@ -1,8 +1,8 @@
 version=0.5.0
 download_base=https://github.com/hasan72341/maclean/releases/download/v0.5.0
 app=MacLean-0.5.0.tar.xz
-app_sha256=b0e72bdfaf9ef6ecc3b6f825b917d67bde595f5190291789b9de79a35aeb4dbf
-app_size=9439428
+app_sha256=961ae027867b3f010fe84e712fdd935683c70cc4fb9fb37cdea6d7eed6055910
+app_size=9433736
 source=maclean-src-0.5.0.tar.gz
-source_sha256=69dabaf624ccaed32df333fddf085788ea10acbe16db6a0cf67fd9c4797c812d
-date=2027-01-01T18:17:45Z
+source_sha256=ec5c88cc6bf7912c0294c2a08c587044b8e0d6c1594e9426b0119f840d580353
+date=2027-01-01T18:51:27Z
